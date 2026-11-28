@@ -75,7 +75,8 @@ public struct HermesSource: UsageSource {
             guard counts.total > 0 else { continue }
             let ts = sqlite3_column_double(stmt, 5)
             let date = ts > 0 ? Date(timeIntervalSince1970: ts) : Date()
-            let project = sqlite3_column_text(stmt, 6).map { ProjectName.basename(String(cString: $0)) } ?? "-"
+            // cwd 常常是家目录，那种情况按未归属处理，别造出一个叫「kzhw」的项目
+            let project = sqlite3_column_text(stmt, 6).map { ProjectName.fromPath(String(cString: $0)) } ?? "-"
             let builder = builders[project] ?? {
                 let b = BucketBuilder(tool: "Hermes"); b.project = project; builders[project] = b; return b
             }()

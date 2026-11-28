@@ -187,6 +187,7 @@ enum L10n {
         "点按格子查看当天明细": "Click a cell to see that day",
         "上一周期": "previous period",
         "未归属": "Unassigned",
+        "浏览器会话": "Browser session",
         "展开": "Expand",
         "收起": "Collapse",
         "次调用": "calls",

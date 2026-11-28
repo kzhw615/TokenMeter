@@ -110,6 +110,17 @@ public enum ProjectName {
         let comps = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
         return comps.last.map(String.init) ?? path
     }
+
+    /// 目录 → 项目名；cwd 是家目录/临时目录时不算项目（返回 "-"），
+    /// 否则会出现一个叫「kzhw」的假项目（Hermes 的 cwd 就常常是 ~）。
+    public static func fromPath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "-" }
+        let name = basename(trimmed)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let trivial: Set<String> = [basename(home), "tmp", "private", "var", "Volumes", "/", "~"]
+        return (name.isEmpty || trivial.contains(name)) ? "-" : name
+    }
 }
 
 /// 把 (day, hour, model, project, session) 粒度的累加器转成 UsageBucket 列表

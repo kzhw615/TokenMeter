@@ -137,9 +137,18 @@ final class SourceFixtures: XCTestCase {
 
         // 项目归属：conversation_summaries.workspace_uris
         let dbPath = tmp + "/antigravity/conversation_summaries.db"
+        let browserConv = "99999999-8888-7777-6666-555555555555"
+        let siblingConv = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        let inheritConv = "12121212-3434-5656-7878-909090909090"
         let db = makeDB("antigravity/conversation_summaries.db", [
-            "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, step_count INTEGER);",
-            "INSERT INTO conversation_summaries VALUES ('\(conv)','t','[\"file:///Users/x/Projects/antigravity-demo\"]',0);",
+            "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, step_count INTEGER, agent_name TEXT, project_id TEXT);",
+            "INSERT INTO conversation_summaries VALUES ('\(conv)','t','[\"file:///Users/x/Projects/antigravity-demo\"]',0,'','p1');",
+            // 浏览器 agent 会话：没有 workspace_uris，但 agent_name=browser，应归到「浏览器会话」
+            "INSERT INTO conversation_summaries VALUES ('\(browserConv)','b','[]',0,'browser','p2');",
+            // 同项目但没记 agent 的姊妹会话：整项目只有浏览器会话，也应归到「浏览器会话」
+            "INSERT INTO conversation_summaries VALUES ('\(siblingConv)','s','[]',0,'','p2');",
+            // 同项目里有会话带 workspace：没 workspace 的这条继承项目名
+            "INSERT INTO conversation_summaries VALUES ('\(inheritConv)','i','[]',0,'','p1');",
         ])
         XCTAssertEqual(db, dbPath)
 
@@ -147,6 +156,9 @@ final class SourceFixtures: XCTestCase {
         XCTAssertEqual(files.count, 1, "每个会话只应取一个 transcript，不能把 chunks 也算进来")
         let projects = AntigravitySource.projectMap(base: tmp + "/antigravity")
         XCTAssertEqual(projects[conv], "antigravity-demo")
+        XCTAssertEqual(projects[browserConv], "浏览器会话", "浏览器会话没有 workspace，但不应算未归属")
+        XCTAssertEqual(projects[siblingConv], "浏览器会话", "同一项目的姊妹会话同样归到浏览器会话")
+        XCTAssertEqual(projects[inheritConv], "antigravity-demo", "同项目有 workspace 的会话时，空的应继承项目名")
 
         let b = AntigravitySource().parseForTest(path: files[0], projects: projects)
         XCTAssertEqual(b.count, 1)

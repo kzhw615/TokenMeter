@@ -29,13 +29,24 @@ public struct AntigravitySource: UsageSource {
             let base = SourcePaths.expand(rawBase)
             guard FileManager.default.fileExists(atPath: base) else { continue }
             let projects = Self.projectMap(base: base)
+            if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
+                let browserCount = projects.values.filter { $0 == "浏览器会话" }.count
+                let text = "DBG antigravity base=\(base) 映射=\(projects.count) 浏览器会话=\(browserCount)\n"
+                FileHandle.standardError.write(Data(text.utf8))
+            }
             for path in Self.transcriptFiles(base: base) {
                 files += 1
-                if let cached = cache.cachedBuckets(path: path) {
+                if let cached = cache.cachedBuckets(path: path),
+                   !Self.needsRecompute(cached, path: path, projects: projects) {
                     builder.merge(cached)
                     continue
                 }
                 let buckets = parse(path: path, projects: projects)
+                if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
+                    let un = buckets.filter { $0.project == "-" }.count
+                    let text = "DBG antigravity parse \(Self.conversationID(path: path) ?? "?") 项目=\(buckets.first?.project ?? "none") 未归属桶=\(un)\n"
+                    FileHandle.standardError.write(Data(text.utf8))
+                }
                 cache.store(path: path, buckets: buckets)
                 builder.merge(buckets)
             }
@@ -59,31 +70,106 @@ public struct AntigravitySource: UsageSource {
         return out
     }
 
-    /// 会话 id → 项目名：conversation_summaries.workspace_uris 是 file:// 数组
+    /// 会话 id → 项目名。
+    ///
+    /// 数据源是 conversation_summaries：
+    ///   - workspace_uris：file:// 数组，取最后一个路径的 basename 最准
+    ///   - agent_name = "browser"：Antigravity 的浏览器 agent 会话，本来就没有 workspace
+    ///   - project_id：同一项目下所有会话共享。没有 workspace 的会话可以借同项目的
+    ///     其他会话推断出项目名；整个项目都没 workspace 时，只要其中有浏览器会话，
+    ///     就把它们都归到「浏览器会话」，避免看起来像解析失败。
     static func projectMap(base: String) -> [String: String] {
         let dbPath = base + "/conversation_summaries.db"
         guard FileManager.default.fileExists(atPath: dbPath) else { return [:] }
         var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return [:] }
+        // 这个库是 WAL 模式且 WAL 可能很大：
+        // 只读连接无法创建 -shm，第一次 prepare 就会报 "unable to open database file"(rc=14)，
+        // 项目归属会全部丢失。所以优先读写打开（只碰 -shm/-wal），失败再退回只读。
+        var rc = sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READWRITE, nil)
+        if rc != SQLITE_OK {
+            sqlite3_close(db)
+            db = nil
+            rc = sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil)
+        }
+        guard rc == SQLITE_OK, let db else { return [:] }
         defer { sqlite3_close(db) }
-        var out: [String: String] = [:]
+
+        // 老库里没有 agent_name / project_id 列，先用 PRAGMA 探测，缺列时补空串
+        let cols = columnNames(db: db, table: "conversation_summaries")
+        let agentExpr = cols.contains("agent_name") ? "COALESCE(agent_name,'')" : "''"
+        let projExpr = cols.contains("project_id") ? "COALESCE(project_id,'')" : "''"
+        let sql = "SELECT conversation_id, workspace_uris, \(agentExpr), \(projExpr) FROM conversation_summaries"
+
+        var rows: [(id: String, workspace: String, agent: String, project: String)] = []
         var stmt: OpaquePointer?
-        let sql = "SELECT conversation_id, workspace_uris FROM conversation_summaries"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [:] }
         defer { sqlite3_finalize(stmt) }
         while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let idC = sqlite3_column_text(stmt, 0) else { continue }
-            let id = String(cString: idC)
-            guard let uriC = sqlite3_column_text(stmt, 1) else { continue }
-            let raw = String(cString: uriC)
-            guard let data = raw.data(using: .utf8),
-                  let list = (try? JSONSerialization.jsonObject(with: data)) as? [String],
-                  let first = list.first else { continue }
-            let path = first.hasPrefix("file://") ? String(first.dropFirst(7)) : first
-            let name = ProjectName.basename(path.removingPercentEncoding ?? path)
-            if !name.isEmpty && name != "-" { out[id] = name }
+            let id = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+            guard !id.isEmpty else { continue }
+            rows.append((id,
+                         sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? "",
+                         sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? "",
+                         sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""))
+        }
+
+        // 第一轮：直接能从 workspace 得到名字的会话，并按 project_id 汇总
+        var out: [String: String] = [:]
+        var projectName: [String: String] = [:]     // project_id → 已知项目名
+        var projectHasBrowser: Set<String> = []
+        for r in rows {
+            if let name = workspaceName(r.workspace) {
+                out[r.id] = name
+                if !r.project.isEmpty { projectName[r.project] = name }
+            }
+            if r.agent == "browser" && !r.project.isEmpty { projectHasBrowser.insert(r.project) }
+        }
+        // 第二轮：没名字的会话借同项目的名字；整个项目只有浏览器会话就归到「浏览器会话」
+        for r in rows where out[r.id] == nil {
+            if let name = projectName[r.project] {
+                out[r.id] = name
+            } else if r.agent == "browser" || projectHasBrowser.contains(r.project) {
+                out[r.id] = "浏览器会话"
+            }
         }
         return out
+    }
+
+    /// workspace_uris（file:// 数组）→ 项目名
+    static func workspaceName(_ raw: String) -> String? {
+        guard let data = raw.data(using: .utf8),
+              let list = (try? JSONSerialization.jsonObject(with: data)) as? [String],
+              let first = list.first else { return nil }
+        let path = first.hasPrefix("file://") ? String(first.dropFirst(7)) : first
+        let name = ProjectName.basename(path.removingPercentEncoding ?? path)
+        return (name.isEmpty || name == "-") ? nil : name
+    }
+
+    /// 读表的列名（老库缺列时用来降级）
+    static func columnNames(db: OpaquePointer, table: String) -> Set<String> {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &stmt, nil) == SQLITE_OK,
+              let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: Set<String> = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 1) { out.insert(String(cString: c)) }
+        }
+        return out
+    }
+
+    /// 会话现在能归属了、但缓存里还是未归属 → 这一份要重算
+    /// （浏览器会话是新加的分类，老缓存不会自动更新）
+    static func needsRecompute(_ cached: [UsageBucket], path: String, projects: [String: String]) -> Bool {
+        guard let id = conversationID(path: path), projects[id] != nil else { return false }
+        return cached.contains { $0.project == "-" }
+    }
+
+    /// 路径里的会话 id：.../brain/<id>/.system_generated/logs/xxx.jsonl
+    static func conversationID(path: String) -> String? {
+        let parts = path.components(separatedBy: "/brain/")
+        guard parts.count == 2 else { return nil }
+        return parts[1].components(separatedBy: "/").first
     }
 
     public func parseForTest(path: String, projects: [String: String] = [:]) -> [UsageBucket] {
