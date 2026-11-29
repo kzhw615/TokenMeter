@@ -49,6 +49,7 @@ enum SummaryCache {
         dec.dateDecodingStrategy = .iso8601
         guard let payload = try? dec.decode(Payload.self, from: data),
               payload.version == schemaVersion,
+              Calendar.current.isDate(payload.savedAt, inSameDayAs: now),
               now.timeIntervalSince(payload.savedAt) < maxAge else { return nil }
         var out: [RangeKind: Summary] = [:]
         for (k, v) in payload.summaries {

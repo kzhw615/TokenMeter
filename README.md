@@ -135,7 +135,7 @@ tokenmeter sources                # 查看数据源状态
 - **OpenAI**：GPT-6 系列（astra 10/50、6.1-sol 2/10、6.1-terra 1/5、6-luna 0.1/0.5）、GPT-5.6 / 5.5 / 5.4、GPT-5 Mini、codex 系列等
 - **Anthropic**：Opus 5.5（4/20）、Opus 4.8/4.7/4.6/4.5（5/25）、Fable 5 / 5.1、Mythos 5.1、Sonnet 5.5/5（2/10）、Sonnet 4.6（3/15）、Haiku 5.5（0.1/0.5）、Haiku 4.5（1/5）
 - **Google**：Gemini 4 Argon / Carbon（2/10）、3.1 Pro（2/12）、3.8 / 3.7 Flash（0.75/3.75）
-- **DeepSeek**：V4 Pro（标准价 1.32/3.96）、V4.1 Flash（0.3/1.2）、Chat（0.28/0.42）。**高峰时段（北京时间工作日 9-12 / 14-18）按标准价，其余时段 50%**
+- **DeepSeek**：V4 Pro（标准价 1.32/3.96）、V4.1 Flash（0.3/1.2）、Chat（0.28/0.42）（均按公开价目原值计价）
 - **国产模型**：GLM-5.3 / 5.2 / 5.1（1.4/4.4）、GLM-5.3-FlashX / Flash、DeepSeek、MiniMax M3.1 / M3 / M2.7、Kimi K3.1 / K3 / K2.7 / K2.6、MiMo V2.6 / V2.5、通义千问、混元 HY4 / HY3、阶跃 Step、美团 LongCat
 - **其他**：Grok 4.7 / 4.6 / 4.5 / 4 Fast、Cursor Composer 2.5
 - **家族兜底价**：未单列的型号按家族估价（GLM 1.4/4.4、豆包方舟 0.11/0.28、MiniMax 0.3/1.2、混元 0.15/0.4、千问 0.4/1.2、阶跃 0.5/2、MiMo 0.4/2）

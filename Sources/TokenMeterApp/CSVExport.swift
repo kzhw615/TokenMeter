@@ -15,13 +15,14 @@ enum CSVExport {
     /// 弹保存面板并写文件；失败时把原因写回面板底部提示
     @MainActor
     static func present(model: AppModel, range: RangeKind) {
+        let csv = makeCSV(model: model, range: range)
+        let rows = max(0, csv.split(separator: "\n").count - 1)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "TokenMeter-\(range.rawValue)-\(DayKey.key(for: Date())).csv"
         panel.canCreateDirectories = true
         panel.title = L10n.t("导出用量明细")
-        panel.message = L10n.t("当前范围：") + "\(range.label)（\(CSVExport.makeCSV(model: model, range: range).split(separator: "\n").count - 2) 行数据）"
+        panel.message = L10n.t("当前范围：") + "\(range.label)（\(rows) 行数据）"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let csv = makeCSV(model: model, range: range)
         do {
             try csv.write(to: url, atomically: true, encoding: .utf8)
             model.settingsMessage = L10n.t("已导出到") + " \(url.lastPathComponent)"

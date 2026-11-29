@@ -163,15 +163,8 @@ if opts.command == "help" {
     """)
     exit(0)
 }
-Aggregator.timingEnabled = verbose
-func timed<T>(_ label: String, _ block: () -> T) -> T { verbose ? phase(label, block) : block() }
 
-var cache = timed("cache-load") { opts.noCache ? ScanCache() : ScanCache.load() }
-let scanned = timed("scan") { Aggregator.scan(cache: &cache) }
-if !opts.noCache { timed("cache-save") { cache.save() } }
-let pricing = PricingTable.load()
-let summary = timed("summarize") { Aggregator.summarize(buckets: scanned.buckets, range: opts.range, pricing: pricing, statuses: scanned.statuses) }
-
+// 轻量命令无需触发全量扫描与汇总
 switch opts.command {
 case "activity":
     let active = ActivityDetector.activeSources()
@@ -184,6 +177,54 @@ case "activity":
     } else {
         print("正在燃烧 token 的会话：\(active.joined(separator: ", "))")
     }
+    exit(0)
+case "debug-dsh":
+    let path = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : ""
+    DshSource().debugParse(path: path)
+    exit(0)
+case "watch":
+    setvbuf(stdout, nil, _IOLBF, 0)   // 行缓冲：重定向到文件时也能立刻看到每帧
+    FileHandle.standardError.write(Data("每 \(Int(opts.interval)) 秒刷新，Ctrl-C 退出\n".utf8))
+    let clock = DateFormatter()
+    clock.dateFormat = "HH:mm:ss"
+    var watchCache = opts.noCache ? ScanCache() : ScanCache.load()
+    var firstWatchScan = true
+    while true {
+        watchCache.dirty = false
+        let cutoff = firstWatchScan ? nil : Calendar.current.date(byAdding: .day, value: -2, to: Date())
+        let sc = Aggregator.scan(cache: &watchCache, recentOnlySince: cutoff)
+        if !opts.noCache, watchCache.dirty { watchCache.save() }
+        firstWatchScan = false
+        let p = PricingTable.load()
+        let sm = Aggregator.summarize(buckets: sc.buckets, range: opts.range, pricing: p, statuses: sc.statuses)
+        print("\u{1B}[2J\u{1B}[H", terminator: "")
+        let active = ActivityDetector.activeSources()
+        let burning = active.isEmpty ? "" : "  ·  燃烧中: \(active.joined(separator: ", "))"
+        print("TokenMeter · \(opts.range.label) · \(clock.string(from: Date()))\(burning)")
+        print(String(repeating: "-", count: 64))
+        let shown = opts.excludeCache ? sm.counts.input + sm.counts.output : sm.counts.total
+        print("总用量 \(Fmt.tokens(shown)) tokens · 预估 \(Fmt.cost(sm.cost)) · 缓存命中 \(Fmt.percent(sm.cacheHitRate))")
+        print("")
+        for t in sm.tools.prefix(8) {
+            let v = opts.excludeCache ? t.counts.input + t.counts.output : t.counts.total
+            print("  \(pad(t.tool, 16)) \(pad(Fmt.tokens(v), 12)) \(pad(Fmt.cost(t.cost), 10))")
+        }
+        Thread.sleep(forTimeInterval: opts.interval)
+    }
+default:
+    break
+}
+
+Aggregator.timingEnabled = verbose
+func timed<T>(_ label: String, _ block: () -> T) -> T { verbose ? phase(label, block) : block() }
+
+var cache = timed("cache-load") { opts.noCache ? ScanCache() : ScanCache.load() }
+let scanned = timed("scan") { Aggregator.scan(cache: &cache) }
+if !opts.noCache, cache.dirty { timed("cache-save") { cache.save() } }
+let pricing = PricingTable.load()
+let summary = timed("summarize") { Aggregator.summarize(buckets: scanned.buckets, range: opts.range, pricing: pricing, statuses: scanned.statuses) }
+
+switch opts.command {
 case "verify":
     var issues = DataCheck.run(buckets: scanned.buckets, statuses: scanned.statuses)
     issues += DataCheck.pricingIssues(buckets: scanned.buckets, pricing: pricing)
@@ -205,7 +246,7 @@ case "verify":
     }
 case "export":
     let csv = UsageCSV.make(buckets: scanned.buckets, range: opts.range, pricing: pricing,
-                            includeCache: true)
+                            includeCache: !opts.excludeCache)
     if let out = opts.out {
         let path = NSString(string: out).expandingTildeInPath
         do {
@@ -237,34 +278,6 @@ case "top":
             print("  \(pad(item.0, 28)) \(pad(Fmt.tokens(topDisp(item.1)), 12)) \(share)  \(pad(Fmt.cost(item.2), 10))")
         }
     }
-case "watch":
-    setvbuf(stdout, nil, _IOLBF, 0)   // 行缓冲：重定向到文件时也能立刻看到每帧
-    FileHandle.standardError.write(Data("每 \(Int(opts.interval)) 秒刷新，Ctrl-C 退出\n".utf8))
-    let clock = DateFormatter()
-    clock.dateFormat = "HH:mm:ss"
-    while true {
-        var c = opts.noCache ? ScanCache() : ScanCache.load()
-        let sc = Aggregator.scan(cache: &c)
-        if !opts.noCache { c.save() }
-        let p = PricingTable.load()
-        let sm = Aggregator.summarize(buckets: sc.buckets, range: opts.range, pricing: p, statuses: sc.statuses)
-        print("\u{1B}[2J\u{1B}[H", terminator: "")
-        let active = ActivityDetector.activeSources()
-        let burning = active.isEmpty ? "" : "  ·  燃烧中: \(active.joined(separator: ", "))"
-        print("TokenMeter · \(opts.range.label) · \(clock.string(from: Date()))\(burning)")
-        print(String(repeating: "-", count: 64))
-        let shown = opts.excludeCache ? sm.counts.input + sm.counts.output : sm.counts.total
-        print("总用量 \(Fmt.tokens(shown)) tokens · 预估 \(Fmt.cost(sm.cost)) · 缓存命中 \(Fmt.percent(sm.cacheHitRate))")
-        print("")
-        for t in sm.tools.prefix(8) {
-            let v = opts.excludeCache ? t.counts.input + t.counts.output : t.counts.total
-            print("  \(pad(t.tool, 16)) \(pad(Fmt.tokens(v), 12)) \(pad(Fmt.cost(t.cost), 10))")
-        }
-        Thread.sleep(forTimeInterval: opts.interval)
-    }
-case "debug-dsh":
-    let path = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : ""
-    DshSource().debugParse(path: path)
 case "sources":
     print("数据来源：")
     for s in summary.sourceStatuses {
@@ -315,7 +328,7 @@ case "report":
     print("按项目：")
     if summary.projects.isEmpty { print("  （无数据）") }
     for p in summary.projects.prefix(10) {
-        print("  \(pad(p.project, 28)) \(pad(Fmt.tokens(disp(p.counts)), 12)) \(pad(Fmt.percent(p.share), 8)) \(Fmt.cost(p.cost))  [\(p.tools.joined(separator: ","))]")
+        print("  \(pad(p.project, 28)) \(pad(Fmt.tokens(disp(p.counts)), 12)) \(pad(Fmt.percent(shareOf(p.counts)), 8)) \(Fmt.cost(p.cost))  [\(p.tools.joined(separator: ","))]")
     }
     print("")
     print("每日：")

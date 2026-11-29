@@ -175,8 +175,10 @@ public enum RangeKind: String, CaseIterable, Codable, Sendable {
             prevComps.year = comps.year
             prevComps.month = (comps.month ?? 1) - 1
             prevComps.day = 1
-            guard let prevFirst = calendar.date(from: prevComps),
-                  let prevSameDay = calendar.date(byAdding: .day, value: day - 1, to: prevFirst) else { return nil }
+            guard let prevFirst = calendar.date(from: prevComps) else { return nil }
+            let prevMonthDays = calendar.range(of: .day, in: .month, for: prevFirst)?.count ?? day
+            let clampedDay = min(day, prevMonthDays)
+            guard let prevSameDay = calendar.date(byAdding: .day, value: clampedDay - 1, to: prevFirst) else { return nil }
             return (DayKey.key(for: prevFirst, calendar: calendar),
                     DayKey.key(for: prevSameDay, calendar: calendar))
         }

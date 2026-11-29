@@ -34,22 +34,34 @@ public struct AntigravitySource: UsageSource {
                 let text = "DBG antigravity base=\(base) 映射=\(projects.count) 浏览器会话=\(browserCount)\n"
                 FileHandle.standardError.write(Data(text.utf8))
             }
-            for path in Self.transcriptFiles(base: base) {
-                files += 1
-                if let cached = cache.cachedBuckets(path: path),
+            let transcripts = Self.transcriptFiles(base: base)
+            files += transcripts.count
+            let prints = SourcePaths.parallelFingerprints(transcripts)
+            var toParse: [String] = []
+            for (i, path) in transcripts.enumerated() {
+                if let fp = prints[i],
+                   let cached = cache.cachedBuckets(path: path, size: fp.size, mtime: fp.mtime),
                    !Self.needsRecompute(cached, path: path, projects: projects) {
+                    ScanProgressReporter.current?.bump()
                     builder.merge(cached)
-                    continue
+                } else {
+                    toParse.append(path)
                 }
-                let buckets = parse(path: path, projects: projects)
-                if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
+            }
+            let dbg = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
+            BoundedParallel.chunkedMap(toParse, chunkSize: 16, transform: { path in
+                let buckets = self.parse(path: path, projects: projects)
+                ScanProgressReporter.current?.bump()
+                return buckets
+            }, handle: { path, buckets in
+                if dbg {
                     let un = buckets.filter { $0.project == "-" }.count
                     let text = "DBG antigravity parse \(Self.conversationID(path: path) ?? "?") 项目=\(buckets.first?.project ?? "none") 未归属桶=\(un)\n"
                     FileHandle.standardError.write(Data(text.utf8))
                 }
                 cache.store(path: path, buckets: buckets)
                 builder.merge(buckets)
-            }
+            })
         }
         return ScanResult(buckets: builder.buckets, files: files)
     }
@@ -59,12 +71,21 @@ public struct AntigravitySource: UsageSource {
         let fm = FileManager.default
         let brain = base + "/brain"
         guard let sessions = try? fm.contentsOfDirectory(atPath: brain) else { return [] }
+        let cutoff = SourcePaths.recentOnlyCutoff
         var out: [String] = []
         for s in sessions {
             let logs = "\(brain)/\(s)/.system_generated/logs"
             for name in ["transcript_full.jsonl", "transcript.jsonl"] {
                 let p = "\(logs)/\(name)"
-                if fm.fileExists(atPath: p) { out.append(p); break }
+                let url = URL(fileURLWithPath: p)
+                guard let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+                      let mtime = vals.contentModificationDate else { continue }
+                if let cutoff, mtime < cutoff { break }
+                if let size = vals.fileSize {
+                    SourcePaths.rememberAttr(p, size: Int64(size), mtime: mtime.timeIntervalSince1970)
+                }
+                out.append(p)
+                break
             }
         }
         return out
@@ -177,49 +198,49 @@ public struct AntigravitySource: UsageSource {
     }
 
     private func parse(path: String, projects: [String: String]) -> [UsageBucket] {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
-        defer { try? handle.close() }
-        guard let data = try? handle.readToEnd(), !data.isEmpty else { return [] }
-
-        // 会话 id 在路径里：.../brain/<id>/.system_generated/logs/xxx.jsonl
-        var conversation = ""
-        let parts = path.components(separatedBy: "/brain/")
-        if parts.count == 2 {
-            conversation = parts[1].components(separatedBy: "/").first ?? ""
-        }
+        guard let reader = LineReader(path: path) else { return [] }
+        let conversation = Self.conversationID(path: path) ?? ""
         let project = projects[conversation]
 
         let builder = BucketBuilder(tool: "Antigravity")
         if let project { builder.project = project }
-        for lineData in data.split(separator: 0x0A) {
-            // 先做便宜的字节级过滤：只有带用量的行才值得解析 JSON
-            guard lineData.count > 40,
-                  let s = String(data: Data(lineData), encoding: .utf8),
-                  s.contains("\"input_tokens\""),
-                  s.contains("PLANNER_RESPONSE") else { continue }
-            guard let d = s.data(using: .utf8),
-                  let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { continue }
-            let input = (o["input_tokens"] as? NSNumber)?.int64Value ?? 0
-            let output = (o["output_tokens"] as? NSNumber)?.int64Value ?? 0
-            let cacheRead = (o["cache_read_tokens"] as? NSNumber)?.int64Value ?? 0
-            let cacheWrite = (o["cache_creation_tokens"] as? NSNumber)?.int64Value
-                ?? (o["cache_write_tokens"] as? NSNumber)?.int64Value ?? 0
+        reader.forEachLine { line in
+            // 先做便宜的过滤：只有带用量的 PLANNER_RESPONSE 行才值得解析 JSON
+            guard line.count > 40,
+                  line.contains("\"input_tokens\""),
+                  line.contains("PLANNER_RESPONSE"),
+                  let o = JSONUtil.object(line) else { return }
+            let input = JSONUtil.int(o, "input_tokens")
+            let output = JSONUtil.int(o, "output_tokens")
+            let cacheRead = JSONUtil.int(o, "cache_read_tokens")
+            let cacheWrite = JSONUtil.intOrNil(o, "cache_creation_tokens")
+                ?? JSONUtil.intOrNil(o, "cache_write_tokens") ?? 0
             let counts = TokenCounts(input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite)
-            guard counts.total > 0 else { continue }
-            let model = (o["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
-            let date = (o["created_at"] as? String).flatMap(Self.parseISO) ?? Date()
+            guard counts.total > 0 else { return }
+            let model = JSONUtil.string(o, "model").flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
+            let date = JSONUtil.date(o, "created_at") ?? Date()
             builder.add(date: date, model: model, counts: counts)
         }
         return builder.buckets
     }
 
-    /// created_at 形如 2026-11-21T18:01:48Z（UTC）
-    static func parseISO(_ s: String) -> Date? {
+    private static let isoLock = NSLock()
+    private static let isoPlain: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
-        if let d = f.date(from: s) { return d }
+        return f
+    }()
+    private static let isoFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.date(from: s)
+        return f
+    }()
+
+    /// created_at 形如 2026-11-21T18:01:48Z（UTC）
+    static func parseISO(_ s: String) -> Date? {
+        isoLock.withLock {
+            isoPlain.date(from: s) ?? isoFrac.date(from: s)
+        }
     }
 }
 #endif

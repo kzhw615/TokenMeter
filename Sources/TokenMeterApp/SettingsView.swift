@@ -15,6 +15,7 @@ struct SettingsView: View {
                 appearanceCard
                 dockCard
                 budgetCard
+                subscriptionCard
                 dockSourcesCard
                 pricingCard
                 sourcesCard
@@ -175,17 +176,21 @@ struct SettingsView: View {
     }
 
     private var budgetCard: some View {
-        card(L10n.t("预算提醒")) {
-            budgetRow(label: L10n.t("每日"), value: Binding(get: { model.dailyBudget }, set: { model.dailyBudget = $0 }),
-                      cost: model.summariesByRange[.today]?.cost)
-            budgetRow(label: L10n.t("每月"), value: Binding(get: { model.monthlyBudget }, set: { model.monthlyBudget = $0 }),
-                      cost: model.summariesByRange[.thisMonth]?.cost)
+        let todayCost = model.summariesByRange[.today].map { model.effectiveCost(for: $0) }
+        let monthCost = model.summariesByRange[.thisMonth].map { model.effectiveCost(for: $0) }
+        return card(L10n.t("预算提醒")) {
+            budgetRow(label: L10n.t("每日"), emptyPrefix: L10n.t("今日"),
+                      value: Binding(get: { model.dailyBudget }, set: { model.dailyBudget = $0 }),
+                      cost: todayCost)
+            budgetRow(label: L10n.t("每月"), emptyPrefix: L10n.t("本月"),
+                      value: Binding(get: { model.monthlyBudget }, set: { model.monthlyBudget = $0 }),
+                      cost: monthCost)
             Text(L10n.t("达到 80% 和 100% 时发送系统通知；填 0 表示不提醒。"))
                 .font(.caption2).foregroundStyle(.tertiary)
         }
     }
 
-    private func budgetRow(label: String, value: Binding<Double>, cost: Double?) -> some View {
+    private func budgetRow(label: String, emptyPrefix: String, value: Binding<Double>, cost: Double?) -> some View {
         HStack(spacing: 8) {
             Text(label).font(.caption).frame(width: 46, alignment: .leading)
                 .lineLimit(1).minimumScaleFactor(0.7)
@@ -205,29 +210,101 @@ struct SettingsView: View {
                     .frame(width: 90)
                     .tint(over ? Color.red : model.theme.primary)
             } else {
-                Text(L10n.t("今日") + " \(Fmt.cost(cost ?? 0))")
+                Text(emptyPrefix + " \(Fmt.cost(cost ?? 0))")
                     .font(.caption2).foregroundStyle(.tertiary)
             }
         }
+    }
+
+    // MARK: - 订阅制工具
+
+    private var availableToolsForSubscription: [String] {
+        var names = Set<String>()
+        if let allTools = model.summariesByRange[.all]?.tools {
+            for t in allTools { names.insert(t.tool) }
+        }
+        for (name, _) in model.sourceStates { names.insert(name) }
+        names.formUnion(model.subscriptionTools)
+        return names.sorted()
+    }
+
+    private var subscriptionCard: some View {
+        let tools = availableToolsForSubscription
+        let monthTools = model.summariesByRange[.thisMonth]?.tools ?? []
+        return card(L10n.t("订阅制工具")) {
+            Text(L10n.t("标记为订阅的工具按月费评估回本倍率，面板会区分按量与订阅等效价值。"))
+                .font(.caption2).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !tools.isEmpty {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), spacing: 6) {
+                    ForEach(tools, id: \.self) { name in
+                        subscriptionChip(name)
+                    }
+                }
+            }
+            let selected = tools.filter { model.isSubscription($0) }
+            if !selected.isEmpty {
+                Divider()
+                ForEach(selected, id: \.self) { name in
+                    let monthVal = monthTools.first(where: { $0.tool == name })?.cost ?? 0
+                    let fee = model.subscriptionFee(for: name)
+                    HStack(spacing: 8) {
+                        Text(name).font(.caption).frame(width: 88, alignment: .leading).lineLimit(1)
+                        TextField("0", value: Binding(
+                            get: { model.subscriptionFee(for: name) },
+                            set: { model.setSubscriptionFee($0, for: name) }
+                        ), format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 68)
+                        .font(.caption)
+                        Text(L10n.t("USD/月")).font(.caption2).foregroundStyle(.secondary)
+                        Spacer()
+                        if fee > 0 {
+                            let ratio = monthVal / fee
+                            Text(L10n.t("本月等效") + " \(Fmt.cost(monthVal)) (\(String(format: "%.1f×", ratio)))")
+                                .font(.caption2).monospacedDigit()
+                                .foregroundStyle(ratio >= 1 ? Color.green : Color.secondary)
+                        } else {
+                            Text(L10n.t("本月等效") + " \(Fmt.cost(monthVal))")
+                                .font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+            Toggle(L10n.t("预算告警排除订阅工具"), isOn: $model.excludeSubscriptionFromBudget)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.caption)
+        }
+    }
+
+    private func subscriptionChip(_ name: String) -> some View {
+        let on = model.isSubscription(name)
+        return Button {
+            model.toggleSubscription(name)
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(on ? model.theme.primary : Color.secondary.opacity(0.35))
+                    .frame(width: 5, height: 5)
+                Text(name).font(.caption2).lineLimit(1)
+                    .foregroundStyle(on ? Color.primary.opacity(0.9) : Color.secondary.opacity(0.65))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7).padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(on ? model.theme.primary.opacity(0.14) : Color.primary.opacity(0.04))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 坞内展示源
 
     private var dockSourcesCard: some View {
         card(L10n.t("悬浮坞显示的工具")) {
-            HStack(spacing: 9) {
-                Text(L10n.t("材质")).font(.caption).foregroundStyle(.secondary).frame(width: 74, alignment: .leading).lineLimit(1).minimumScaleFactor(0.75)
-                Picker(L10n.t("材质"), selection: dockMaterial) {
-                    Text(L10n.t("黑色")).tag("ink")
-                    Text(L10n.t("液态玻璃")).tag("glass")
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .labelsHidden()
-
-                Text(L10n.t("消耗速度")).font(.caption).foregroundStyle(.secondary).frame(width: 74, alignment: .leading).lineLimit(1).minimumScaleFactor(0.75)
-                ratePicker
-            }
             Toggle(L10n.t("显示工具状态"), isOn: Binding(get: { model.dockShowHarness }, set: { model.dockShowHarness = $0 }))
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -286,13 +363,13 @@ struct SettingsView: View {
         let toolTokens: [String: Int64] = Dictionary(
             (today?.tools ?? []).map { ($0.tool, model.includeCache ? $0.counts.total : $0.counts.input + $0.counts.output) },
             uniquingKeysWith: +)
-        let snap = ActivityDetector.activitySnapshot()
+        let lastActive = model.sourceLastActive
         var rows: [(String, Int64, Int?, Date?, String?)] = []
         for st in statuses where st.enabled {
             rows.append((st.name,
                          toolTokens[st.name] ?? 0,
                          st.files,
-                         snap.first { $0.name == st.name }?.lastActive,
+                         lastActive[st.name],
                          st.note))
         }
         return rows.sorted { $0.1 > $1.1 }
@@ -316,7 +393,7 @@ struct SettingsView: View {
                                 .font(.caption2).foregroundStyle(.tertiary)
                                 .frame(width: 62, alignment: .trailing)
                             Spacer()
-                            Text(r.last.map { lastSeenFormatter.string(from: $0) } ?? L10n.t("无记录"))
+                            Text(r.last.map { Self.lastSeenFormatter.string(from: $0) } ?? L10n.t("无记录"))
                                 .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                         }
                         if let note = r.note, !note.isEmpty {
@@ -332,11 +409,11 @@ struct SettingsView: View {
         }
     }
 
-    private var lastSeenFormatter: DateFormatter {
+    private static let lastSeenFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "MM-dd HH:mm"
         return f
-    }
+    }()
 
     // MARK: - 数据体检 + 状态判定说明
 

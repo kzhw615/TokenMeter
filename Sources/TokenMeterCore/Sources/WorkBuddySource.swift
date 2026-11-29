@@ -12,7 +12,7 @@ public struct WorkBuddySource: UsageSource {
     public init() {}
 
     public func logFiles() -> [String] {
-        SourcePaths.files(under: "~/.workbuddy/traces", suffix: ".jsonl")
+        SourcePaths.files(under: ["~/.workbuddy/traces"], suffixes: [".jsonl"])
     }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
@@ -108,6 +108,9 @@ public struct WorkBuddySource: UsageSource {
         return builder.buckets
     }
 
+    private static let pathTokenStopSet = CharacterSet(charactersIn: "\"\\'\n\r\t /<>|*?()[],;")
+    private static let pathTailStopSet = CharacterSet(charactersIn: "\"\\'\n\r\t <>|*?()[],;")
+
     /// 从一行文本里提取「看起来像项目根目录」的路径（workSpace 匹配不上时的兜底）
     ///
     /// 规则：
@@ -123,7 +126,7 @@ public struct WorkBuddySource: UsageSource {
             scan = scan[r.upperBound...]
             let seg = scan.prefix { ch in
                 guard let u = ch.unicodeScalars.first else { return false }
-                return !CharacterSet(charactersIn: "\"\\'\n\r\t /<>|*?()[],;").contains(u)
+                return !Self.pathTokenStopSet.contains(u)
             }
             if !seg.isEmpty { out.append(String(seg)) }
             scan = seg.endIndex < scan.endIndex ? scan[seg.endIndex...] : Substring("")
@@ -132,10 +135,9 @@ public struct WorkBuddySource: UsageSource {
         var rest = Substring(line)
         while let r = rest.range(of: home + "/") {
             rest = rest[r.upperBound...]
-            let stop = CharacterSet(charactersIn: "\"\\'\n\r\t <>|*?()[],;")
             let tail = rest.prefix { ch in
                 guard let u = ch.unicodeScalars.first else { return false }
-                return !stop.contains(u) && !CharacterSet.whitespacesAndNewlines.contains(u)
+                return !Self.pathTailStopSet.contains(u) && !CharacterSet.whitespacesAndNewlines.contains(u)
             }
             let comps = tail.split(separator: "/").map(String.init)
             if let root = projectRoot(fromHomeRelative: comps) { out.append(root) }
@@ -185,13 +187,14 @@ public struct WorkBuddySource: UsageSource {
     }
 
     private static let projectsLock = NSLock()
-    private static var projectsStore: [(path: String, name: String)]?
+    private static var projectsStore: (at: Date, list: [(path: String, name: String)])?
 
     static func projects() -> [(path: String, name: String)] {
         projectsLock.withLock {
-            if let p = projectsStore { return p }
+            let now = Date()
+            if let p = projectsStore, now.timeIntervalSince(p.at) < 60 { return p.list }
             let p = loadProjects()
-            projectsStore = p
+            projectsStore = (now, p)
             return p
         }
     }

@@ -58,7 +58,7 @@ public enum DataCheck {
         // ── 2. 异常大的单条分桶（解析错位时常见）──────────────────────────────
         let huge = buckets.filter { $0.counts.total > 5_000_000_000 }
         if !huge.isEmpty {
-            let sample = huge.prefix(3).map { "\($0.tool)/\($0.day) \(format(huge.first!.counts.total))" }.joined(separator: "、")
+            let sample = huge.prefix(3).map { "\($0.tool)/\($0.day) \(format($0.counts.total))" }.joined(separator: "、")
             issues.append(.init(level: .warning, title: "单条分桶用量异常大",
                                 detail: "\(huge.count) 条分桶单小时超过 50 亿 tokens（如 \(sample)），可能存在重复累积或解析错位"))
         }

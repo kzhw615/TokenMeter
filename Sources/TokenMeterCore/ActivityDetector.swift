@@ -108,20 +108,29 @@ public enum ActivityDetector {
     private static let snapshotLock = NSLock()
 
     public static func activitySnapshot(now: Date = Date()) -> [SourceActivity] {
-        snapshotLock.lock()
-        if let c = snapshotCache, now.timeIntervalSince(c.at) < 1.5 {
-            snapshotLock.unlock()
-            return c.value
-        }
-        snapshotLock.unlock()
-        let value = computeSnapshot(now: now)
-        snapshotLock.lock()
-        snapshotCache = (now, value)
-        snapshotLock.unlock()
-        return value
+        activitySnapshotWithDetails(now: now).activities
     }
 
-    private static func computeSnapshot(now: Date) -> [SourceActivity] {
+    public static func activitySnapshotWithDetails(now: Date = Date()) -> (activities: [SourceActivity], codexTurn: (running: Bool, lastActive: Date?, lastCompleted: Date?)?) {
+        snapshotLock.lock()
+        if let c = snapshotCache, now.timeIntervalSince(c.at) < 1.5 {
+            let val = c.value
+            let turn = snapshotCodexTurn
+            snapshotLock.unlock()
+            return (val, turn)
+        }
+        snapshotLock.unlock()
+        let result = computeSnapshot(now: now)
+        snapshotLock.lock()
+        snapshotCache = (now, result.activities)
+        snapshotCodexTurn = result.codexTurn
+        snapshotLock.unlock()
+        return result
+    }
+
+    private static var snapshotCodexTurn: (running: Bool, lastActive: Date?, lastCompleted: Date?)?
+
+    private static func computeSnapshot(now: Date) -> (activities: [SourceActivity], codexTurn: (running: Bool, lastActive: Date?, lastCompleted: Date?)?) {
         let recentCutoff = now.addingTimeInterval(-600)
         // 同一棵目录树只走一遍：latest 与 topLevel 一起算出来。
         // 原来 latestMtime / latestTopLevelMtime 各遍历一次，等于每次轮询把上万文件 stat 两遍。
@@ -132,8 +141,7 @@ public enum ActivityDetector {
 
         let claude = walk("~/.claude/projects", [".jsonl"])
         let codexTurn = codexTurnState(now: now)
-        let codexLatest = codexMtime(now: now, topLevelOnly: false, recentCutoff: recentCutoff)
-        let codexTop = codexMtime(now: now, topLevelOnly: true, recentCutoff: recentCutoff)
+        let codexFiles = codexBothMtime(now: now, recentCutoff: recentCutoff)
         let dsh = walk("~/.dsh/sessions", [".zstd", ".jsonl"])
         let wb = walk("~/.workbuddy/traces", [".jsonl"])
         let omb = walk("~/.openmausbot/usage", [".jsonl"])
@@ -152,11 +160,11 @@ public enum ActivityDetector {
         // Antigravity：看会话转录的最后写入时间（三种安装位置都要覆盖）
         let antigravity = antigravityMtime()
 
-        return [
+        let activities = [
             SourceActivity(name: "Claude Code", lastActive: claude.0, topLevel: claude.1),
             SourceActivity(name: "Codex",
-                           lastActive: newer(codexLatest, codexTurn?.lastActive),
-                           topLevel: newer(codexTop, codexTurn?.lastCompleted)),
+                           lastActive: newer(codexFiles.latest, codexTurn?.lastActive),
+                           topLevel: newer(codexFiles.top, codexTurn?.lastCompleted)),
             SourceActivity(name: "DSH", lastActive: dsh.0, topLevel: dsh.1),
             SourceActivity(name: "WorkBuddy", lastActive: wb.0, topLevel: wb.1),
             SourceActivity(name: "OpenCode", lastActive: openCode, topLevel: openCode),
@@ -171,6 +179,7 @@ public enum ActivityDetector {
             SourceActivity(name: "Qoder", lastActive: qoder, topLevel: qoder),
             SourceActivity(name: "Antigravity", lastActive: antigravity, topLevel: antigravity),
         ]
+        return (activities, codexTurn)
     }
 
 
@@ -324,6 +333,7 @@ public enum ActivityDetector {
         return vaultHasClaudianPlugin(vault)
     }
 
+    private static let cacheLock = NSLock()
     private static var claudeVaultCache: (at: Date, path: String?)?
 
     /// 从会话日志开头提取 cwd（只读前 256KB）
@@ -343,7 +353,7 @@ public enum ActivityDetector {
     /// 最新 Claude 会话所属项目路径（由 projects 目录名解码，缓存 30 秒）
     public static func newestClaudeProjectPath() -> String? {
         let now = Date()
-        if let c = claudeVaultCache, now.timeIntervalSince(c.at) < 30 { return c.path }
+        if let hit = cacheLock.withLock({ claudeVaultCache }), now.timeIntervalSince(hit.at) < 30 { return hit.path }
         let base = SourcePaths.expand("~/.claude/projects")
         var newest: (dir: String, mtime: Date)?
         if let projects = try? FileManager.default.contentsOfDirectory(atPath: base) {
@@ -364,7 +374,7 @@ public enum ActivityDetector {
                .max(by: { (SourcePaths.mtime(dir + "/" + $0) ?? .distantPast) < (SourcePaths.mtime(dir + "/" + $1) ?? .distantPast) }) {
             path = Self.cwdFromLog(dir + "/" + newestFile)
         }
-        claudeVaultCache = (now, path)
+        cacheLock.withLock { claudeVaultCache = (now, path) }
         return path
     }
 
@@ -373,13 +383,13 @@ public enum ActivityDetector {
     /// 该目录是否装了 claudian 插件（缓存 60 秒）
     public static func vaultHasClaudianPlugin(_ path: String) -> Bool {
         let now = Date()
-        if let c = claudianCache[path], now.timeIntervalSince(c.at) < 60 { return c.has }
+        if let c = cacheLock.withLock({ claudianCache[path] }), now.timeIntervalSince(c.at) < 60 { return c.has }
         let plugins = path + "/.obsidian/plugins"
         var has = false
         if let names = try? FileManager.default.contentsOfDirectory(atPath: plugins) {
             has = names.contains { $0.lowercased().contains("claudian") }
         }
-        claudianCache[path] = (now, has)
+        cacheLock.withLock { claudianCache[path] = (now, has) }
         return has
     }
 
@@ -514,7 +524,7 @@ public enum ActivityDetector {
     /// traces 目录里是否还有近期写入（缓存 10 秒，避免每轮都 stat 数百个文件）
     private static var tracesCache: (at: Date, active: Bool)?
     public static func workBuddyTracesActive(now: Date = Date(), window: TimeInterval = 120) -> Bool {
-        if let c = tracesCache, now.timeIntervalSince(c.at) < 10 { return c.active }
+        if let c = cacheLock.withLock({ tracesCache }), now.timeIntervalSince(c.at) < 10 { return c.active }
         let fm = FileManager.default
         let base = SourcePaths.expand("~/.workbuddy/traces")
         var newest: Date?
@@ -530,7 +540,7 @@ public enum ActivityDetector {
             }
         }
         let active = newest.map { now.timeIntervalSince($0) <= window } ?? false
-        tracesCache = (now, active)
+        cacheLock.withLock { tracesCache = (now, active) }
         return active
     }
 
@@ -570,7 +580,22 @@ public enum ActivityDetector {
         return latest
     }
 
-    /// Codex 只扫今天/昨天的日期目录，避免遍历全部 6000+ 文件
+    /// Codex 只扫今天/昨天的日期目录，一次遍历同时算出 latest 与 topLevel
+    private static func codexBothMtime(now: Date, recentCutoff: Date) -> (latest: Date?, top: Date?) {
+        let cal = Calendar.current
+        var latest: Date?
+        var top: Date?
+        for offset in 0...1 {
+            guard let day = cal.date(byAdding: .day, value: -offset, to: now) else { continue }
+            let comps = cal.dateComponents([.year, .month, .day], from: day)
+            let dir = String(format: "~/.codex/sessions/%04d/%02d/%02d", comps.year!, comps.month!, comps.day!)
+            let r = latestBoth(under: dir, suffixes: [".jsonl", ".zst"], recentCutoff: recentCutoff)
+            latest = newer(latest, r.latest)
+            top = newer(top, r.top)
+        }
+        return (latest, top)
+    }
+
     private static func codexMtime(now: Date, topLevelOnly: Bool, recentCutoff: Date) -> Date? {
         let cal = Calendar.current
         var latest: Date?
@@ -607,6 +632,7 @@ public enum ActivityDetector {
         for (p, v) in recent.sorted(by: { $0.1 > $1.1 }) {
             if isSubagentFile(p) { continue }
             if latest == nil || v > latest! { latest = v }
+            break
         }
         return latest
     }
@@ -643,6 +669,7 @@ public enum ActivityDetector {
             for (p, v) in recent.sorted(by: { $0.1 > $1.1 }) {
                 if isSubagentFile(p) { continue }
                 if top == nil || v > top! { top = v }
+                break
             }
         }
         return (latest, top)
@@ -670,8 +697,10 @@ public enum ActivityDetector {
         // 路径级标记（Claude Code 的 subagents/ 子目录、DSH 的 subagent 分区）
         let lower = path.lowercased()
         if lower.contains("/subagent") || lower.contains("subagents/") || lower.contains("-sub-") { return true }
+        // 压缩文件不做明文 UTF-8 头部搜索
+        if lower.hasSuffix(".zst") || lower.hasSuffix(".zstd") { return false }
         // 内容级标记（Codex session_meta.thread_source == "subagent" 或含 parent_thread_id）
-        // 只读文件头部 8KB，判断代价极低
+        // 只读文件头部，判断代价极低
         guard let fh = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? fh.close() }
         guard let head = try? fh.read(upToCount: 65536), !head.isEmpty else { return false }

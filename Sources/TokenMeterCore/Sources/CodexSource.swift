@@ -45,10 +45,14 @@ public struct CodexSource: UsageSource {
             guard let fp = prints[i] else { toParse.append(path); continue }
             if let cached = cache.cachedBuckets(path: path, size: fp.size, mtime: fp.mtime) {
                 // 迁移：旧缓存里带 unknown 的文件重解析一次（子会话可继承父线程模型）；
-                // 另外老版本没解析 project，缓存里是 "-"，也重解析一次补上项目归属
+                // 另外老版本没解析 project，缓存里是 "-"，也重解析一次补上项目归属。
+                // 用 marker 记住已尝试修复过的文件，避免本来就没写 cwd/model 的老日志每次刷新都被无限重解析。
+                let markKey = "__codexfix:\(path)"
                 let needsModelFix = cached.contains { $0.model == "unknown" && $0.counts.total > 0 }
                 let needsProjectFix = cached.contains { $0.project == "-" && $0.counts.total > 0 }
-                if needsModelFix || needsProjectFix {
+                if (needsModelFix || needsProjectFix), threadModels[markKey] == nil {
+                    threadModels[markKey] = "1"
+                    cache.dirty = true
                     toParse.append(path)
                     continue
                 }

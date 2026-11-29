@@ -633,7 +633,7 @@ final class TokenMeterCoreTests: XCTestCase {
 
     func testDshProjectAttribution() {
         let msg = #"{"type":"assistant/message","time":1794156046001,"data":{"turn":1,"step":1,"usage":{"inputTokens":6,"outputTokens":100,"cacheReadTokens":0,"cacheWriteTokens":0}}}"#
-        let p = write("session.v4.jsonl", msg + "\n")
+        _ = write("session.v4.jsonl", msg + "\n")
         // 通过临时目录结构模拟 sessions/<ws>/session-x/file
         let ws = tmp + "/--Users-kzhw-Documents-deepseek-harness-token~7EDF~8BA1~63D2~4EF6--/session-abc"
         try! FileManager.default.createDirectory(atPath: ws, withIntermediateDirectories: true)
@@ -717,5 +717,160 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(ProjectName.decodeClaude("645564414bdd.jsonl"), "-", "Windows 扁平布局应归未归属")
         XCTAssertEqual(ProjectName.basename("/a/b/crepo"), "crepo")
         XCTAssertEqual(ProjectName.basename("C:\\Users\\a\\Documents\\Codex\\2026-11-01\\sao-mi"), "sao-mi")
+    }
+
+    // MARK: - 回归测试
+
+    /// -fast 属于模型名本身，不能被当成思考强度后缀剥离
+    func testModelEffortSuffixPreservesFastModels() {
+        XCTAssertEqual(Aggregator.normalizedModel("grok-4-fast"), "grok-4-fast")
+        XCTAssertEqual(Aggregator.normalizedModel("composer-2.5-fast"), "composer-2.5-fast")
+        XCTAssertEqual(Aggregator.normalizedModel("fast-model"), "fast-model")
+        let table = PricingTable(prices: PricingTable.builtin)
+        XCTAssertEqual(table.price(for: Aggregator.normalizedModel("grok-4-fast"))?.input, 0.2)
+        XCTAssertEqual(table.price(for: Aggregator.normalizedModel("composer-2.5-fast"))?.input, 3.0)
+    }
+
+    /// 本月环比在 31 号或 3 月底不能溢出到上月之后的月份
+    func testThisMonthPreviousClampsShortMonth() {
+        let cal = Calendar.current
+        let mar31 = DayKey.date(from: "2026-03-31")!
+        let r1 = RangeKind.thisMonth.previousDayRange(now: mar31, calendar: cal)
+        XCTAssertEqual(r1?.start, "2026-02-01")
+        XCTAssertEqual(r1?.end, "2026-02-28")
+
+        let leapMar31 = DayKey.date(from: "2024-03-31")!
+        let r2 = RangeKind.thisMonth.previousDayRange(now: leapMar31, calendar: cal)
+        XCTAssertEqual(r2?.start, "2024-02-01")
+        XCTAssertEqual(r2?.end, "2024-02-29")
+
+        let may31 = DayKey.date(from: "2026-05-31")!
+        let r3 = RangeKind.thisMonth.previousDayRange(now: may31, calendar: cal)
+        XCTAssertEqual(r3?.start, "2026-04-01")
+        XCTAssertEqual(r3?.end, "2026-04-30")
+    }
+
+    /// summarizeAll 一次扫描 7 个范围的结果必须与单范围 summarize 完全一致
+    func testSummarizeAllMatchesIndividualSummarize() {
+        let now = DayKey.date(from: "2026-11-29")!.addingTimeInterval(15 * 3600)
+        let buckets = [
+            UsageBucket(day: "2026-10-15", hour: 10, tool: "Codex", model: "gpt-6.1-sol", project: "p1",
+                        counts: TokenCounts(input: 1000, output: 200, cacheRead: 3000), requests: 2),
+            UsageBucket(day: "2026-11-20", hour: 11, tool: "Claude Code", model: "claude-sonnet-5", project: "p2",
+                        counts: TokenCounts(input: 2000, output: 500, cacheRead: 4000, cacheWrite: 500), requests: 3),
+            UsageBucket(day: "2026-11-28", hour: 9, tool: "DSH", model: "deepseek-v4.1-flash", project: "p1",
+                        counts: TokenCounts(input: 500, output: 100), requests: 1),
+            UsageBucket(day: "2026-11-29", hour: 10, tool: "Codex", model: "grok-4-fast", project: "p1",
+                        counts: TokenCounts(input: 800, output: 150, cacheRead: 200), requests: 2),
+        ]
+        let pricing = PricingTable(prices: PricingTable.builtin)
+        let all = Aggregator.summarizeAll(buckets: buckets, pricing: pricing, statuses: [], now: now)
+        XCTAssertEqual(all.count, RangeKind.allCases.count)
+        for r in RangeKind.allCases {
+            let single = Aggregator.summarize(buckets: buckets, range: r, pricing: pricing, statuses: [], now: now)
+            let batch = all[r]!
+            XCTAssertEqual(batch.counts, single.counts)
+            XCTAssertEqual(batch.cost, single.cost, accuracy: 1e-9)
+            XCTAssertEqual(batch.requests, single.requests)
+            XCTAssertEqual(batch.previousCounts, single.previousCounts)
+            XCTAssertEqual(batch.previousCost ?? -1, single.previousCost ?? -1, accuracy: 1e-9)
+            XCTAssertEqual(batch.comparableCounts, single.comparableCounts)
+            XCTAssertEqual(batch.comparableCost ?? -1, single.comparableCost ?? -1, accuracy: 1e-9)
+            XCTAssertEqual(batch.habitGrid, single.habitGrid)
+        }
+    }
+
+    /// UsageCSV 合并同日同维度分桶、遵循 includeCache 并带 UTF-8 BOM
+    func testUsageCSVMergesHourlyAndRespectsIncludeCache() {
+        let now = DayKey.date(from: "2026-11-29")!
+        let b1 = UsageBucket(day: "2026-11-29", hour: 9, tool: "Codex", model: "gpt-6.1-sol", project: "repo",
+                             counts: TokenCounts(input: 100, output: 50, cacheRead: 400, cacheWrite: 50), requests: 1)
+        let b2 = UsageBucket(day: "2026-11-29", hour: 14, tool: "Codex", model: "gpt-6.1-sol", project: "repo",
+                             counts: TokenCounts(input: 200, output: 100, cacheRead: 600, cacheWrite: 0), requests: 2)
+        let pricing = PricingTable(prices: PricingTable.builtin)
+        let withCache = UsageCSV.make(buckets: [b1, b2], range: .today, pricing: pricing, includeCache: true, now: now)
+        XCTAssertTrue(withCache.hasPrefix("\u{FEFF}日期,"))
+        let linesWith = withCache.split(separator: "\n")
+        XCTAssertEqual(linesWith.count, 2, "同一天的两个小时桶应合并成一行")
+        XCTAssertTrue(linesWith[1].contains(",300,150,1000,50,1500,"))
+
+        let noCache = UsageCSV.make(buckets: [b1, b2], range: .today, pricing: pricing, includeCache: false, now: now)
+        let linesNo = noCache.split(separator: "\n")
+        XCTAssertTrue(linesNo[1].contains(",300,150,1000,50,450,"), "不含缓存口径合计应为 input+output=450")
+    }
+
+    /// Codex 无 cwd 的老日志只应尝试迁移一次，不能陷入每轮无限重解析
+    func testCodexUnassignedProjectReparsedOnlyOnce() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tm-codex-once-\(UUID().uuidString)")
+        let dir = root.appendingPathComponent("sessions")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file = dir.appendingPathComponent("rollout-nocwd.jsonl")
+        try writeJSONL([
+            #"{"type":"session_meta","payload":{"id":"t-nocwd","model":"gpt-6.1-sol"}}"#,
+            tokenCountLine(),
+        ], to: file)
+
+        setenv("TOKENMETER_CODEX_DIR", root.path, 1)
+        defer { unsetenv("TOKENMETER_CODEX_DIR") }
+
+        var cache = ScanCache()
+        let res1 = CodexSource().scan(cache: &cache)
+        XCTAssertEqual(res1.buckets.first?.project, "-")
+        XCTAssertEqual(cache.entries.count, 1)
+
+        // 第二次扫描：首次会命中 needsProjectFix 并打上 __codexfix marker；
+        // 第三次扫描：cache.dirty 必须保持 false，证明不再无限重解析
+        _ = CodexSource().scan(cache: &cache)
+        cache.dirty = false
+        let res3 = CodexSource().scan(cache: &cache)
+        XCTAssertFalse(cache.dirty, "已标记 __codexfix 的文件不应再被反复重解析")
+        XCTAssertEqual(res3.buckets.first?.project, "-")
+    }
+
+    /// DSH 活动检测支持任意版本号 session.v*.jsonl.zstd
+    func testDshIsTaskRunningMatchesAnyVersion() throws {
+        let base = tmp + "/sessions-v5"
+        let dir = base + "/--proj--/session-xyz"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let file = dir + "/session.v5.jsonl"
+        let content = #"{"type":"tool/call","time":1794156000000}"# + "\n"
+        try content.write(toFile: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(DshSource.isTaskRunning(now: Date(), baseDir: base), true)
+    }
+
+    /// 总量连续停滞时 BurnRateSampler 应将速率归零
+    func testBurnRateResetsWhenStagnant() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var s = BurnRateSampler()
+        s.push(total: 1_000_000, at: t0)
+        XCTAssertEqual(s.push(total: 1_200_000, at: t0.addingTimeInterval(20)), 10_000)
+        // 后续在窗口内连续推进超过 400s 但总量不再变化，速率应归零
+        XCTAssertEqual(s.push(total: 1_200_000, at: t0.addingTimeInterval(430)), 0)
+    }
+
+    /// 超大单行被跳过后，其后半截不能污染下一条正常记录
+    func testLineReaderOversizedLineSkippedCompletely() {
+        let big = String(repeating: "x", count: 5000)
+        let content = "ok1\n" + big + "\nok2\n"
+        let p = write("big.jsonl", content)
+        let reader = LineReader(path: p)!
+        reader.maxLineBytes = 100
+        var lines: [String] = []
+        reader.forEachLine { lines.append($0) }
+        XCTAssertEqual(lines, ["ok1", "ok2"])
+    }
+
+    /// DataCheck 超大分桶告警应输出每条分桶各自的用量
+    func testDataCheckHugeBucketShowsEachBucketCount() {
+        let b1 = UsageBucket(day: "2026-11-28", hour: 1, tool: "Codex", model: "m",
+                             counts: TokenCounts(input: 6_000_000_000), requests: 1)
+        let b2 = UsageBucket(day: "2026-11-29", hour: 2, tool: "DSH", model: "m",
+                             counts: TokenCounts(input: 8_000_000_000), requests: 1)
+        let issues = DataCheck.run(buckets: [b1, b2], statuses: [], now: DayKey.date(from: "2026-11-29")!)
+        let hugeIssue = issues.first { $0.title == "单条分桶用量异常大" }
+        XCTAssertNotNil(hugeIssue)
+        XCTAssertTrue(hugeIssue?.detail.contains("60.00亿") == true)
+        XCTAssertTrue(hugeIssue?.detail.contains("80.00亿") == true)
     }
 }

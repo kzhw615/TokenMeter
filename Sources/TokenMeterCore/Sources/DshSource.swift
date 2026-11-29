@@ -10,27 +10,29 @@ public struct DshSource: UsageSource {
     public init() {}
 
     public func logFiles() -> [String] {
-        var files = SourcePaths.files(under: "~/.dsh/sessions", suffix: ".zstd")
-        files += SourcePaths.files(under: "~/.dsh/sessions", suffix: ".jsonl")
-        return files
+        SourcePaths.files(under: ["~/.dsh/sessions"], suffixes: [".zstd", ".jsonl"])
     }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
         let files = logFiles()
-        if Zstd.zstdPath() == nil && files.contains(where: { $0.hasSuffix(".zstd") }) {
-            // 有压缩文件但找不到 zstd：只解析未压缩的
-            let note = "未找到 zstd 可执行文件，压缩会话日志已跳过"
-            let plain = files.filter { !$0.hasSuffix(".zstd") }
-            return ScanResult(buckets: scanPlain(plain, cache: &cache), files: files.count, note: note)
-        }
+        let hasZstd = Zstd.zstdPath() != nil
         let builder = BucketBuilder(tool: "DSH")
-        for path in files {
+        var note: String?
+        var toFullParse: [String] = []
+        let prints = SourcePaths.parallelFingerprints(files)
+
+        for (i, path) in files.enumerated() {
+            if !hasZstd && path.hasSuffix(".zstd") {
+                note = "未找到 zstd 可执行文件，压缩会话日志已跳过"
+                ScanProgressReporter.current?.bump()
+                continue
+            }
             // 压缩日志：按 zstd 帧边界增量解析，避免每次解压整个文件（活跃会话可达数 MB）
             // 活跃文件一直在增长：不能要求指纹完全一致，只要求「比上次更大」（append-only）
             if path.hasSuffix(".zstd"),
                let entry = cache.cachedEntry(path: path),
                entry.offset > 0,
-               let cur = ScanCache.fingerprint(path: path),
+               let cur = prints[i],
                cur.size >= entry.size,
                let boundary = Zstd.lastFrameStart(path: path),
                boundary > entry.offset {
@@ -45,46 +47,41 @@ public struct DshSource: UsageSource {
                     continue
                 }
             }
-            if let cached = cache.cachedBuckets(path: path) {
+            if let fp = prints[i], let cached = cache.cachedBuckets(path: path, size: fp.size, mtime: fp.mtime) {
                 ScanProgressReporter.current?.bump()
                 builder.merge(cached)
                 continue
             }
-            if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
+            toFullParse.append(path)
+        }
+
+        let dbg = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
+        BoundedParallel.chunkedMap(toFullParse, chunkSize: 8, transform: { path -> (buckets: [UsageBucket], offset: Int64, model: String?)? in
+            if dbg {
                 FileHandle.standardError.write(Data("    [dsh] FULL \(path.split(separator: "/").last ?? "")\n".utf8))
             }
-            let local: [UsageBucket]
-            var model: String?
+            defer { ScanProgressReporter.current?.bump() }
             if path.hasSuffix(".zstd") {
-                guard let data = Zstd.decompress(path: path) else { continue }
-                let parsed = parseWithModel(data: data, path: path, initialModel: nil)
-                local = parsed.buckets
-                model = parsed.model
+                let size = ScanCache.fingerprint(path: path)?.size ?? 0
+                let parsed: (buckets: [UsageBucket], model: String?)
+                if size > 16 * 1024 * 1024 {
+                    parsed = self.parseZstdStreaming(path: path)
+                } else {
+                    guard let data = Zstd.decompress(path: path) else { return nil }
+                    parsed = self.parseWithModel(data: data, path: path, initialModel: nil)
+                }
+                let offset = Zstd.lastFrameStart(path: path) ?? 0
+                return (parsed.buckets, offset, parsed.model)
             } else {
-                local = parseFile(path: path)
+                let local = self.parseFile(path: path)
+                return (local, 0, nil)
             }
-            // 记录帧边界，供下次增量解析
-            let offset = path.hasSuffix(".zstd") ? (Zstd.lastFrameStart(path: path) ?? 0) : 0
-            cache.store(path: path, buckets: local, offset: offset, lastModel: model)
-            builder.merge(local)
-            ScanProgressReporter.current?.bump()
-        }
-        return ScanResult(buckets: builder.buckets, files: files.count)
-    }
-
-    private func scanPlain(_ files: [String], cache: inout ScanCache) -> [UsageBucket] {
-        let builder = BucketBuilder(tool: "DSH")
-        for path in files {
-            if let cached = cache.cachedBuckets(path: path) {
-                ScanProgressReporter.current?.bump()
-                builder.merge(cached); continue
-            }
-            let local = parseFile(path: path)
-            ScanProgressReporter.current?.bump()
-            cache.store(path: path, buckets: local)
-            builder.merge(local)
-        }
-        return builder.buckets
+        }, handle: { path, result in
+            guard let result else { return }
+            cache.store(path: path, buckets: result.buckets, offset: result.offset, lastModel: result.model)
+            builder.merge(result.buckets)
+        })
+        return ScanResult(buckets: builder.buckets, files: files.count, note: note)
     }
 
     /// 合并两组桶（增量解析：旧桶 + 新增桶）
@@ -173,9 +170,15 @@ public struct DshSource: UsageSource {
             let projDir = base + "/" + project
             guard let sessions = try? fm.contentsOfDirectory(atPath: projDir) else { continue }
             for session in sessions {
-                let path = projDir + "/" + session + "/session.v4.jsonl.zstd"
-                guard let m = SourcePaths.mtime(path) else { continue }
-                if newest == nil || m > newest!.mtime { newest = (path, m) }
+                let sdir = projDir + "/" + session
+                guard let names = try? fm.contentsOfDirectory(atPath: sdir) else { continue }
+                for name in names {
+                    guard name.hasPrefix("session.v"),
+                          name.hasSuffix(".jsonl.zstd") || name.hasSuffix(".jsonl") else { continue }
+                    let path = sdir + "/" + name
+                    guard let m = SourcePaths.mtime(path) else { continue }
+                    if newest == nil || m > newest!.mtime { newest = (path, m) }
+                }
             }
         }
         guard let target = newest else { return nil }
@@ -192,16 +195,22 @@ public struct DshSource: UsageSource {
         let data: Data?
         if let cachedData {
             data = cachedData
-        } else {
+        } else if target.path.hasSuffix(".zstd") {
             // 只读尾部 192KB：判定只需要最近几条生命周期事件，原来固定 512KB
             data = Zstd.decompressTailFrames(path: target.path, window: 192 * 1024)
+            tailCacheLock.lock()
+            tailCache = (target.path, target.mtime, data)
+            tailCacheLock.unlock()
+        } else {
+            data = readPlainTail(path: target.path, window: 192 * 1024)
             tailCacheLock.lock()
             tailCache = (target.path, target.mtime, data)
             tailCacheLock.unlock()
         }
         guard let data else { return nil }
         // 只看尾部事件：从后往前找第一条生命周期标记
-        let lines = LineReader.split(data)
+        var lines = LineReader.split(data)
+        if !target.path.hasSuffix(".zstd"), lines.count > 1 { lines.removeFirst() }
         // 仍在跑的「后台作业」是唯一不受静默时长限制的信号：
         // job/registered 之后没有对应的 job/settled，说明真的有进程在跑。
         var jobSettled = false
@@ -228,6 +237,28 @@ public struct DshSource: UsageSource {
             }
         }
         return nil
+    }
+
+    private static func readPlainTail(path: String, window: Int64) -> Data? {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? fh.close() }
+        guard let size = try? fh.seekToEnd(), size > 0 else { return nil }
+        let start: UInt64 = size > UInt64(window) ? size - UInt64(window) : 0
+        do { try fh.seek(toOffset: start) } catch { return nil }
+        return try? fh.readToEnd()
+    }
+
+    private func parseZstdStreaming(path: String) -> (buckets: [UsageBucket], model: String?) {
+        let builder = makeBuilder(path: path)
+        let state = ParseState(builder: builder)
+        let ok = Zstd.forEachDecompressedLine(path: path) { line in
+            state.consume(line)
+        }
+        if !ok, let data = Zstd.decompress(path: path) {
+            return parseWithModel(data: data, path: path, initialModel: nil)
+        }
+        state.flush()
+        return (builder.buckets, state.currentModel)
     }
 
     private func parse(data: Data, path: String) -> [UsageBucket] {

@@ -134,14 +134,25 @@ final class StatusBarController: NSObject {
     }
 
     private func configureButton() {
-        // 面板尺寸/主题变化时重绘
-        model.objectWillChange
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in
-                guard let self else { return }
-                self.refreshButton()
-            }
-            .store(in: &cancellables)
+        // 只订阅真正影响菜单栏显示的状态变化，避免无关属性触发整栏重算
+        Publishers.MergeMany([
+            model.$summariesByRange.map { _ in () }.eraseToAnyPublisher(),
+            model.$includeCache.map { _ in () }.eraseToAnyPublisher(),
+            model.$menuBarStyle.map { _ in () }.eraseToAnyPublisher(),
+            model.$rateDisplayMode.map { _ in () }.eraseToAnyPublisher(),
+            model.$menuBarCrowded.map { _ in () }.eraseToAnyPublisher(),
+            model.$burnRate.map { _ in () }.eraseToAnyPublisher(),
+            model.$burningSources.map { _ in () }.eraseToAnyPublisher(),
+            model.$scanning.map { _ in () }.eraseToAnyPublisher(),
+            model.$subscriptionTools.map { _ in () }.eraseToAnyPublisher(),
+            model.$excludeSubscriptionFromBudget.map { _ in () }.eraseToAnyPublisher(),
+            model.$budgetRevision.map { _ in () }.eraseToAnyPublisher(),
+        ])
+        .receive(on: RunLoop.main)
+        .sink { [weak self] in
+            self?.refreshButton()
+        }
+        .store(in: &cancellables)
         // 玻璃/外观切换：订阅具体字段（objectWillChange 在赋值前触发，读不到新值）
         model.$glassOpacity
             .dropFirst()
@@ -234,7 +245,7 @@ final class StatusBarController: NSObject {
         //   ① 图层位置要等按钮布局完成（bounds 非零）再设，否则零尺寸看不见
         //   ② 状态项重建时 button 会换新对象，图层要重新挂上去
         if model.isBurning {
-            let size = model.flamePointSize
+            let size = (model.flamePointSize * 2).rounded() / 2
             let frames = model.flameFrames(for: size)
             guard !frames.isEmpty else { return }
             ensureFlameLayer(button)
@@ -313,7 +324,7 @@ final class StatusBarController: NSObject {
 
     private func refreshIconLegacy(frame: Int, button: NSStatusBarButton) {
         if model.isBurning {
-            let size = model.flamePointSize
+            let size = (model.flamePointSize * 2).rounded() / 2
             let frames = model.flameFrames(for: size)
             guard let first = frames.first else {
                 if button.image !== Self.fallbackFlame { button.image = Self.fallbackFlame }
@@ -348,9 +359,10 @@ final class StatusBarController: NSObject {
         // 关键：每帧无条件给 NSStatusItem 设 attributedTitle 会触发菜单栏
         // 重新度量与合成，实测能吃掉 20%+ 的单核 CPU（火焰动画 10fps 时）。
         let title: String
+        let todaySummary = model.summariesByRange[.today]
         if model.menuBarStyle == "icon" {
             title = ""
-        } else if let s = model.summary, s.counts.total > 0 {
+        } else if let s = todaySummary, s.counts.total > 0 {
             let includeRate: Bool
             switch model.rateDisplayMode {
             case "always": includeRate = true
@@ -363,7 +375,7 @@ final class StatusBarController: NSObject {
         }
         let red = model.budgetOver
         // 记录「带速率」时需要的宽度
-        if let summary = model.summary {
+        if let summary = todaySummary {
             let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
             let wide = " " + model.menuBarText(summary, includeRate: true)
             lastWideWidth = ceil(NSAttributedString(string: wide, attributes: [.font: font]).size().width)

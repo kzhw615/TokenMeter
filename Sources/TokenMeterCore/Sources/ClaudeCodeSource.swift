@@ -10,7 +10,7 @@ public struct ClaudeCodeSource: UsageSource {
     public init() {}
 
     public func logFiles() -> [String] {
-        SourcePaths.files(under: "~/.claude/projects", suffix: ".jsonl")
+        SourcePaths.files(under: ["~/.claude/projects"], suffixes: [".jsonl"])
     }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
@@ -50,9 +50,9 @@ public struct ClaudeCodeSource: UsageSource {
 
     public func parseFile(path: String) -> [UsageBucket] {
         let builder = BucketBuilder(tool: "Claude Code")
-        if let idx = path.split(separator: "/").firstIndex(of: "projects"),
-           idx + 1 < path.split(separator: "/").count {
-            builder.project = ProjectName.decodeClaude(String(path.split(separator: "/")[idx + 1]))
+        let comps = path.split(separator: "/")
+        if let idx = comps.firstIndex(of: "projects"), idx + 1 < comps.count {
+            builder.project = ProjectName.decodeClaude(String(comps[idx + 1]))
         }
         var seenMessageIDs = Set<String>()
         guard let reader = LineReader(path: path) else { return [] }

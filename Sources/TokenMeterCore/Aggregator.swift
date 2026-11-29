@@ -83,7 +83,7 @@ public enum Aggregator {
     /// 只从**尾部**剥离，且保留至少两段（避免把整个名字剥空）。
     static let effortTokens: Set<String> = [
         "xhigh", "x-high", "high", "medium", "low", "minimal", "tiered",
-        "thinking", "reasoning", "none", "fast",
+        "thinking", "reasoning", "none",
     ]
 
     public static func strippingEffort(_ name: String) -> String {
@@ -151,40 +151,84 @@ public enum Aggregator {
                                  pricing: PricingTable,
                                  statuses: [SourceStatus],
                                  now: Date = Date()) -> Summary {
-        let startKey = range.startDayKey(now: now)
-        let endKey = range.endDayKey(now: now)
-        var counts = TokenCounts()
-        var cost = 0.0
-        var requests = 0
-        var toolMap: [String: (counts: TokenCounts, cost: Double, requests: Int)] = [:]
-        var modelMap: [String: (counts: TokenCounts, cost: Double, requests: Int, tools: Set<String>)] = [:]
-        var projectMap: [String: (counts: TokenCounts, cost: Double, tools: Set<String>)] = [:]
-        var hourMap: [Int: (counts: TokenCounts, cost: Double)] = [:]
-        var hourModelMap: [Int: [String: (TokenCounts, Double)]] = [:]
-        var dayMap: [String: (counts: TokenCounts, cost: Double)] = [:]
+        summarizeAll(buckets: buckets, ranges: [range], pricing: pricing, statuses: statuses, now: now)[range]!
+    }
+
+    /// 一次遍历同时汇总多个时间范围，共享全量历史（趋势 / 日历 / 习惯矩阵）与模型/价格缓存，
+    /// 避免 7 个范围各扫一遍 buckets 并重复构造 730 天历史序列。
+    public static func summarizeAll(buckets: [UsageBucket],
+                                    ranges: [RangeKind] = RangeKind.allCases,
+                                    pricing: PricingTable,
+                                    statuses: [SourceStatus],
+                                    now: Date = Date()) -> [RangeKind: Summary] {
+        let cal0 = Calendar.current
+        let todayKey = DayKey.key(for: cal0.startOfDay(for: now), calendar: cal0)
+        let nowHour = cal0.component(.hour, from: now)
+
+        struct RangeAccumulator {
+            let range: RangeKind
+            let startKey: String?
+            let endKey: String?
+            let prevRange: (start: String, end: String)?
+            let sameTimeCutoff: Int?
+            let previousLabel: String?
+
+            var counts = TokenCounts()
+            var cost = 0.0
+            var requests = 0
+            var toolMap: [String: (counts: TokenCounts, cost: Double, requests: Int)] = [:]
+            var modelMap: [String: (counts: TokenCounts, cost: Double, requests: Int, tools: Set<String>)] = [:]
+            var projectMap: [String: (counts: TokenCounts, cost: Double, tools: Set<String>)] = [:]
+            var hourMap: [Int: (counts: TokenCounts, cost: Double)] = [:]
+            var hourModelMap: [Int: [String: (TokenCounts, Double)]] = [:]
+            var dayMap: [String: (counts: TokenCounts, cost: Double)] = [:]
+            var projectModelMap: [String: [String: (TokenCounts, Double)]] = [:]
+            var toolModelMap: [String: [String: (TokenCounts, Double)]] = [:]
+            var prevCounts = TokenCounts()
+            var prevCost = 0.0
+            var comparableCounts = TokenCounts()
+            var comparableCost = 0.0
+        }
+
+        func md(_ key: String) -> String {
+            let parts = key.split(separator: "-")
+            guard parts.count == 3 else { return key }
+            return "\(Int(parts[1]) ?? 0)/\(Int(parts[2]) ?? 0)"
+        }
+
+        var accs: [RangeAccumulator] = ranges.map { range in
+            let prevRange = range.previousDayRange(now: now, calendar: cal0)
+            let sameTimeCutoff: Int? = (range == .today) ? max(1, nowHour) : nil
+            var previousLabel: String?
+            if let pr = prevRange {
+                let cutoffText = String(format: "%02d", sameTimeCutoff ?? 0)
+                if sameTimeCutoff != nil {
+                    previousLabel = Fmt.english
+                        ? "yesterday, same hours (0:00–\(cutoffText):00)"
+                        : "昨天同期（0:00–\(cutoffText):00）"
+                } else {
+                    let name = range.previousPeriodName(now: now, calendar: cal0) ?? (Fmt.english ? "previous period" : "上一周期")
+                    let span = pr.start == pr.end ? md(pr.start) : "\(md(pr.start))–\(md(pr.end))"
+                    previousLabel = Fmt.english ? "\(name) (\(span))" : "\(name)（\(span)）"
+                }
+            }
+            return RangeAccumulator(
+                range: range,
+                startKey: range.startDayKey(now: now, calendar: cal0),
+                endKey: range.endDayKey(now: now, calendar: cal0),
+                prevRange: prevRange,
+                sameTimeCutoff: sameTimeCutoff,
+                previousLabel: previousLabel
+            )
+        }
+
         var dayMapAll: [String: (counts: TokenCounts, cost: Double)] = [:]
-        // 每日按工具/模型拆分（堆叠柱状图用）
         var dayToolMap: [String: [String: (TokenCounts, Double)]] = [:]
         var dayModelMap: [String: [String: (TokenCounts, Double)]] = [:]
-        let prevRange = range.previousDayRange(now: now)
-        var prevCounts = TokenCounts()
-        var prevCost = 0.0
-        var unpriced = Set<String>()
-
-        let cal0 = Calendar.current
-        // 「今天」与昨天比时只算已过完的整点：半天 vs 整天必然显示大幅下降，不公平。
-        // 注意凌晨 0 点这一小时也要比「同期」：nowHour == 0 时取 1，
-        // 否则会退化成「今天头 1 小时 vs 昨天一整天」，出现 −95% 这种吓人的数字。
-        let nowHour = cal0.component(.hour, from: now)
-        let sameTimeCutoff: Int? = (range == .today) ? max(1, nowHour) : nil
-        let todayKey = DayKey.key(for: cal0.startOfDay(for: now), calendar: cal0)
-        // 逐桶缓存：归档里有上万个 bucket，但只有几十个模型、几百天。
-        // 之前每个 bucket 都要：①DayKey 的 DateFormatter 解析（还要抢锁）
-        // ②价格表全表匹配（~100 条 pattern 的 contains，每桶两次）——实测占 summarize 的大头。
         var habitGrid = [Int64](repeating: 0, count: 168)
         var dayDateForHabit: [String: Date?] = [:]
-        var projectModelMap: [String: [String: (TokenCounts, Double)]] = [:]
-        var toolModelMap: [String: [String: (TokenCounts, Double)]] = [:]
+        var unpriced = Set<String>()
+
         var modelCache: [String: String] = [:]
         var priceCache: [String: ModelPrice?] = [:]
         func priceOf(_ m: String) -> ModelPrice? {
@@ -201,6 +245,7 @@ public enum Aggregator {
             v += Double(c.cacheWrite) / 1e6 * (p.cacheWrite ?? p.input * 1.25)
             return v
         }
+
         for b in buckets {
             let model: String
             if let hit = modelCache[b.model] {
@@ -212,6 +257,7 @@ public enum Aggregator {
             }
             let c = costOf(b.counts, model)
             if priceOf(model) == nil { unpriced.insert(model) }
+
             var da = dayMapAll[b.day] ?? (TokenCounts(), 0)
             da.counts += b.counts; da.cost += c
             dayMapAll[b.day] = da
@@ -221,7 +267,7 @@ public enum Aggregator {
             var dm = dayModelMap[b.day]?[model] ?? (TokenCounts(), 0)
             dm.0 += b.counts; dm.1 += c
             dayModelMap[b.day, default: [:]][model] = dm
-            // 使用习惯矩阵：周几 × 小时（周几 0=周日）
+
             if let date = dayDateForHabit[b.day] ?? {
                 let v = DayKey.date(for: b.day)
                 dayDateForHabit[b.day] = v
@@ -230,110 +276,85 @@ public enum Aggregator {
                 let wd = (cal0.component(.weekday, from: date) - 1 + 7) % 7
                 habitGrid[wd * 24 + b.hour] += b.counts.total
             }
-            if let startKey, b.day < startKey { continue }
-            if let endKey, b.day > endKey { continue }
-            counts += b.counts
-            cost += c
-            requests += b.requests
-            var t = toolMap[b.tool] ?? (TokenCounts(), 0, 0)
-            t.counts += b.counts; t.cost += c; t.requests += b.requests
-            toolMap[b.tool] = t
-            var m = modelMap[model] ?? (TokenCounts(), 0, 0, [])
-            m.counts += b.counts; m.cost += c; m.requests += b.requests; m.tools.insert(b.tool)
-            modelMap[model] = m
-            var pj = projectMap[b.project] ?? (TokenCounts(), 0, [])
-            pj.counts += b.counts; pj.cost += c; pj.tools.insert(b.tool)
-            projectMap[b.project] = pj
-            // 工具 × 模型（点开工具看明细用）
-            var tm = toolModelMap[b.tool]?[model] ?? (TokenCounts(), 0)
-            tm.0 += b.counts; tm.1 += c
-            toolModelMap[b.tool, default: [:]][model] = tm
-            // 项目 × 模型
-            var pm = projectModelMap[b.project]?[model] ?? (TokenCounts(), 0)
-            pm.0 += b.counts; pm.1 += c
-            projectModelMap[b.project, default: [:]][model] = pm
-            var h = hourMap[b.hour] ?? (TokenCounts(), 0)
-            h.counts += b.counts; h.cost += c
-            hourMap[b.hour] = h
-            var hm = hourModelMap[b.hour]?[model] ?? (TokenCounts(), 0)
-            hm.0 += b.counts; hm.1 += c
-            hourModelMap[b.hour, default: [:]][model] = hm
-            var d = dayMap[b.day] ?? (TokenCounts(), 0)
-            d.counts += b.counts; d.cost += c
-            dayMap[b.day] = d
 
-            // 会话聚合（Top N 用）
-        }
+            for idx in accs.indices {
+                // 上一周期累计（环比）
+                if let pr = accs[idx].prevRange, b.day >= pr.start && b.day <= pr.end {
+                    if let cut = accs[idx].sameTimeCutoff {
+                        if b.hour < cut {
+                            accs[idx].prevCounts += b.counts
+                            accs[idx].prevCost += c
+                        }
+                    } else {
+                        accs[idx].prevCounts += b.counts
+                        accs[idx].prevCost += c
+                    }
+                }
+                // 同口径「本期」累计（今天只算已过完的整点）
+                if let cut = accs[idx].sameTimeCutoff, b.day == todayKey, b.hour < cut {
+                    accs[idx].comparableCounts += b.counts
+                    accs[idx].comparableCost += c
+                }
 
-        // 上一等长周期（环比）：同时给出对象名称与具体日期，避免「上一周期」含糊
-        var previousLabel: String?
-        if let pr = prevRange {
-            func md(_ key: String) -> String {
-                let parts = key.split(separator: "-")
-                guard parts.count == 3 else { return key }
-                return "\(Int(parts[1]) ?? 0)/\(Int(parts[2]) ?? 0)"
+                if let startKey = accs[idx].startKey, b.day < startKey { continue }
+                if let endKey = accs[idx].endKey, b.day > endKey { continue }
+
+                accs[idx].counts += b.counts
+                accs[idx].cost += c
+                accs[idx].requests += b.requests
+
+                var t = accs[idx].toolMap[b.tool] ?? (TokenCounts(), 0, 0)
+                t.counts += b.counts; t.cost += c; t.requests += b.requests
+                accs[idx].toolMap[b.tool] = t
+
+                var m = accs[idx].modelMap[model] ?? (TokenCounts(), 0, 0, [])
+                m.counts += b.counts; m.cost += c; m.requests += b.requests; m.tools.insert(b.tool)
+                accs[idx].modelMap[model] = m
+
+                var pj = accs[idx].projectMap[b.project] ?? (TokenCounts(), 0, [])
+                pj.counts += b.counts; pj.cost += c; pj.tools.insert(b.tool)
+                accs[idx].projectMap[b.project] = pj
+
+                var tm = accs[idx].toolModelMap[b.tool]?[model] ?? (TokenCounts(), 0)
+                tm.0 += b.counts; tm.1 += c
+                accs[idx].toolModelMap[b.tool, default: [:]][model] = tm
+
+                var pm = accs[idx].projectModelMap[b.project]?[model] ?? (TokenCounts(), 0)
+                pm.0 += b.counts; pm.1 += c
+                accs[idx].projectModelMap[b.project, default: [:]][model] = pm
+
+                var h = accs[idx].hourMap[b.hour] ?? (TokenCounts(), 0)
+                h.counts += b.counts; h.cost += c
+                accs[idx].hourMap[b.hour] = h
+
+                var hm = accs[idx].hourModelMap[b.hour]?[model] ?? (TokenCounts(), 0)
+                hm.0 += b.counts; hm.1 += c
+                accs[idx].hourModelMap[b.hour, default: [:]][model] = hm
+
+                var d = accs[idx].dayMap[b.day] ?? (TokenCounts(), 0)
+                d.counts += b.counts; d.cost += c
+                accs[idx].dayMap[b.day] = d
             }
-            let cutoffText = String(format: "%02d", sameTimeCutoff ?? 0)
-            if let _ = sameTimeCutoff {
-                previousLabel = Fmt.english
-                    ? "yesterday, same hours (0:00–\(cutoffText):00)"
-                    : "昨天同期（0:00–\(cutoffText):00）"
-            } else {
-                let name = range.previousPeriodName(now: now, calendar: cal0) ?? (Fmt.english ? "previous period" : "上一周期")
-                let span = pr.start == pr.end ? md(pr.start) : "\(md(pr.start))–\(md(pr.end))"
-                previousLabel = Fmt.english ? "\(name) (\(span))" : "\(name)（\(span)）"
-            }
-        }
-        if let pr = prevRange {
-            for b in buckets where b.day >= pr.start && b.day <= pr.end {
-                if let cut = sameTimeCutoff, b.hour >= cut { continue }
-                let dt = Self.bucketDate(day: b.day, hour: b.hour, calendar: cal0)
-                prevCounts += b.counts
-                prevCost += pricing.cost(for: b.counts, model: Self.normalizedModel(b.model), at: dt)
-            }
-        }
-        // 同口径的「本期」值（今天只算已过完的整点），保证百分比可比较
-        var comparableCounts: TokenCounts?
-        var comparableCost: Double?
-        if let cut = sameTimeCutoff {
-            var cc = TokenCounts(); var ccost = 0.0
-            for b in buckets where b.day == todayKey && b.hour < cut {
-                cc += b.counts
-                ccost += pricing.cost(for: b.counts, model: Self.normalizedModel(b.model),
-                                      at: Self.bucketDate(day: b.day, hour: b.hour, calendar: cal0))
-            }
-            comparableCounts = cc
-            comparableCost = ccost
         }
 
-        let totalAll = max(1, counts.total)
-        let tools = toolMap.map { ToolStat(tool: $0.key, counts: $0.value.counts, cost: $0.value.cost, requests: $0.value.requests, share: Double($0.value.counts.total) / Double(totalAll)) }
-            .sorted { $0.counts.total > $1.counts.total }
-        let models = modelMap.filter { !Self.ignoredModels.contains($0.key.lowercased()) }.map { ModelStat(model: $0.key, counts: $0.value.counts, cost: $0.value.cost, requests: $0.value.requests, share: Double($0.value.counts.total) / Double(totalAll), tools: Array($0.value.tools).sorted()) }
-            .sorted { $0.counts.total > $1.counts.total }
-        let days = dayMap.map { DayStat(day: $0.key, counts: $0.value.counts, cost: $0.value.cost) }
-            .sorted { $0.day < $1.day }
-        // 两套独立窗口：
-        // - 柱状「趋势」固定最近 30 天（与所选范围无关，纯看近期走势）
-        // - 日历热力图展示全部历史（铺满面板宽度，看得出长期密度）
-        let cal = Calendar.current
-        let startOfToday = cal.startOfDay(for: now)
+        // 全量历史序列（与范围无关，只计算一次）
+        let startOfToday = cal0.startOfDay(for: now)
         func dayKeys(from start: Date, to end: Date) -> [String] {
             var out: [String] = []
-            var d = cal.startOfDay(for: start)
-            let last = cal.startOfDay(for: end)
+            var d = cal0.startOfDay(for: start)
+            let last = cal0.startOfDay(for: end)
             while d <= last {
-                out.append(DayKey.key(for: d, calendar: cal))
-                guard let next = cal.date(byAdding: .day, value: 1, to: d) else { break }
+                out.append(DayKey.key(for: d, calendar: cal0))
+                guard let next = cal0.date(byAdding: .day, value: 1, to: d) else { break }
                 d = next
             }
             return out
         }
-        let barsKeys = dayKeys(from: cal.date(byAdding: .day, value: -29, to: startOfToday) ?? startOfToday,
+        let barsKeys = dayKeys(from: cal0.date(byAdding: .day, value: -29, to: startOfToday) ?? startOfToday,
                                to: startOfToday)
         let calendarKeys: [String] = {
             guard let earliest = dayMapAll.keys.min(), let d = DayKey.date(for: earliest) else { return barsKeys }
-            let capped = max(d, cal.date(byAdding: .day, value: -729, to: startOfToday) ?? d)
+            let capped = max(d, cal0.date(byAdding: .day, value: -729, to: startOfToday) ?? d)
             let keys = dayKeys(from: capped, to: startOfToday)
             return keys.count > 1 ? keys : barsKeys
         }()
@@ -356,81 +377,122 @@ public enum Aggregator {
         let calendarDays = dayStats(calendarKeys)
         let calendarByTool = calendarDays.map { stack(dayToolMap, day: $0.day) }
         let calendarByModel = calendarDays.map { stack(dayModelMap, day: $0.day) }
-        let projectModels: [ProjectModels] = projectMap.keys.map { key in
-            let parts = (projectModelMap[key] ?? [:])
-                .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
-                .sorted { $0.counts.total > $1.counts.total }
-            return ProjectModels(project: key, parts: Array(parts.prefix(8)))
-        }
-        let toolModels: [ToolModels] = toolMap.keys.map { key in
-            let parts = (toolModelMap[key] ?? [:])
-                .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
-                .sorted { $0.counts.total > $1.counts.total }
-            return ToolModels(tool: key, parts: Array(parts.prefix(8)))
-        }
-        let denom = Double(counts.input + counts.cacheRead)
-        let hit = denom > 0 ? Double(counts.cacheRead) / denom : 0
-        let projects = projectMap.map { ProjectStat(project: $0.key, counts: $0.value.counts, cost: $0.value.cost, share: Double($0.value.counts.total) / Double(totalAll), tools: Array($0.value.tools).sorted()) }
-            .sorted { $0.counts.total > $1.counts.total }
-        let singleDay: Bool = (range == .today || range == .yesterday)
-        let hours = (0..<24).map { h -> HourStat in
-            let e = hourMap[h]
-            return HourStat(hour: h, counts: e?.counts ?? TokenCounts(), cost: e?.cost ?? 0)
-        }
-        let hoursMode: String = {
-            if Fmt.english {
-                return singleDay ? (range == .today ? "Today, hourly" : "Yesterday, hourly")
-                                 : "By hour of day (range total)"
-            }
-            return singleDay ? (range == .today ? "今日逐小时" : "昨日逐小时") : "按钟点分布（范围内汇总）"
-        }()
-        let hoursByModel = (0..<24).map { h -> HourStack in
-            let parts = (hourModelMap[h] ?? [:])
-                .filter { !ignoredModels.contains($0.key.lowercased()) }
-                .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
-                .sorted { $0.counts.total > $1.counts.total }
-            return HourStack(hour: h, parts: parts)
-        }
+        let unpricedList = Array(unpriced).sorted()
 
-        // 本月预测：按「本月至今日均」外推到整月
-        var forecastCost: Double? = nil
-        var forecastCounts: TokenCounts? = nil
-        if range == .thisMonth {
-            let cal2 = Calendar.current
-            let dayOfMonth = cal2.component(.day, from: now)
-            if let dayRange = cal2.range(of: .day, in: .month, for: now), dayOfMonth > 0 {
-                let totalDays = dayRange.count
-                if totalDays > dayOfMonth {
-                    let factor = Double(totalDays) / Double(dayOfMonth)
-                    forecastCost = cost * factor
-                    var fc = TokenCounts()
-                    fc.input = Int64(Double(counts.input) * factor)
-                    fc.output = Int64(Double(counts.output) * factor)
-                    fc.cacheRead = Int64(Double(counts.cacheRead) * factor)
-                    fc.cacheWrite = Int64(Double(counts.cacheWrite) * factor)
-                    forecastCounts = fc
+        var out: [RangeKind: Summary] = [:]
+        out.reserveCapacity(accs.count)
+        for acc in accs {
+            let totalAll = max(1, acc.counts.total)
+            let tools = acc.toolMap.map {
+                ToolStat(tool: $0.key, counts: $0.value.counts, cost: $0.value.cost,
+                         requests: $0.value.requests, share: Double($0.value.counts.total) / Double(totalAll))
+            }.sorted { $0.counts.total > $1.counts.total }
+
+            let models = acc.modelMap.filter { !Self.ignoredModels.contains($0.key.lowercased()) }.map {
+                ModelStat(model: $0.key, counts: $0.value.counts, cost: $0.value.cost,
+                          requests: $0.value.requests, share: Double($0.value.counts.total) / Double(totalAll),
+                          tools: Array($0.value.tools).sorted())
+            }.sorted { $0.counts.total > $1.counts.total }
+
+            let days = acc.dayMap.map { DayStat(day: $0.key, counts: $0.value.counts, cost: $0.value.cost) }
+                .sorted { $0.day < $1.day }
+
+            let projectModels: [ProjectModels] = acc.projectMap.keys.map { key in
+                let parts = (acc.projectModelMap[key] ?? [:])
+                    .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
+                    .sorted { $0.counts.total > $1.counts.total }
+                return ProjectModels(project: key, parts: Array(parts.prefix(8)))
+            }
+            let toolModels: [ToolModels] = acc.toolMap.keys.map { key in
+                let parts = (acc.toolModelMap[key] ?? [:])
+                    .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
+                    .sorted { $0.counts.total > $1.counts.total }
+                return ToolModels(tool: key, parts: Array(parts.prefix(8)))
+            }
+
+            let denom = Double(acc.counts.input + acc.counts.cacheRead)
+            let hit = denom > 0 ? Double(acc.counts.cacheRead) / denom : 0
+
+            let projects = acc.projectMap.map {
+                ProjectStat(project: $0.key, counts: $0.value.counts, cost: $0.value.cost,
+                            share: Double($0.value.counts.total) / Double(totalAll),
+                            tools: Array($0.value.tools).sorted())
+            }.sorted { $0.counts.total > $1.counts.total }
+
+            let singleDay = (acc.range == .today || acc.range == .yesterday)
+            let hours = (0..<24).map { h -> HourStat in
+                let e = acc.hourMap[h]
+                return HourStat(hour: h, counts: e?.counts ?? TokenCounts(), cost: e?.cost ?? 0)
+            }
+            let hoursMode: String = {
+                if Fmt.english {
+                    return singleDay ? (acc.range == .today ? "Today, hourly" : "Yesterday, hourly")
+                                     : "By hour of day (range total)"
+                }
+                return singleDay ? (acc.range == .today ? "今日逐小时" : "昨日逐小时") : "按钟点分布（范围内汇总）"
+            }()
+            let hoursByModel = (0..<24).map { h -> HourStack in
+                let parts = (acc.hourModelMap[h] ?? [:])
+                    .filter { !ignoredModels.contains($0.key.lowercased()) }
+                    .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
+                    .sorted { $0.counts.total > $1.counts.total }
+                return HourStack(hour: h, parts: parts)
+            }
+
+            var forecastCost: Double? = nil
+            var forecastCounts: TokenCounts? = nil
+            if acc.range == .thisMonth {
+                let dayOfMonth = cal0.component(.day, from: now)
+                if let dayRange = cal0.range(of: .day, in: .month, for: now), dayOfMonth > 0 {
+                    let totalDays = dayRange.count
+                    if totalDays > dayOfMonth {
+                        let factor = Double(totalDays) / Double(dayOfMonth)
+                        forecastCost = acc.cost * factor
+                        var fc = TokenCounts()
+                        fc.input = Int64(Double(acc.counts.input) * factor)
+                        fc.output = Int64(Double(acc.counts.output) * factor)
+                        fc.cacheRead = Int64(Double(acc.counts.cacheRead) * factor)
+                        fc.cacheWrite = Int64(Double(acc.counts.cacheWrite) * factor)
+                        forecastCounts = fc
+                    }
                 }
             }
-        }
 
-        return Summary(range: range, generatedAt: now, counts: counts, cost: cost, requests: requests,
-                       cacheHitRate: hit, tools: tools, models: models, days: days, trendDays: trend,
-                       projects: projects, hours: hours, hoursMode: hoursMode,
-                       unpricedModels: Array(unpriced).sorted(), sourceStatuses: statuses,
-                       previousCounts: prevRange == nil ? nil : prevCounts,
-                       previousCost: prevRange == nil ? nil : prevCost,
-                       previousLabel: previousLabel,
-                       comparableCounts: comparableCounts,
-                       comparableCost: comparableCost,
-                       hoursByModel: hoursByModel,
-                       trendByTool: trendByTool, trendByModel: trendByModel,
-                       forecastCost: forecastCost, forecastCounts: forecastCounts,
-                       calendarDays: calendarDays,
-                       calendarByTool: calendarByTool,
-                       calendarByModel: calendarByModel,
-                       habitGrid: habitGrid,
-                       projectModels: projectModels,
-                       toolModels: toolModels)
+            out[acc.range] = Summary(
+                range: acc.range,
+                generatedAt: now,
+                counts: acc.counts,
+                cost: acc.cost,
+                requests: acc.requests,
+                cacheHitRate: hit,
+                tools: tools,
+                models: models,
+                days: days,
+                trendDays: trend,
+                projects: projects,
+                hours: hours,
+                hoursMode: hoursMode,
+                unpricedModels: unpricedList,
+                sourceStatuses: statuses,
+                previousCounts: acc.prevRange == nil ? nil : acc.prevCounts,
+                previousCost: acc.prevRange == nil ? nil : acc.prevCost,
+                previousLabel: acc.previousLabel,
+                comparableCounts: acc.sameTimeCutoff == nil ? nil : acc.comparableCounts,
+                comparableCost: acc.sameTimeCutoff == nil ? nil : acc.comparableCost,
+                hoursByModel: hoursByModel,
+                trendByTool: trendByTool,
+                trendByModel: trendByModel,
+                forecastCost: forecastCost,
+                forecastCounts: forecastCounts,
+                calendarDays: calendarDays,
+                calendarByTool: calendarByTool,
+                calendarByModel: calendarByModel,
+                habitGrid: habitGrid,
+                projectModels: projectModels,
+                toolModels: toolModels
+            )
+        }
+        return out
     }
 
     /// 热扫描：只解析最近活跃的文件，返回今日含缓存总量（用于燃烧速率）

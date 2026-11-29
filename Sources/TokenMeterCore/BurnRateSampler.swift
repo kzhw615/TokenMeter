@@ -33,6 +33,8 @@ public struct BurnRateSampler: Sendable {
         if let prev, last.at.timeIntervalSince(prev.at) >= minSpan {
             let dt = last.at.timeIntervalSince(prev.at)
             rate = max(0, Int64(Double(last.total - prev.total) / dt))
+        } else if prev == nil {
+            rate = 0
         }
         return rate
     }

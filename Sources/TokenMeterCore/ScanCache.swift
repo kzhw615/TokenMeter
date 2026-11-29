@@ -100,6 +100,15 @@ public struct ScanCache: Codable, Sendable {
         dirty = true
     }
 
+    /// 清理磁盘上已不存在的历史文件缓存，避免 scan-v1.json 无限膨胀
+    public mutating func pruneMissingEntries() {
+        let fm = FileManager.default
+        let missing = entries.keys.filter { !fm.fileExists(atPath: $0) }
+        guard !missing.isEmpty else { return }
+        for k in missing { entries.removeValue(forKey: k) }
+        dirty = true
+    }
+
     public func cachedEntry(path: String) -> Entry? {
         entries[path]
     }

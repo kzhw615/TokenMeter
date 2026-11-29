@@ -181,6 +181,30 @@ final class SourceFixtures: XCTestCase {
         XCTAssertTrue(ZCodeSource().parseForTest(dbPath: db).isEmpty)
         XCTAssertTrue(HermesSource().parseForTest(dbPath: db).isEmpty)
     }
+
+    /// 空 Electron main.sqlite 首次扫描后应写入 6 小时探针标记，文件再变也短期内跳过
+    func testQoderProbeMarkerWrittenOnEmptyElectronDB() throws {
+        let withoutUsage = #"{"parts":[{"type":"text","text":"只是文本，没有用量"}]}"#
+        let db = makeDB("main.sqlite", [
+            "CREATE TABLE chat_sessions (session_id TEXT PRIMARY KEY, cwd TEXT, model TEXT);",
+            "CREATE TABLE chat_session_messages (session_id TEXT, message_id TEXT, payload_json TEXT, role TEXT, created_at INTEGER);",
+            "INSERT INTO chat_sessions VALUES ('s1','/Users/x/Projects/qoder-demo','gpt-6.1-sol');",
+            "INSERT INTO chat_session_messages VALUES ('s1','m1','\(withoutUsage.replaceQuote)','assistant',1794156100000);",
+        ])
+        let src = QoderSource(dbPaths: [db])
+        var cache = ScanCache()
+        let r1 = src.scan(cache: &cache)
+        XCTAssertTrue(r1.buckets.isEmpty)
+        XCTAssertEqual(r1.note, "该版本 Qoder 未在本地记录 token 用量")
+        let probeKey = "__probe:qoder-electron:\(db)"
+        XCTAssertNotNil(cache.threadModels?[probeKey], "空 Electron 库应写入探针时间戳")
+
+        // 模拟库文件指纹变化（如 mtime 改变），在 6 小时窗口内应直接命中探针跳过解析
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: db)
+        let r2 = src.scan(cache: &cache)
+        XCTAssertTrue(r2.buckets.isEmpty)
+        XCTAssertEqual(r2.note, "该版本 Qoder 未在本地记录 token 用量")
+    }
 }
 
 private extension String {

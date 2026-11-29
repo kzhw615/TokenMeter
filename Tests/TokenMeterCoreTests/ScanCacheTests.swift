@@ -84,4 +84,21 @@ final class ScanCacheTests: XCTestCase {
         XCTAssertEqual(loaded.cachedBuckets(path: p)?.first?.counts.input, 42)
         XCTAssertEqual(loaded.version, cache.version)
     }
+
+    /// 清理磁盘上已不存在的日志条目，保留仍存在的文件条目
+    func testScanCachePruneMissingEntries() {
+        let keep = makeFile("keep.jsonl", "abc")
+        let gone = makeFile("gone.jsonl", "def")
+        var cache = ScanCache()
+        cache.store(path: keep, buckets: [bucket(10)])
+        cache.store(path: gone, buckets: [bucket(20)])
+        cache.dirty = false
+
+        try? FileManager.default.removeItem(atPath: gone)
+        cache.pruneMissingEntries()
+
+        XCTAssertTrue(cache.dirty)
+        XCTAssertNotNil(cache.cachedEntry(path: keep))
+        XCTAssertNil(cache.cachedEntry(path: gone))
+    }
 }

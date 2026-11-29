@@ -12,7 +12,7 @@ extension AppModel {
         get { UserDefaults.standard.double(forKey: "dailyBudget") }
         set {
             UserDefaults.standard.set(newValue, forKey: "dailyBudget")
-            objectWillChange.send()
+            budgetRevision += 1
             if newValue > 0 { Self.requestNotificationAuth() }
             evaluateBudget()
         }
@@ -22,7 +22,7 @@ extension AppModel {
         get { UserDefaults.standard.double(forKey: "monthlyBudget") }
         set {
             UserDefaults.standard.set(newValue, forKey: "monthlyBudget")
-            objectWillChange.send()
+            budgetRevision += 1
             if newValue > 0 { Self.requestNotificationAuth() }
             evaluateBudget()
         }
@@ -31,8 +31,8 @@ extension AppModel {
     /// 今日费用是否已超日预算（菜单栏变红用）
     var budgetOver: Bool {
         let b = dailyBudget
-        guard b > 0 else { return false }
-        return (summariesByRange[.today]?.cost ?? 0) >= b
+        guard b > 0, let s = summariesByRange[.today] else { return false }
+        return effectiveCost(for: s) >= b
     }
 
     static func requestNotificationAuth() {
@@ -40,8 +40,10 @@ extension AppModel {
     }
 
     func evaluateBudget() {
-        guard let today = summariesByRange[.today]?.cost,
-              let month = summariesByRange[.thisMonth]?.cost else { return }
+        guard let todaySummary = summariesByRange[.today],
+              let monthSummary = summariesByRange[.thisMonth] else { return }
+        let today = effectiveCost(for: todaySummary)
+        let month = effectiveCost(for: monthSummary)
         let dayKey = RangeKind.today.startDayKey() ?? ""
         let monthKey = RangeKind.thisMonth.startDayKey() ?? ""
         check(scope: "day", key: dayKey, budget: dailyBudget, cost: today, label: L10n.t("今日"))

@@ -20,19 +20,38 @@ public struct ModelPrice: Codable, Equatable {
 }
 
 public struct PricingTable: Codable {
-    public var prices: [ModelPrice]
+    public var prices: [ModelPrice] {
+        didSet { loweredPatterns = prices.map { $0.pattern.lowercased() } }
+    }
     /// 自动生成的模板版本；内置表更新后据此判断是否需要用新价目覆盖旧模板
     public var templateVersion: Int?
+    private var loweredPatterns: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case prices, templateVersion
+    }
 
     public init(prices: [ModelPrice], templateVersion: Int? = nil) {
         self.prices = prices
         self.templateVersion = templateVersion
+        self.loweredPatterns = prices.map { $0.pattern.lowercased() }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedPrices = try c.decode([ModelPrice].self, forKey: .prices)
+        self.prices = decodedPrices
+        self.templateVersion = try c.decodeIfPresent(Int.self, forKey: .templateVersion)
+        self.loweredPatterns = decodedPrices.map { $0.pattern.lowercased() }
     }
 
     /// 大小写不敏感、按顺序子串匹配，第一个命中生效
     public func price(for model: String) -> ModelPrice? {
         let m = model.lowercased()
-        return prices.first { m.contains($0.pattern.lowercased()) }
+        for (i, pat) in loweredPatterns.enumerated() where m.contains(pat) {
+            return prices[i]
+        }
+        return nil
     }
 
     public func cost(for counts: TokenCounts, model: String) -> Double {
@@ -111,7 +130,6 @@ public struct PricingTable: Codable {
     /// 内置价格表（USD / 1M tokens，2026-11 更新）。
     /// 明细价优先，行尾的「家族兜底」用于未单列的型号；按顺序子串匹配，先命中者生效，
     /// 因此「具体型号」必须排在「型号前缀」「家族兜底」之前。
-    /// DeepSeek 存空闲时段价，高峰时段（北京时间工作日 9-12 / 14-18）自动 ×2。
     public static let builtin: [ModelPrice] = [
         // ── Anthropic ──────────────────────────────────────────────
         .init(pattern: "claude-opus-5.5", input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5),

@@ -31,6 +31,7 @@ public final class LineReader {
     }
 
     private var remaining: Int64 = -1
+    private var skippingOversizedLine = false
 
     /// 文件末尾「最后一个完整行之后」的偏移：只解析到这里，剩余半行等下次写完再读
     public static func lastCompleteLineBoundary(path: String) -> Int64? {
@@ -76,6 +77,15 @@ public final class LineReader {
 
     private func flush(complete: Bool, _ body: (String) -> Void) {
         var start = buffer.startIndex
+        if skippingOversizedLine {
+            if let idx = buffer[start...].firstIndex(of: delim) {
+                start = buffer.index(after: idx)
+                skippingOversizedLine = false
+            } else {
+                buffer.removeAll(keepingCapacity: false)
+                return
+            }
+        }
         while let idx = buffer[start...].firstIndex(of: delim) {
             let line = buffer[start..<idx]
             if !line.isEmpty, line.count <= maxLineBytes {
@@ -84,14 +94,15 @@ public final class LineReader {
             start = buffer.index(after: idx)
         }
         if !complete, start == buffer.startIndex, buffer.count > maxLineBytes {
-            // 尚未遇到换行且已超上限：丢弃，等待下一个换行
+            // 尚未遇到换行且已超上限：进入跳过模式直到遇到下一个换行，避免截断残片污染下一行
+            skippingOversizedLine = true
             buffer.removeAll(keepingCapacity: false)
             return
         }
         if complete {
             if start < buffer.endIndex {
                 let line = buffer[start...]
-                if !line.isEmpty { body(String(decoding: line, as: UTF8.self)) }
+                if !line.isEmpty, line.count <= maxLineBytes { body(String(decoding: line, as: UTF8.self)) }
             }
             buffer = Data()
         } else {
@@ -223,7 +234,7 @@ public enum Zstd {
         p.arguments = ["-dc", path]
         let out = Pipe()
         p.standardOutput = out
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         do {
             try p.run()
             let data = out.fileHandleForReading.readDataToEndOfFile()

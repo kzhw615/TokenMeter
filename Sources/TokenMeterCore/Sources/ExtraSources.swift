@@ -86,87 +86,6 @@ struct SqlUsageSource: UsageSource {
         }
         return builder.buckets
     }
-
-    /// 新版（Electron/macOS）schema：chat_session_messages.payload_json + chat_sessions.cwd。
-    /// 目前 Qoder 并不在本地记录 token 用量，这里按「有就取、没有就跳过」处理，
-    /// 这样将来它一旦开始写 usage，我们无需再改代码就能统计到。
-    private func parseElectron(db: OpaquePointer, builder: BucketBuilder) -> Bool {
-        // 表不存在就直接返回 false，回退到老 schema
-        var probe: OpaquePointer?
-        let probeSQL = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_session_messages' LIMIT 1"
-        guard sqlite3_prepare_v2(db, probeSQL, -1, &probe, nil) == SQLITE_OK, let probe else { return false }
-        let exists = sqlite3_step(probe) == SQLITE_ROW
-        sqlite3_finalize(probe)
-        guard exists else { return false }
-
-        let sql = """
-        SELECT m.payload_json, m.created_at, coalesce(nullif(s.cwd,''),''), coalesce(nullif(s.model,''),'')
-        FROM chat_session_messages m
-        LEFT JOIN chat_sessions s ON s.session_id = m.session_id
-        WHERE m.role = 'assistant'
-        """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
-        defer { sqlite3_finalize(stmt) }
-        var found = false
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let cstr = sqlite3_column_text(stmt, 0) else { continue }
-            let payload = String(cString: cstr)
-            guard payload.contains("token") else { continue }
-            guard let data = payload.data(using: .utf8),
-                  let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let counts = Self.electronUsage(root), counts.total > 0 else { continue }
-            found = true
-            let ts = sqlite3_column_int64(stmt, 1)
-            let date = ts > 100_000_000_000 ? JSONUtil.dateFromMillis(ts)
-                       : (ts > 0 ? Date(timeIntervalSince1970: Double(ts)) : Date())
-            let cwd = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
-            let sessionModel = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
-            let model = Self.electronModel(root) ?? (sessionModel.isEmpty ? "unknown" : sessionModel)
-            if !cwd.isEmpty { builder.project = ProjectName.basename(cwd) }
-            builder.add(date: date, model: model, counts: counts)
-        }
-        return found
-    }
-
-    /// 在 payload 里找形如 usage 的字段（不同版本命名不一，尽量兼容）
-    static func electronUsage(_ root: [String: Any]) -> TokenCounts? {
-        func ints(_ d: [String: Any]) -> TokenCounts? {
-            func pick(_ keys: [String]) -> Int64 {
-                for k in keys { if let v = d[k] as? NSNumber { return v.int64Value }
-                    if let v = d[k] as? Int64 { return v } }
-                return 0
-            }
-            let c = TokenCounts(
-                input: pick(["input_tokens", "inputTokens", "prompt_tokens", "promptTokens"]),
-                output: pick(["output_tokens", "outputTokens", "completion_tokens", "completionTokens"]),
-                cacheRead: pick(["cache_read_input_tokens", "cacheReadInputTokens", "cacheRead", "cached_tokens"]),
-                cacheWrite: pick(["cache_creation_input_tokens", "cacheCreationInputTokens", "cacheWrite"])
-            )
-            return c.total > 0 ? c : nil
-        }
-        for key in ["usage", "tokenUsage", "token_usage", "usageInfo"] {
-            if let d = root[key] as? [String: Any], let c = ints(d) { return c }
-        }
-        if let meta = root["metadata"] as? [String: Any],
-           let d = meta["usage"] as? [String: Any], let c = ints(d) { return c }
-        // parts 里也可能挂 usage
-        if let parts = root["parts"] as? [[String: Any]] {
-            for p in parts {
-                if let d = p["usage"] as? [String: Any], let c = ints(d) { return c }
-            }
-        }
-        return nil
-    }
-
-    static func electronModel(_ root: [String: Any]) -> String? {
-        for key in ["model", "modelId", "model_id", "modelName"] {
-            if let s = root[key] as? String, !s.isEmpty { return s }
-        }
-        if let m = root["model"] as? [String: Any], let s = m["id"] as? String { return s }
-        if let meta = root["metadata"] as? [String: Any], let s = meta["model"] as? String { return s }
-        return nil
-    }
 }
 
 #endif
@@ -219,8 +138,10 @@ struct QoderSource: UsageSource {
     public var id: String { "qoder" }
     public var displayName: String { "Qoder" }
     public var enabledByDefault: Bool { true }
+    private let customPaths: [String]?
 
     private var dbPaths: [String] {
+        if let customPaths { return customPaths }
         var out = ["~/.qoder/db.sqlite", "~/.qoder-cn/db.sqlite",
                    "~/Library/Application Support/Qoder/db.sqlite",
                    "~/Library/Application Support/QoderCN/db.sqlite",
@@ -234,7 +155,9 @@ struct QoderSource: UsageSource {
         return out
     }
 
-    public init() {}
+    public init(dbPaths: [String]? = nil) {
+        self.customPaths = dbPaths
+    }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
         for raw in dbPaths {
@@ -256,7 +179,15 @@ struct QoderSource: UsageSource {
             }
             let buckets = parse(dbPath: dbPath)
             cache.store(path: dbPath, buckets: buckets)
-            return ScanResult(buckets: buckets, files: 1)
+            var note: String?
+            if dbPath.hasSuffix("main.sqlite") && buckets.isEmpty {
+                var marks = cache.threadModels ?? [:]
+                marks[probeKey] = String(Date().timeIntervalSince1970)
+                cache.threadModels = marks
+                cache.dirty = true
+                note = "该版本 Qoder 未在本地记录 token 用量"
+            }
+            return ScanResult(buckets: buckets, files: 1, note: note)
         }
         return ScanResult()
     }
