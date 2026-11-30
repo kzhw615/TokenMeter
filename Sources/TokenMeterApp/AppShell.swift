@@ -46,6 +46,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // 自测用：TOKENMETER_SHOW_RECEIPT=1 时自动点开小票预览
+        if ProcessInfo.processInfo.environment["TOKENMETER_SHOW_RECEIPT"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                NotificationCenter.default.post(name: .tokenMeterOpenReceipt, object: nil)
+            }
+        }
         // 自测用：TOKENMETER_RECEIPT_OUT=<路径> 时直接把小票渲染成 PNG
         if let out = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_OUT"] {
             let rangeName = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_RANGE"] ?? ""

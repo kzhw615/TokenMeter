@@ -34,6 +34,18 @@ struct ReceiptData {
     var avgPerActiveDay: Double
     var tools: [ToolLine]
 
+    /// 自定义区间的标题（中文/英文）
+    static var customTitle: String { L10n.isEnglish ? "Custom AI Bill" : "自定义 AI 账单" }
+
+    /// yyyy-MM-dd → 2026年11月1日
+    static func prettyDay(_ key: String) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        guard let d = f.date(from: key) else { return key }
+        let out = DateFormatter()
+        out.dateFormat = L10n.isEnglish ? "MMM d, yyyy" : "yyyy年M月d日"
+        return out.string(from: d)
+    }
+
     static func billTitle(for range: RangeKind) -> String {
         switch range {
         case .today:     return L10n.t("今 日 AI 账 单")
@@ -112,16 +124,19 @@ struct ReceiptData {
         return streak
     }
 
-    /// 组装小票。默认把每个工具的模型全部列出；也可传 5 做精简展示
+    /// 组装小票。默认把每个工具的模型全部列出；也可传 5 做精简展示。
+    /// customStart/customEnd（yyyy-MM-dd）用于手选日期区间，会覆盖 Summary 自带的日期。
     init(summary s: Summary, now: Date = Date(), calendar: Calendar = .current,
-         startOverride: String? = nil, topModelsPerTool: Int = .max) {
+         startOverride: String? = nil, topModelsPerTool: Int = .max,
+         customStart: String? = nil, customEnd: String? = nil) {
         let historyDays = s.calendarDays ?? s.days
         let earliestKey = historyDays.first(where: { $0.counts.total > 0 })?.day
         let (start, end) = Self.dateRangeLabel(s.range, now: now, calendar: calendar, earliestDayKey: earliestKey)
-        title = Self.billTitle(for: s.range)
-        rangeLabel = s.range.label
-        startDate = startOverride ?? start
-        endDate = end
+        let isCustom = customStart != nil || customEnd != nil
+        title = isCustom ? Self.customTitle : Self.billTitle(for: s.range)
+        rangeLabel = isCustom ? "自定义区间" : s.range.label
+        startDate = customStart.map(Self.prettyDay) ?? startOverride ?? start
+        endDate = customEnd.map(Self.prettyDay) ?? end
 
         let df = DateFormatter()
         df.locale = Locale(identifier: L10n.isEnglish ? "en_US_POSIX" : "zh_CN")
@@ -645,8 +660,10 @@ enum ReceiptRenderer {
 
     /// 弹保存面板存 PNG
     @MainActor
-    static func presentSave(model: AppModel, summary: Summary, topModelsPerTool: Int = .max) {
-        let data = ReceiptData(summary: summary, topModelsPerTool: topModelsPerTool)
+    static func presentSave(model: AppModel, summary: Summary, topModelsPerTool: Int = .max,
+                            startLabel: String? = nil, endLabel: String? = nil) {
+        let data = ReceiptData(summary: summary, topModelsPerTool: topModelsPerTool,
+                               customStart: startLabel, customEnd: endLabel)
         let img = render(data, icons: model.harnessIcons)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "TokenMeter-\(L10n.t("小票"))-\(DayKey.key(for: Date())).png"
@@ -664,8 +681,10 @@ enum ReceiptRenderer {
 
     /// 复制到剪贴板（直接粘到聊天/文档里）
     @MainActor
-    static func copyToPasteboard(summary: Summary, icons: [String: NSImage] = [:], topModelsPerTool: Int = .max) {
-        let img = render(ReceiptData(summary: summary, topModelsPerTool: topModelsPerTool), icons: icons)
+    static func copyToPasteboard(summary: Summary, icons: [String: NSImage] = [:], topModelsPerTool: Int = .max,
+                                 startLabel: String? = nil, endLabel: String? = nil) {
+        let img = render(ReceiptData(summary: summary, topModelsPerTool: topModelsPerTool,
+                                     customStart: startLabel, customEnd: endLabel), icons: icons)
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects([img])
@@ -676,15 +695,48 @@ enum ReceiptRenderer {
 
 /// 小票预览：看到效果再决定保存或者复制
 struct ReceiptPreview: View {
-    let summary: Summary
     @EnvironmentObject var model: AppModel
     @State private var image: NSImage?
     @State private var compactMode = false
 
+    // 手选的起止日期（默认：本月 1 号 ~ 今天）
+    @State private var startDate: Date
+    @State private var endDate: Date
+    /// 自定义区间的汇总（改日期后重算）
+    @State private var custom: Summary?
+    @State private var computing = false
+
     private var topLimit: Int { compactMode ? 5 : .max }
+
+    private static func dayKey(_ d: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
+
+    init() {
+        let cal = Calendar.current
+        let now = Date()
+        let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now
+        _startDate = State(initialValue: monthStart)
+        _endDate = State(initialValue: now)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
+            // 日期区间：开始 / 结束
+            HStack(spacing: 8) {
+                DatePicker("", selection: $startDate, in: ...endDate, displayedComponents: .date)
+                    .labelsHidden().datePickerStyle(.compact).environment(\.locale, Locale(identifier: "zh_CN"))
+                Text("→").font(.caption).foregroundStyle(.secondary)
+                DatePicker("", selection: $endDate, in: startDate...Date(), displayedComponents: .date)
+                    .labelsHidden().datePickerStyle(.compact).environment(\.locale, Locale(identifier: "zh_CN"))
+                Spacer(minLength: 0)
+                if computing { ProgressView().controlSize(.small) }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            Divider()
+
             ScrollView {
                 if let image {
                     Image(nsImage: image)
@@ -711,23 +763,54 @@ struct ReceiptPreview: View {
                 .frame(width: 210)
                 Spacer()
                 Button(L10n.t("复制")) {
-                    ReceiptRenderer.copyToPasteboard(summary: summary, icons: model.harnessIcons, topModelsPerTool: topLimit)
+                    guard let custom else { return }
+                    ReceiptRenderer.copyToPasteboard(summary: custom, icons: model.harnessIcons,
+                                                     topModelsPerTool: topLimit,
+                                                     startLabel: Self.dayKey(startDate),
+                                                     endLabel: Self.dayKey(endDate))
                     model.settingsMessage = L10n.t("小票已复制到剪贴板")
                 }
+                .disabled(custom == nil)
                 Button(L10n.t("保存 PNG…")) {
-                    ReceiptRenderer.presentSave(model: model, summary: summary, topModelsPerTool: topLimit)
+                    guard let custom else { return }
+                    ReceiptRenderer.presentSave(model: model, summary: custom, topModelsPerTool: topLimit,
+                                                startLabel: Self.dayKey(startDate),
+                                                endLabel: Self.dayKey(endDate))
                 }
+                .disabled(custom == nil)
                 .keyboardShortcut("s", modifiers: .command)
             }
             .padding(12)
         }
-        .frame(width: 430, height: 660)
-        .task(id: compactMode) {
-            image = ReceiptRenderer.render(
-                ReceiptData(summary: summary, topModelsPerTool: topLimit),
-                icons: model.harnessIcons
-            )
+        .frame(width: 430, height: 700)
+        .task(id: "\(Self.dayKey(startDate))-\(Self.dayKey(endDate))-\(compactMode)") {
+            await recompute()
         }
+    }
+
+    /// 按手选区间重新汇总（复用内存里的 buckets，不再扫盘）
+    private func recompute() async {
+        computing = true
+        defer { computing = false }
+        image = nil
+        let start = Calendar.current.startOfDay(for: startDate)
+        let end = Calendar.current.startOfDay(for: endDate)
+        guard start <= end else { return }
+        let buckets = model.lastBuckets
+        let pricing = model.lastPricing
+        let statuses = model.summary?.sourceStatuses ?? []
+        let sKey = Self.dayKey(start)
+        let eKey = Self.dayKey(end)
+        let sum = await Task.detached(priority: .userInitiated) { () -> Summary in
+            Aggregator.summarizeCustom(buckets: buckets, startKey: sKey, endKey: eKey,
+                                       pricing: pricing, statuses: statuses)
+        }.value
+        custom = sum
+        image = ReceiptRenderer.render(
+            ReceiptData(summary: sum, topModelsPerTool: topLimit,
+                        customStart: sKey, customEnd: eKey),
+            icons: model.harnessIcons
+        )
     }
 }
 #endif

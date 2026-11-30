@@ -2,6 +2,11 @@
 import SwiftUI
 import TokenMeterCore
 
+extension Notification.Name {
+    /// 自测用：让面板自动打开小票预览
+    static let tokenMeterOpenReceipt = Notification.Name("TokenMeterOpenReceipt")
+}
+
 struct PanelView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var actions: AppActions
@@ -170,6 +175,9 @@ struct PanelView: View {
         }
         .frame(width: 430, height: 560)
         .onExitCommand { actions.closePanel() }
+        .onReceive(NotificationCenter.default.publisher(for: .tokenMeterOpenReceipt)) { _ in
+            receiptOpen = true
+        }
     }
 
     private var filterBanner: some View {
@@ -719,9 +727,7 @@ struct PanelView: View {
                 .help(L10n.t("把当前范围生成一张小票图片"))
                 .disabled(model.summariesByRange[model.range] == nil)
                 .popover(isPresented: $receiptOpen, arrowEdge: .top) {
-                    if let s = model.summariesByRange[model.range] {
-                        ReceiptPreview(summary: s).environmentObject(model)
-                    }
+                    ReceiptPreview().environmentObject(model)
                 }
             Button(L10n.t("设置")) { actions.openSettings() }
                 .buttonStyle(.borderless)
