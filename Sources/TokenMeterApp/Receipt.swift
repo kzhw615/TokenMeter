@@ -717,23 +717,40 @@ struct ReceiptPreview: View {
         let cal = Calendar.current
         let now = Date()
         let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now
-        _startDate = State(initialValue: monthStart)
-        _endDate = State(initialValue: now)
+        // 自测用：TOKENMETER_RECEIPT_FROM / _TO 可指定初始起止日（yyyy-MM-dd）
+        let env = ProcessInfo.processInfo.environment
+        let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
+        let from = env["TOKENMETER_RECEIPT_FROM"].flatMap { fmt.date(from: $0) } ?? monthStart
+        let to = env["TOKENMETER_RECEIPT_TO"].flatMap { fmt.date(from: $0) } ?? now
+        _startDate = State(initialValue: from)
+        _endDate = State(initialValue: min(to, now))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            // 日期区间：开始 / 结束
-            HStack(spacing: 8) {
-                DatePicker("", selection: $startDate, in: ...endDate, displayedComponents: .date)
-                    .labelsHidden().datePickerStyle(.compact).environment(\.locale, Locale(identifier: "zh_CN"))
-                Text("→").font(.caption).foregroundStyle(.secondary)
-                DatePicker("", selection: $endDate, in: startDate...Date(), displayedComponents: .date)
-                    .labelsHidden().datePickerStyle(.compact).environment(\.locale, Locale(identifier: "zh_CN"))
-                Spacer(minLength: 0)
-                if computing { ProgressView().controlSize(.small) }
+            // 日期区间：开始 / 结束（各占一行，避免两个 compact 选择器挤在一起被裁切）
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(L10n.t("开始")).font(.caption).foregroundStyle(.secondary).frame(width: 32, alignment: .leading)
+                    DatePicker("", selection: $startDate, in: ...endDate, displayedComponents: .date)
+                        .labelsHidden()
+                        .datePickerStyle(.field)      // field 样式不弹日历按钮，宽度可控
+                        .frame(width: 132)
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
+                    Text(L10n.t("结束")).font(.caption).foregroundStyle(.secondary).frame(width: 32, alignment: .leading)
+                    DatePicker("", selection: $endDate, in: startDate...Date(), displayedComponents: .date)
+                        .labelsHidden()
+                        .datePickerStyle(.field)
+                        .frame(width: 132)
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                    Spacer(minLength: 0)
+                    if computing { ProgressView().controlSize(.small) }
+                }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 8)
             Divider()
 

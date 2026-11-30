@@ -46,6 +46,8 @@ enum L10n {
         "颜色越深表示那个时段用量越大；横向是小时，纵向是周几": "Darker means more usage in that slot; hours horizontal, weekdays vertical",
         "该范围内暂无数据": "No data in this range",
         "当天没有用量记录": "No usage recorded that day",
+        "开始": "From",
+        "结束": "To",
         "完整展示": "Show all",
         "只展示前 5 模型": "Top 5 only",
         "全部工具": "All tools",
