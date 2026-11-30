@@ -387,6 +387,29 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertNil(table.price(for: "auto-gpt-6-1-sol"), "价目表里不该再有 auto- 条目")
     }
 
+    /// 自定义区间：手选起止日只统计该闭区间内的用量
+    func testSummarizeCustomWindow() {
+        func b(_ day: String, _ n: Int64, model: String = "gpt-6.1-sol") -> UsageBucket {
+            UsageBucket(day: day, hour: 12, tool: "Codex", model: model, project: "-",
+                        counts: TokenCounts(input: n, output: 0, cacheRead: 0, cacheWrite: 0), requests: 1)
+        }
+        let buckets = [b("2026-11-01", 1_000_000), b("2026-11-15", 2_000_000),
+                       b("2026-11-30", 4_000_000), b("2026-12-01", 8_000_000)]
+        let table = PricingTable(prices: PricingTable.builtin)
+        // 只取 11/01 ~ 11/15（闭区间）
+        let s = Aggregator.summarizeCustom(buckets: buckets, startKey: "2026-11-01", endKey: "2026-11-15",
+                                           pricing: table, statuses: [])
+        XCTAssertEqual(s.counts.input, 3_000_000, "应只含区间内两天")
+        // 单日区间
+        let one = Aggregator.summarizeCustom(buckets: buckets, startKey: "2026-11-30", endKey: "2026-11-30",
+                                            pricing: table, statuses: [])
+        XCTAssertEqual(one.counts.input, 4_000_000, "单日闭区间要包含边界当天")
+        // 全区间
+        let all = Aggregator.summarizeCustom(buckets: buckets, startKey: "2026-11-01", endKey: "2026-12-01",
+                                             pricing: table, statuses: [])
+        XCTAssertEqual(all.counts.input, 15_000_000, "两端边界都要包含")
+    }
+
     // MARK: - 版本比较
 
     /// 版本比较要正确处理多位数字段（0.9.10 > 0.9.9，字符串比较会得出相反结果）
