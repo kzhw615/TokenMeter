@@ -371,15 +371,20 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(Aggregator.normalizedModel("auto-qwen3.8-max"), "qwen3.8-max")
     }
 
-    /// 中转 API 的模型别名要按同族模型计价（auto-gpt-6-1-sol → gpt-6.1-sol）
+    /// 中转 API 的模型别名要靠**归一化**并回同族模型（auto-gpt-6-1-sol → gpt-6.1-sol），
+    /// 而不是在价目表里再留一条 auto- 条目——那条永远匹配不上归一后的名字，
+    /// 只会让「设置 → 价目」多出一行无效规则。
     func testPricingAlias() {
         let table = PricingTable(prices: PricingTable.builtin)
-        let alias = table.price(for: "auto-gpt-6-1-sol")
+        let normalized = Aggregator.normalizedModel("auto-gpt-6-1-sol")
+        XCTAssertEqual(normalized, "gpt-6.1-sol", "auto- 别名没有归一")
+        let alias = table.price(for: normalized)
         let target = table.price(for: "gpt-6.1-sol")
-        XCTAssertNotNil(alias, "别名没有命中任何价格规则")
+        XCTAssertNotNil(alias, "归一后仍然没有命中价格")
         XCTAssertEqual(alias?.input, target?.input)
         XCTAssertEqual(alias?.output, target?.output)
         XCTAssertEqual(alias?.cacheRead, target?.cacheRead)
+        XCTAssertNil(table.price(for: "auto-gpt-6-1-sol"), "价目表里不该再有 auto- 条目")
     }
 
     // MARK: - 版本比较

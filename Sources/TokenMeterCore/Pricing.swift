@@ -79,7 +79,7 @@ public struct PricingTable: Codable {
 
     /// 内置默认表 + 用户覆盖（~/Library/Application Support/TokenMeter/pricing.json）
     /// 内置价目版本号：更新内置表时递增，用于把旧的自动生成模板升级到新价目
-    public static let builtinVersion = 6   // v6: 免费模型 hy4flash 记 0 价
+    public static let builtinVersion = 7   // v7: gpt-6 系列 cacheRead 改 10%、删多余的 auto- 条目
 
     public static func load() -> PricingTable {
         guard let data = try? Data(contentsOf: overrideURL) else {
@@ -93,7 +93,13 @@ public struct PricingTable: Codable {
             if v >= builtinVersion { return PricingTable(prices: decoded.prices) }
             // 旧模板：换上新的内置价目，但保留用户自行添加（不在内置表中）的型号
             let builtinPatterns = Set(Self.builtin.map { $0.pattern })
-            let custom = decoded.prices.filter { !builtinPatterns.contains($0.pattern) }
+            // 旧模板里已经删掉的条目（如 auto-gpt-6-1-sol）要一并清掉：
+            // 它们只存在于旧版本的内置表里，不是用户自己加的，
+            // 留在覆盖表里会让「设置 → 价目」出现一条永远匹配不上的无效规则。
+            let legacyPatterns: Set<String> = ["auto-gpt-6-1-sol"]
+            let custom = decoded.prices.filter {
+                !builtinPatterns.contains($0.pattern) && !legacyPatterns.contains($0.pattern)
+            }
             return PricingTable(prices: Self.builtin + custom, templateVersion: builtinVersion)
         }
         if let arr = try? JSONDecoder().decode([ModelPrice].self, from: data) {
@@ -156,16 +162,13 @@ public struct PricingTable: Codable {
 
         // ── OpenAI ────────────────────────────────────────────────
         // GPT-6.2 系列（OpenAI 标准价，短上下文 ≤272K）：astra 8/40、sol 2/10
-        .init(pattern: "gpt-6.2-astra", input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10),
-        .init(pattern: "gpt-6.2-sol", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5),
+        .init(pattern: "gpt-6.2-astra", input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10),
+        .init(pattern: "gpt-6.2-sol", input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5),
         .init(pattern: "gpt-6-astra", input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5),
-        .init(pattern: "gpt-6.1-sol", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5),
-        // 第三方中转的模型别名：auto-gpt-6-1-sol 实际就是 gpt-6.1-sol，按同价计
-        .init(pattern: "auto-gpt-6-1-sol", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5,
-              note: "中转 API 别名，等同 gpt-6.1-sol"),
-        .init(pattern: "gpt-6.1-terra", input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25),
+        .init(pattern: "gpt-6.1-sol", input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5),
+        .init(pattern: "gpt-6.1-terra", input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25),
         .init(pattern: "gpt-6-sol", input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5),
-        .init(pattern: "gpt-6-terra", input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25),
+        .init(pattern: "gpt-6-terra", input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25),
         .init(pattern: "gpt-6-luna", input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125),
         .init(pattern: "gpt-5.6-sol", input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5),
         .init(pattern: "gpt-5.6-terra", input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5),
