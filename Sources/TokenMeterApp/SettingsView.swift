@@ -158,6 +158,17 @@ struct SettingsView: View {
             }
             Text(L10n.t("开启后可从屏幕边缘拖出，松手自动吸附；双击回到默认位置，单击展开面板。"))
                 .font(.caption2).foregroundStyle(.tertiary)
+            row(L10n.t("全屏时用顶部胶囊")) {
+                Picker("", selection: Binding(get: { model.islandMode }, set: { model.islandMode = $0 })) {
+                    Text(L10n.t("关闭")).tag("off")
+                    Text(L10n.t("仅全屏")).tag("auto")
+                    Text(L10n.t("总是")).tag("always")
+                }
+                .pickerStyle(.segmented).controlSize(.small).labelsHidden()
+                Spacer()
+            }
+            Text(L10n.t("全屏应用的标题栏是全黑的，这时把用量放进一个顶部居中的胶囊里（类似灵动岛），侧边坞暂时收起；退出全屏后侧边坞自动回来。"))
+                .font(.caption2).foregroundStyle(.tertiary)
             if model.dockStyle == "glass" && !dockCaptureAllowed {
                 Divider()
                 Button(L10n.t("允许背景折射与自动字色…")) {

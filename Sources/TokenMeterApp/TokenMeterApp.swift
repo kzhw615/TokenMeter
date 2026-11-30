@@ -513,6 +513,14 @@ final class AppModel: ObservableObject {
 
     /// 三处火焰共享一个相位，动画帧只通知图标视图。
     let flame = FlameTicker()
+    /// 顶部胶囊：off / auto（仅全屏）/ always
+    @Published var islandMode: String = UserDefaults.standard.string(forKey: "islandMode") ?? "auto" {
+        didSet { UserDefaults.standard.set(islandMode, forKey: "islandMode") }
+    }
+    /// 全屏胶囊：进入全屏时临时收起侧边坞，退出时恢复（不写回设置）
+    var sideDockWasRestoredForIsland = false
+    var isIslandShowing: Bool { island.isShowing }
+    private let island = IslandController()
     private var lastHeartbeat: TimeInterval = 0
 
     private var timer: Timer?
@@ -583,6 +591,7 @@ final class AppModel: ObservableObject {
             }
         }
         updateFlameTimer()
+        island.start(model: self)
     }
 
     private func updateFlameTimer() {
