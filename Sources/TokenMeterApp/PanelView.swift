@@ -7,6 +7,8 @@ struct PanelView: View {
     @EnvironmentObject var actions: AppActions
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State var hoveredDay: String?
+    /// 小票预览弹窗
+    @State var receiptOpen = false
     /// 每日用量图的堆叠维度：tool / model
     // 注意：以下用 @State 而不是 @AppStorage。@AppStorage 的写入不进入 withAnimation
     // 事务，切换会变成瞬切。持久化在 setter 里单独做。
@@ -712,6 +714,15 @@ struct PanelView: View {
             Button(L10n.t("导出")) { CSVExport.present(model: model, range: model.range) }
                 .buttonStyle(.borderless)
                 .help(L10n.t("把当前范围的明细导出成 CSV"))
+            Button(L10n.t("小票")) { receiptOpen = true }
+                .buttonStyle(.borderless)
+                .help(L10n.t("把当前范围生成一张小票图片"))
+                .disabled(model.summariesByRange[model.range] == nil)
+                .popover(isPresented: $receiptOpen, arrowEdge: .top) {
+                    if let s = model.summariesByRange[model.range] {
+                        ReceiptPreview(summary: s).environmentObject(model)
+                    }
+                }
             Button(L10n.t("设置")) { actions.openSettings() }
                 .buttonStyle(.borderless)
         }

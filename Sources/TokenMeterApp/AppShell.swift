@@ -46,6 +46,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // 自测用：TOKENMETER_RECEIPT_OUT=<路径> 时直接把小票渲染成 PNG 后退出
+        if let out = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_OUT"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+                guard let model = self?.model, let s = model.summariesByRange[model.range] else { return }
+                let img = ReceiptRenderer.render(ReceiptData(summary: s))
+                if let png = ReceiptRenderer.draw(img) {
+                    try? png.write(to: URL(fileURLWithPath: out))
+                    FileHandle.standardError.write(Data("DBG receipt wrote \(out)\n".utf8))
+                }
+                NSApp.terminate(nil)
+            }
+        }
         // 截图/排查用：直接打开设置窗口
         if ProcessInfo.processInfo.environment["TOKENMETER_SHOW_SETTINGS"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 9) {
