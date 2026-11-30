@@ -46,17 +46,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        // 自测用：TOKENMETER_RECEIPT_OUT=<路径> 时直接把小票渲染成 PNG 后退出
+        // 自测用：TOKENMETER_RECEIPT_OUT=<路径> 时直接把小票渲染成 PNG
         if let out = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_OUT"] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
-                guard let model = self?.model, let s = model.summariesByRange[model.range] else { return }
-                let img = ReceiptRenderer.render(ReceiptData(summary: s))
+            let rangeName = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_RANGE"] ?? ""
+            let targetRange = RangeKind(rawValue: rangeName)
+            let compact = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_COMPACT"] != nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let model = self?.model else { return }
+                let r = targetRange ?? model.range
+                guard let s = model.summariesByRange[r] ?? model.summariesByRange[model.range] else { return }
+                let data = ReceiptData(summary: s, topModelsPerTool: compact ? 5 : .max)
+                let img = ReceiptRenderer.render(data, icons: model.harnessIcons)
                 if let png = ReceiptRenderer.draw(img) {
                     try? png.write(to: URL(fileURLWithPath: out))
                     FileHandle.standardError.write(Data("DBG receipt wrote \(out)\n".utf8))
                 }
-                // 只有显式要求时才退出：默认渲染完继续常驻，
-                // 避免自测把用户正在用的应用一起关掉（这个坑踩过）。
                 if ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_EXIT"] != nil {
                     NSApp.terminate(nil)
                 }
@@ -78,7 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .map { "\($0.processIdentifier)/\($0.localizedName ?? "?")" }
             FileHandle.standardError.write(Data("DBG dup-check bid=\(bid) others=\(others) postUpdate=\(isPostUpdate)\n".utf8))
         }
-        if !isPostUpdate, StatusBarController.terminateIfDuplicate() {
+        let isReceiptExport = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_OUT"] != nil
+        if !isPostUpdate, !isReceiptExport, StatusBarController.terminateIfDuplicate() {
             NSApp.terminate(nil)
             return
         }

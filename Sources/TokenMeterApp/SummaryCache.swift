@@ -9,7 +9,8 @@ import TokenMeterCore
 /// 两阶段刷新时还会闪成不完整的数据。把最终 Summary 也缓存之后：
 ///   启动 → 立刻用上次结果渲染 → 后台照常刷新 → 有变化再替换
 enum SummaryCache {
-    private static let schemaVersion = 1
+    // 2：toolModels / projectModels 从「前 8 个」改为全量，旧缓存要重建
+    private static let schemaVersion = 2
     private static var url: URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
             .appendingPathComponent("TokenMeter", isDirectory: true)

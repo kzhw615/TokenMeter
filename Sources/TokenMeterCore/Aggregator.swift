@@ -401,13 +401,13 @@ public enum Aggregator {
                 let parts = (acc.projectModelMap[key] ?? [:])
                     .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
                     .sorted { $0.counts.total > $1.counts.total }
-                return ProjectModels(project: key, parts: Array(parts.prefix(8)))
+                return ProjectModels(project: key, parts: parts)   // 全量：面板/小票都要完整列表
             }
             let toolModels: [ToolModels] = acc.toolMap.keys.map { key in
                 let parts = (acc.toolModelMap[key] ?? [:])
                     .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
                     .sorted { $0.counts.total > $1.counts.total }
-                return ToolModels(tool: key, parts: Array(parts.prefix(8)))
+                return ToolModels(tool: key, parts: parts)         // 全量：小票要求完整展示
             }
 
             let denom = Double(acc.counts.input + acc.counts.cacheRead)
