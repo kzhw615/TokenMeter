@@ -154,13 +154,28 @@ public enum Aggregator {
         summarizeAll(buckets: buckets, ranges: [range], pricing: pricing, statuses: statuses, now: now)[range]!
     }
 
+    /// 自定义区间汇总（闭区间，日期键 yyyy-MM-dd）。
+    /// 小票允许用户手选开始/结束日期，所以需要能按任意起止日统计，
+    /// 而 RangeKind 只有预设档位。内部复用 summarizeAll：把自定义区间表示成
+    /// 「起点=startKey、终点=endKey」的一次性范围。
+    public static func summarizeCustom(buckets: [UsageBucket],
+                                       startKey: String,
+                                       endKey: String,
+                                       pricing: PricingTable,
+                                       statuses: [SourceStatus],
+                                       now: Date = Date()) -> Summary {
+        summarizeAll(buckets: buckets, ranges: [.all], pricing: pricing, statuses: statuses,
+                     now: now, customWindow: (startKey, endKey))[.all]!
+    }
+
     /// 一次遍历同时汇总多个时间范围，共享全量历史（趋势 / 日历 / 习惯矩阵）与模型/价格缓存，
     /// 避免 7 个范围各扫一遍 buckets 并重复构造 730 天历史序列。
     public static func summarizeAll(buckets: [UsageBucket],
                                     ranges: [RangeKind] = RangeKind.allCases,
                                     pricing: PricingTable,
                                     statuses: [SourceStatus],
-                                    now: Date = Date()) -> [RangeKind: Summary] {
+                                    now: Date = Date(),
+                                    customWindow: (start: String, end: String)? = nil) -> [RangeKind: Summary] {
         let cal0 = Calendar.current
         let todayKey = DayKey.key(for: cal0.startOfDay(for: now), calendar: cal0)
         let nowHour = cal0.component(.hour, from: now)
@@ -214,8 +229,8 @@ public enum Aggregator {
             }
             return RangeAccumulator(
                 range: range,
-                startKey: range.startDayKey(now: now, calendar: cal0),
-                endKey: range.endDayKey(now: now, calendar: cal0),
+                startKey: customWindow?.start ?? range.startDayKey(now: now, calendar: cal0),
+                endKey: customWindow?.end ?? range.endDayKey(now: now, calendar: cal0),
                 prevRange: prevRange,
                 sameTimeCutoff: sameTimeCutoff,
                 previousLabel: previousLabel
@@ -231,19 +246,28 @@ public enum Aggregator {
 
         var modelCache: [String: String] = [:]
         var priceCache: [String: ModelPrice?] = [:]
+        var bucketDateCache: [String: Date?] = [:]
         func priceOf(_ m: String) -> ModelPrice? {
             if let hit = priceCache[m] { return hit }
             let v = pricing.price(for: m)
             priceCache[m] = v
             return v
         }
-        func costOf(_ c: TokenCounts, _ m: String) -> Double {
-            guard let p = priceOf(m) else { return 0 }
-            var v = Double(c.input) / 1e6 * p.input
-            v += Double(c.output) / 1e6 * p.output
-            v += Double(c.cacheRead) / 1e6 * (p.cacheRead ?? p.input * 0.1)
-            v += Double(c.cacheWrite) / 1e6 * (p.cacheWrite ?? p.input * 1.25)
-            return v
+        func dateOf(_ day: String, _ hour: Int, baseDayDate: Date?) -> Date? {
+            let key = day + "|" + String(hour)
+            if let hit = bucketDateCache[key] { return hit }
+            guard let base = baseDayDate else {
+                bucketDateCache[key] = nil
+                return nil
+            }
+            let d = cal0.date(bySettingHour: hour, minute: 0, second: 0, of: base)
+            bucketDateCache[key] = d
+            return d
+        }
+        func costOf(_ b: UsageBucket, _ model: String, baseDayDate: Date?) -> Double {
+            guard let p = priceOf(model) else { return 0 }
+            let date = PricingTable.hasDeepSeekOffPeak(model) ? dateOf(b.day, b.hour, baseDayDate: baseDayDate) : nil
+            return pricing.cost(for: b.counts, price: p, model: model, at: date, longContext: b.longContext)
         }
 
         for b in buckets {
@@ -255,7 +279,12 @@ public enum Aggregator {
                 modelCache[b.model] = m
                 model = m
             }
-            let c = costOf(b.counts, model)
+            let dayDate = dayDateForHabit[b.day] ?? {
+                let v = DayKey.date(for: b.day)
+                dayDateForHabit[b.day] = v
+                return v
+            }()
+            let c = costOf(b, model, baseDayDate: dayDate)
             if priceOf(model) == nil { unpriced.insert(model) }
 
             var da = dayMapAll[b.day] ?? (TokenCounts(), 0)
@@ -268,11 +297,7 @@ public enum Aggregator {
             dm.0 += b.counts; dm.1 += c
             dayModelMap[b.day, default: [:]][model] = dm
 
-            if let date = dayDateForHabit[b.day] ?? {
-                let v = DayKey.date(for: b.day)
-                dayDateForHabit[b.day] = v
-                return v
-            }() {
+            if let date = dayDate {
                 let wd = (cal0.component(.weekday, from: date) - 1 + 7) % 7
                 habitGrid[wd * 24 + b.hour] += b.counts.total
             }

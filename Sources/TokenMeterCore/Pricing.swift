@@ -54,17 +54,65 @@ public struct PricingTable: Codable {
         return nil
     }
 
-    public func cost(for counts: TokenCounts, model: String) -> Double {
-        cost(for: counts, model: model, at: nil)
+    /// OpenAI 长上下文阶梯阈值：单次总输入 > 272K 时 input/cache ×2、output ×1.5
+    public static let openAILongContextThreshold: Int64 = 272_000
+
+    /// 是否适用 OpenAI >272K 长上下文阶梯加价（luna/mini 等轻量型号不触发）
+    public static func supportsOpenAILongContextTier(_ model: String) -> Bool {
+        let m = model.lowercased()
+        guard !m.contains("luna"), !m.contains("mini") else { return false }
+        return m.contains("gpt-6") || m.contains("gpt-5.4") || m.contains("gpt-5-4")
+            || m.contains("gpt-5.5") || m.contains("gpt-5-5") || m.contains("gpt-5.6")
     }
 
-    /// 计价：内置价目表即最终单价（不做时段倍率，保证与公开价目一致）
-    public func cost(for counts: TokenCounts, model: String, at date: Date?) -> Double {
+    /// 是否适用 DeepSeek 峰谷 5 折计价（flash / v4 等常规型号适用；v4-pro 与 chat 不适用）
+    public static func hasDeepSeekOffPeak(_ model: String) -> Bool {
+        let m = model.lowercased()
+        guard m.contains("deepseek") else { return false }
+        return !m.contains("v4-pro") && !m.contains("chat")
+    }
+
+    /// DeepSeek 高峰时段判断（按北京时间公历：工作日 9:00-12:00 / 14:00-18:00 为高峰，其余闲时与周末 5 折）
+    public static func isDeepSeekPeak(_ date: Date) -> Bool {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let comps = cal.dateComponents([.weekday, .hour], from: date)
+        guard let wd = comps.weekday, let h = comps.hour else { return true }
+        // Calendar weekday: 1=周日, 2...6=周一至周五, 7=周六
+        guard (2...6).contains(wd) else { return false }
+        return (9...11).contains(h) || (14...17).contains(h)
+    }
+
+    public func cost(for counts: TokenCounts, model: String) -> Double {
+        cost(for: counts, model: model, at: nil, longContext: false)
+    }
+
+    /// 按官方分段规则计价（OpenAI >272K 长上下文加价 + DeepSeek 闲时 5 折）
+    public func cost(for counts: TokenCounts, model: String, at date: Date? = nil, longContext: Bool = false) -> Double {
         guard let p = price(for: model) else { return 0 }
-        var c = Double(counts.input) / 1e6 * p.input
-        c += Double(counts.output) / 1e6 * p.output
-        c += Double(counts.cacheRead) / 1e6 * (p.cacheRead ?? p.input * 0.1)
-        c += Double(counts.cacheWrite) / 1e6 * (p.cacheWrite ?? p.input * 1.25)
+        return cost(for: counts, price: p, model: model, at: date, longContext: longContext)
+    }
+
+    /// 基于已匹配单价计价（供 Aggregator/UsageCSV 复用价格缓存）
+    public func cost(for counts: TokenCounts, price p: ModelPrice, model: String,
+                     at date: Date? = nil, longContext: Bool = false) -> Double {
+        var inRate = p.input
+        var outRate = p.output
+        var crRate = p.cacheRead ?? p.input * 0.1
+        var cwRate = p.cacheWrite ?? p.input * 1.25
+        if longContext && Self.supportsOpenAILongContextTier(model) {
+            inRate *= 2
+            crRate *= 2
+            cwRate *= 2
+            outRate *= 1.5
+        }
+        var c = Double(counts.input) / 1e6 * inRate
+        c += Double(counts.output) / 1e6 * outRate
+        c += Double(counts.cacheRead) / 1e6 * crRate
+        c += Double(counts.cacheWrite) / 1e6 * cwRate
+        if let date, Self.hasDeepSeekOffPeak(model), !Self.isDeepSeekPeak(date) {
+            c *= 0.5
+        }
         return c
     }
 
@@ -79,7 +127,9 @@ public struct PricingTable: Codable {
 
     /// 内置默认表 + 用户覆盖（~/Library/Application Support/TokenMeter/pricing.json）
     /// 内置价目版本号：更新内置表时递增，用于把旧的自动生成模板升级到新价目
-    public static let builtinVersion = 7   // v7: gpt-6 系列 cacheRead 改 10%、删多余的 auto- 条目
+    public static let builtinVersion = 8   // v8: GPT-6.1/6.2 恢复 5% cacheRead（>272K 动态翻倍）+ Qwen Max 国际站美元官价
+
+    private static let legacyPatterns: Set<String> = ["auto-gpt-6-1-sol"]
 
     public static func load() -> PricingTable {
         guard let data = try? Data(contentsOf: overrideURL) else {
@@ -96,7 +146,6 @@ public struct PricingTable: Codable {
             // 旧模板里已经删掉的条目（如 auto-gpt-6-1-sol）要一并清掉：
             // 它们只存在于旧版本的内置表里，不是用户自己加的，
             // 留在覆盖表里会让「设置 → 价目」出现一条永远匹配不上的无效规则。
-            let legacyPatterns: Set<String> = ["auto-gpt-6-1-sol"]
             let custom = decoded.prices.filter {
                 !builtinPatterns.contains($0.pattern) && !legacyPatterns.contains($0.pattern)
             }
@@ -120,7 +169,9 @@ public struct PricingTable: Codable {
               let decoded = try? JSONDecoder().decode(PricingTable.self, from: data),
               let v = decoded.templateVersion, v < builtinVersion else { return }
         let builtinPatterns = Set(builtin.map { $0.pattern })
-        let custom = decoded.prices.filter { !builtinPatterns.contains($0.pattern) }
+        let custom = decoded.prices.filter {
+            !builtinPatterns.contains($0.pattern) && !legacyPatterns.contains($0.pattern)
+        }
         try? save(PricingTable(prices: builtin + custom, templateVersion: builtinVersion))
     }
 
@@ -161,12 +212,12 @@ public struct PricingTable: Codable {
         .init(pattern: "claude-3-5-haiku", input: 0.8, output: 4, cacheRead: 0.08, cacheWrite: 1),
 
         // ── OpenAI ────────────────────────────────────────────────
-        // GPT-6.2 系列（OpenAI 标准价，短上下文 ≤272K）：astra 8/40、sol 2/10
-        .init(pattern: "gpt-6.2-astra", input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10),
-        .init(pattern: "gpt-6.2-sol", input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5),
+        // GPT-6.2/6.1 系列（短上下文 ≤272K 为 5% cacheRead；>272K 自动按 2x/1.5x 长上下文阶梯计费）
+        .init(pattern: "gpt-6.2-astra", input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10),
+        .init(pattern: "gpt-6.2-sol", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5),
         .init(pattern: "gpt-6-astra", input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5),
-        .init(pattern: "gpt-6.1-sol", input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5),
-        .init(pattern: "gpt-6.1-terra", input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25),
+        .init(pattern: "gpt-6.1-sol", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5),
+        .init(pattern: "gpt-6.1-terra", input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25),
         .init(pattern: "gpt-6-sol", input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5),
         .init(pattern: "gpt-6-terra", input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25),
         .init(pattern: "gpt-6-luna", input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125),
@@ -222,7 +273,7 @@ public struct PricingTable: Codable {
         .init(pattern: "glm-4", input: 0.4, output: 1.6, cacheRead: 0.08, note: "estimate"),
         .init(pattern: "glm", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4, note: "estimate: 家族兜底"),
 
-        // ── DeepSeek（按公开价目原值使用，不再按时段折算）─────────────
+        // ── DeepSeek（存忙时官价；闲时与周末由 cost(at:) 自动按 5 折计算）──────
         .init(pattern: "deepseek-v4-pro", input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 1.32),
         .init(pattern: "deepseek-v4.1-flash", input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3),
         .init(pattern: "deepseek-v4-flash", input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3),
@@ -230,10 +281,10 @@ public struct PricingTable: Codable {
         .init(pattern: "deepseek-chat", input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0.28),
         .init(pattern: "deepseek", input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3, note: "estimate: 家族兜底"),
 
-        // ── 通义千问 ──────────────────────────────────────────────
-        .init(pattern: "qwen3.8-max", input: 1.714, output: 5.143, cacheRead: 0.171, cacheWrite: 2.143),
-        .init(pattern: "qwen3.7-max", input: 1.714, output: 5.143, cacheRead: 0.171, cacheWrite: 2.143),
-        .init(pattern: "qwen3-max", input: 1.714, output: 5.143, cacheRead: 0.171, cacheWrite: 2.143, note: "estimate: 同 qwen3.8-max"),
+        // ── 通义千问（国际站美元官价：2 / 6 / cacheRead 0.25 / cacheWrite 2.5）──
+        .init(pattern: "qwen3.8-max", input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5),
+        .init(pattern: "qwen3.7-max", input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5),
+        .init(pattern: "qwen3-max", input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5, note: "estimate: 同 qwen3.8-max"),
         .init(pattern: "omni-flash", input: 0.114, output: 0.386, cacheRead: 0.0114, cacheWrite: 0.143),
         .init(pattern: "qwen-flash", input: 0.114, output: 0.386, cacheRead: 0.0114, cacheWrite: 0.143),
         .init(pattern: "qwen-plus", input: 0.114, output: 0.286, cacheRead: 0.0114, cacheWrite: 0.143),

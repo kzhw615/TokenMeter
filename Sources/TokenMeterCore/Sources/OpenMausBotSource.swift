@@ -28,7 +28,7 @@ public struct OpenMausBotSource: UsageSource {
                 let builder = builders[b.project] ?? {
                     let x = BucketBuilder(tool: displayName); x.project = b.project; builders[b.project] = x; return x
                 }()
-                builder.add(day: b.day, hour: b.hour, model: b.model, counts: b.counts)
+                builder.merge([b])
             }
         }
         return ScanResult(buckets: builders.values.flatMap(\.buckets), files: files.count)
@@ -86,7 +86,8 @@ public struct OpenMausBotSource: UsageSource {
             let builder = builders[project] ?? {
                 let b = BucketBuilder(tool: displayName); b.project = project; builders[project] = b; return b
             }()
-            builder.add(date: date, model: model, counts: counts)
+            let isLongContext = Int64(rawInput) > PricingTable.openAILongContextThreshold
+            builder.add(date: date, model: model, counts: counts, longContext: isLongContext)
         }
         return builders.values.flatMap(\.buckets)
     }

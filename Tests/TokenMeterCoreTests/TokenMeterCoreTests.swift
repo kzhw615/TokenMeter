@@ -495,23 +495,28 @@ final class TokenMeterCoreTests: XCTestCase {
         _ = ActivityDetector.workBuddyTracesActive()
     }
 
-    /// 价目表即最终单价：同一模型任何时间计价一致（不再有高峰倍率）
+    /// DeepSeek 常规型号工作日高峰原价、闲时与周末 5 折；非 DeepSeek 不受时段影响
     func testPriceIsTimeInvariant() {
         let table = PricingTable(prices: PricingTable.builtin)
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
-        // 2026-11-11 是周三；北京时间 10:00 属高峰
-        var comps = DateComponents()
-        comps.year = 2026; comps.month = 11; comps.day = 11; comps.hour = 10
-        let peak = cal.date(from: comps)!
-        comps.hour = 3
-        let offPeak = cal.date(from: comps)!
+        // 2026-11-11 是周三；北京时间 10:00 属高峰，03:00 属闲时
+        let peak = cal.date(from: DateComponents(year: 2026, month: 11, day: 11, hour: 10))!
+        let offPeak = cal.date(from: DateComponents(year: 2026, month: 11, day: 11, hour: 3))!
+        let sat = cal.date(from: DateComponents(year: 2026, month: 11, day: 14, hour: 10))!
         let counts = TokenCounts(input: 1_000_000, output: 1_000_000)
-        let a = table.cost(for: counts, model: "deepseek-v4.1-flash", at: peak)
-        let b = table.cost(for: counts, model: "deepseek-v4.1-flash", at: offPeak)
-        XCTAssertEqual(a, b, accuracy: 1e-9, "不同时段价格应一致")
-        // 1M 输入 + 1M 输出 = 0.3 + 1.2（价目表原值）
-        XCTAssertEqual(a, 1.5, accuracy: 1e-9)
+
+        // deepseek-v4.1-flash：1M input + 1M output = 0.3 + 1.2 = 1.5（高峰），闲时/周末 5 折 = 0.75
+        XCTAssertEqual(table.cost(for: counts, model: "deepseek-v4.1-flash", at: peak), 1.5, accuracy: 1e-9)
+        XCTAssertEqual(table.cost(for: counts, model: "deepseek-v4.1-flash", at: offPeak), 0.75, accuracy: 1e-9)
+        XCTAssertEqual(table.cost(for: counts, model: "deepseek-v4.1-flash", at: sat), 0.75, accuracy: 1e-9)
+        XCTAssertEqual(table.cost(for: counts, model: "deepseek-v4.1-flash"), 1.5, accuracy: 1e-9, "无时间戳按原价")
+
+        // 非 DeepSeek 模型不受时段影响
+        let gptPeak = table.cost(for: counts, model: "gpt-6.1-sol", at: peak)
+        let gptOff = table.cost(for: counts, model: "gpt-6.1-sol", at: offPeak)
+        XCTAssertEqual(gptPeak, 12.0, accuracy: 1e-9)
+        XCTAssertEqual(gptPeak, gptOff, accuracy: 1e-9)
     }
 
     /// GLM-4.7-Flash 官方免费
@@ -689,7 +694,7 @@ final class TokenMeterCoreTests: XCTestCase {
         let t = PricingTable(prices: PricingTable.builtin)
         let p = t.price(for: "CJJ-JKSB/qwenwork/QWEN3.8-MAX")
         XCTAssertNotNil(p)
-        XCTAssertEqual(p?.input ?? 0, 1.714, accuracy: 0.001)
+        XCTAssertEqual(p?.input ?? 0, 2.0, accuracy: 0.001)
         XCTAssertNil(t.price(for: "zzz-totally-unknown-model-xyz"))
     }
 
@@ -701,19 +706,20 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(Fmt.cost(45.12), "$45.12")
     }
 
-    /// 价目表即最终单价：DeepSeek 不再有高峰倍率，任何时刻计价一致
+    /// DeepSeek 常规型号遵循北京时间峰谷 5 折：工作日 9-12/14-18 原价，夜间、午休及周末半价
     func testDeepSeekPriceHasNoTimeMultiplier() {
         let t = PricingTable(prices: [ModelPrice(pattern: "deepseek-flash", input: 1, output: 4, cacheRead: 0.1, cacheWrite: 1.25)])
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let peak = cal.date(from: DateComponents(year: 2026, month: 11, day: 10, hour: 10))!
+        let noonBreak = cal.date(from: DateComponents(year: 2026, month: 11, day: 10, hour: 12))!
         let off = cal.date(from: DateComponents(year: 2026, month: 11, day: 10, hour: 20))!
         let sat = cal.date(from: DateComponents(year: 2026, month: 11, day: 14, hour: 10))!
         let counts = TokenCounts(input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0)
-        let base = t.cost(for: counts, model: "deepseek-flash", at: off)
-        XCTAssertEqual(base, 1.0, accuracy: 1e-9)
-        XCTAssertEqual(t.cost(for: counts, model: "deepseek-flash", at: peak), base, accuracy: 1e-9, "高峰不应再翻倍")
-        XCTAssertEqual(t.cost(for: counts, model: "deepseek-flash", at: sat), base, accuracy: 1e-9)
+        XCTAssertEqual(t.cost(for: counts, model: "deepseek-flash", at: peak), 1.0, accuracy: 1e-9, "工作日高峰按原价")
+        XCTAssertEqual(t.cost(for: counts, model: "deepseek-flash", at: noonBreak), 0.5, accuracy: 1e-9, "工作日午休按 5 折")
+        XCTAssertEqual(t.cost(for: counts, model: "deepseek-flash", at: off), 0.5, accuracy: 1e-9, "工作日夜间按 5 折")
+        XCTAssertEqual(t.cost(for: counts, model: "deepseek-flash", at: sat), 0.5, accuracy: 1e-9, "周末全天按 5 折")
     }
 
     func testProjectNameDecode() {
@@ -877,5 +883,83 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertNotNil(hugeIssue)
         XCTAssertTrue(hugeIssue?.detail.contains("60.00亿") == true)
         XCTAssertTrue(hugeIssue?.detail.contains("80.00亿") == true)
+    }
+
+    /// OpenAI GPT-6.1/6.2 短上下文 cacheRead 为 5%；>272K 长上下文 input/cacheRead/cacheWrite ×2、output ×1.5
+    func testOpenAILongContextTierPricing() {
+        let table = PricingTable(prices: PricingTable.builtin)
+        let c = TokenCounts(input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000)
+
+        // 短上下文 gpt-6.2-sol: 2 + 10 + 0.1 + 2.5 = 14.6
+        XCTAssertEqual(table.cost(for: c, model: "gpt-6.2-sol", longContext: false), 14.6, accuracy: 1e-9)
+        // 长上下文 gpt-6.2-sol: 4 + 15 + 0.2 + 5 = 24.2
+        XCTAssertEqual(table.cost(for: c, model: "gpt-6.2-sol", longContext: true), 24.2, accuracy: 1e-9)
+        // 短/长上下文 gpt-6.1-terra: 1+5+0.05+1.25=7.3 vs 2+7.5+0.1+2.5=12.1
+        XCTAssertEqual(table.cost(for: c, model: "gpt-6.1-terra", longContext: false), 7.3, accuracy: 1e-9)
+        XCTAssertEqual(table.cost(for: c, model: "gpt-6.1-terra", longContext: true), 12.1, accuracy: 1e-9)
+        // luna 和非 OpenAI 模型（如 qwen3.8-max）不触发 >272K 加价
+        XCTAssertEqual(table.cost(for: c, model: "gpt-6-luna", longContext: true),
+                       table.cost(for: c, model: "gpt-6-luna", longContext: false), accuracy: 1e-9)
+        XCTAssertEqual(table.cost(for: c, model: "qwen3.8-max", longContext: true),
+                       table.cost(for: c, model: "qwen3.8-max", longContext: false), accuracy: 1e-9)
+    }
+
+    /// Codex 相邻重复 total_token_usage 去重，并按 input_tokens > 272_000 拆分 longContext 分桶
+    func testCodexDeduplicatesRepeatedTotalTokenUsageAndFlagsLongContext() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tm-codex-dedup-\(UUID().uuidString)")
+        let dir = root.appendingPathComponent("sessions")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file = dir.appendingPathComponent("rollout-dedup.jsonl")
+        let evShort1 = #"{"timestamp":"2026-11-20T02:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":100},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":100}}}}"#
+        let evLong1 = #"{"timestamp":"2026-11-20T02:05:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":301000,"cached_input_tokens":280800,"output_tokens":300},"last_token_usage":{"input_tokens":300000,"cached_input_tokens":280000,"output_tokens":200}}}}"#
+        try writeJSONL([
+            #"{"type":"session_meta","payload":{"id":"t-dedup","model":"gpt-6.2-sol","cwd":"/tmp/demo"}}"#,
+            evShort1,
+            evShort1, // 完全相同的 total_token_usage，必须去重
+            evLong1,
+        ], to: file)
+
+        setenv("TOKENMETER_CODEX_DIR", root.path, 1)
+        defer { unsetenv("TOKENMETER_CODEX_DIR") }
+
+        var cache = ScanCache()
+        let res = CodexSource().scan(cache: &cache)
+        XCTAssertEqual(res.buckets.count, 2, "短上下文与 >272K 长上下文应拆为两个分桶")
+        let shortB = res.buckets.first { !$0.longContext }
+        let longB = res.buckets.first { $0.longContext }
+        XCTAssertEqual(shortB?.requests, 1, "相邻重复 token_count 应被去重")
+        XCTAssertEqual(shortB?.counts.input, 200)
+        XCTAssertEqual(shortB?.counts.cacheRead, 800)
+        XCTAssertEqual(longB?.requests, 1)
+        XCTAssertEqual(longB?.counts.input, 20_000)
+        XCTAssertEqual(longB?.counts.cacheRead, 280_000)
+    }
+
+    /// UsageCSV 在包含 >272K 长上下文分桶与 DeepSeek 闲时分桶时，汇总金额必须与 Aggregator.summarize 一致
+    func testUsageCSVMatchesSummaryWithLongContextAndOffPeak() {
+        let now = DayKey.date(from: "2026-11-29")!
+        let buckets = [
+            UsageBucket(day: "2026-11-28", hour: 10, tool: "Codex", model: "gpt-6.2-sol", project: "repo",
+                        counts: TokenCounts(input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000),
+                        requests: 1, longContext: false),
+            UsageBucket(day: "2026-11-28", hour: 10, tool: "Codex", model: "gpt-6.2-sol", project: "repo",
+                        counts: TokenCounts(input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000),
+                        requests: 1, longContext: true),
+            UsageBucket(day: "2026-11-28", hour: 10, tool: "DSH", model: "deepseek-v4.1-flash", project: "repo",
+                        counts: TokenCounts(input: 1_000_000, output: 1_000_000),
+                        requests: 1, longContext: false), // 2026-11-28 是周六 -> DeepSeek 5 折 = 0.75
+        ]
+        let pricing = PricingTable(prices: PricingTable.builtin)
+        let summary = Aggregator.summarize(buckets: buckets, range: .d7, pricing: pricing, statuses: [], now: now)
+        let csv = UsageCSV.make(buckets: buckets, range: .d7, pricing: pricing, includeCache: true, now: now)
+        let csvTotal = csv.split(separator: "\n").dropFirst().reduce(0.0) { acc, line in
+            let cols = line.split(separator: ",")
+            guard cols.count >= 10, let v = Double(cols[9]) else { return acc }
+            return acc + v
+        }
+        // short (2+10+0.1=12.1) + long (4+15+0.2=19.2) + sat deepseek (0.75) = 32.05
+        XCTAssertEqual(summary.cost, 32.05, accuracy: 1e-6)
+        XCTAssertEqual(csvTotal, summary.cost, accuracy: 1e-3)
     }
 }

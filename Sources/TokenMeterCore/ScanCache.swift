@@ -11,15 +11,19 @@ public struct ScanCache: Codable, Sendable {
         public var offset: Int64
         /// 增量解析时需要沿用的上下文（如 DSH 会话当前模型）
         public var lastModel: String?
-        public init(size: Int64, mtime: Double, buckets: [UsageBucket], offset: Int64 = 0, lastModel: String? = nil) {
+        /// 增量解析时沿用的去重签名（Codex 相邻重复 total_token_usage 去重）
+        public var lastTotalSig: String?
+        public init(size: Int64, mtime: Double, buckets: [UsageBucket], offset: Int64 = 0,
+                    lastModel: String? = nil, lastTotalSig: String? = nil) {
             self.size = size
             self.mtime = mtime
             self.buckets = buckets
             self.offset = offset
             self.lastModel = lastModel
+            self.lastTotalSig = lastTotalSig
         }
     }
-    public var version: Int = 8   // v8: OpenMausBot 修正 input/cachedInput 重复计算，旧缓存需重建
+    public var version: Int = 9   // v9: 支持 Codex 重复 token_count 去重与 >272K 长上下文分桶标记，旧缓存需重建
     public var entries: [String: Entry] = [:]
     /// 本次会话是否有新解析（决定是否值得写回磁盘），不持久化
     public var dirty: Bool = false
@@ -43,7 +47,7 @@ public struct ScanCache: Codable, Sendable {
               let c = try? JSONDecoder().decode(ScanCache.self, from: data),
               // v5+ 兼容：会话维度是从缓存分桶现场派生的，不进缓存结构，
               // 因此升级不会触发全量重建
-              c.version >= 8 else { return ScanCache() }
+              c.version >= 9 else { return ScanCache() }
         return c
     }
 
@@ -84,12 +88,14 @@ public struct ScanCache: Codable, Sendable {
         store(path: path, buckets: buckets, offset: Self.fingerprint(path: path)?.size ?? 0)
     }
 
-    public mutating func store(path: String, buckets: [UsageBucket], offset: Int64, lastModel: String? = nil) {
+    public mutating func store(path: String, buckets: [UsageBucket], offset: Int64,
+                               lastModel: String? = nil, lastTotalSig: String? = nil) {
         // 空桶也可以落盘：条目只在「解析完成」后写入，空结果代表该文件确实没有用量。
         // （历史上曾因 App 与 CLI 并发写半成品缓存导致空桶被当有效缓存，现已用串行落盘 + 全量原子写修复）
 
         guard let fp = Self.fingerprint(path: path) else { return }
-        entries[path] = Entry(size: fp.size, mtime: fp.mtime, buckets: buckets, offset: offset, lastModel: lastModel)
+        entries[path] = Entry(size: fp.size, mtime: fp.mtime, buckets: buckets,
+                              offset: offset, lastModel: lastModel, lastTotalSig: lastTotalSig)
         dirty = true
     }
 
@@ -121,9 +127,11 @@ public struct ScanCache: Codable, Sendable {
     }
 
     /// 更新条目（保留增量 offset 与解析上下文）
-    public mutating func update(path: String, buckets: [UsageBucket], offset: Int64, lastModel: String? = nil) {
+    public mutating func update(path: String, buckets: [UsageBucket], offset: Int64,
+                                lastModel: String? = nil, lastTotalSig: String? = nil) {
         guard let fp = Self.fingerprint(path: path) else { return }
-        entries[path] = Entry(size: fp.size, mtime: fp.mtime, buckets: buckets, offset: offset, lastModel: lastModel)
+        entries[path] = Entry(size: fp.size, mtime: fp.mtime, buckets: buckets,
+                              offset: offset, lastModel: lastModel, lastTotalSig: lastTotalSig)
         dirty = true
     }
 }

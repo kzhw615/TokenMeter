@@ -30,6 +30,7 @@ public struct CodexSource: UsageSource {
         var model: String
         var threadID: String?
         var parentID: String?
+        var lastTotalSig: String?
     }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
@@ -76,7 +77,7 @@ public struct CodexSource: UsageSource {
         }
 
         /// 记录模型解析结果；未知且能定位父线程时先挂起，等父线程解析出来再回填
-        var pending: [(path: String, buckets: [UsageBucket], parent: String, offset: Int64?)] = []
+        var pending: [(path: String, buckets: [UsageBucket], parent: String, offset: Int64?, lastTotalSig: String?)] = []
 
         func remap(_ buckets: [UsageBucket], to model: String) -> [UsageBucket] {
             buckets.map { b in
@@ -98,12 +99,12 @@ public struct CodexSource: UsageSource {
                     buckets = remap(buckets, to: inherited)
                     model = inherited
                 } else {
-                    pending.append((path, buckets, parent, offset))
+                    pending.append((path, buckets, parent, offset, parsed.lastTotalSig))
                     return
                 }
             }
             cache.store(path: path, buckets: buckets, offset: offset ?? (ScanCache.fingerprint(path: path)?.size ?? 0),
-                        lastModel: model)
+                        lastModel: model, lastTotalSig: parsed.lastTotalSig)
             builder.merge(buckets)
         }
 
@@ -127,12 +128,14 @@ public struct CodexSource: UsageSource {
             state.model = seedModel ?? "unknown"
             state.threadID = seedThread
             state.parentID = seedParent
+            state.lastTotalSig = entry.lastTotalSig
             state.builder.project = entry.buckets.first(where: { $0.project != "-" })?.project ?? "-"
             reader.forEachLine { state.consume($0) }
             var merged = entry.buckets
             merged.append(contentsOf: state.builder.buckets)
             let parsed = Parsed(buckets: merged, model: state.model,
-                                threadID: state.threadID, parentID: state.parentID)
+                                threadID: state.threadID, parentID: state.parentID,
+                                lastTotalSig: state.lastTotalSig)
             commit(path, parsed, offset: boundary)
             ScanProgressReporter.current?.bump()
         }
@@ -152,7 +155,7 @@ public struct CodexSource: UsageSource {
             let buckets = inherited == "unknown" ? item.buckets : remap(item.buckets, to: inherited)
             cache.store(path: item.path, buckets: buckets,
                         offset: item.offset ?? (ScanCache.fingerprint(path: item.path)?.size ?? 0),
-                        lastModel: inherited)
+                        lastModel: inherited, lastTotalSig: item.lastTotalSig)
             builder.merge(buckets)
         }
 
@@ -212,18 +215,18 @@ public struct CodexSource: UsageSource {
             // 经临时文件流式读：避免 GB 级解压结果整体驻留内存
             if !Zstd.forEachDecompressedLine(path: path, handler: { state.consume($0) }) {
                 guard let data = Zstd.decompress(path: path) else {
-                    return Parsed(buckets: [], model: "unknown", threadID: nil, parentID: nil)
+                    return Parsed(buckets: [], model: "unknown", threadID: nil, parentID: nil, lastTotalSig: nil)
                 }
                 for line in LineReader.split(data) { state.consume(line) }
             }
         } else {
             guard let reader = LineReader(path: path) else {
-                return Parsed(buckets: [], model: "unknown", threadID: nil, parentID: nil)
+                return Parsed(buckets: [], model: "unknown", threadID: nil, parentID: nil, lastTotalSig: nil)
             }
             reader.forEachLine { state.consume($0) }
         }
         return Parsed(buckets: state.builder.buckets, model: state.model,
-                      threadID: state.threadID, parentID: state.parentID)
+                      threadID: state.threadID, parentID: state.parentID, lastTotalSig: state.lastTotalSig)
     }
 
     final class ParseState {
@@ -231,6 +234,7 @@ public struct CodexSource: UsageSource {
         var model = "unknown"
         var threadID: String?
         var parentID: String?
+        var lastTotalSig: String?
         private var metaSeen = false
 
         func consume(_ line: String) {
@@ -260,6 +264,18 @@ public struct CodexSource: UsageSource {
                   JSONUtil.string(payload, "type") == "token_count",
                   let info = JSONUtil.dict(payload, "info"),
                   let u = JSONUtil.dict(info, "last_token_usage") else { return }
+            // Codex 日志偶尔会对同一笔调用连续写两条 total_token_usage 完全相同的 token_count；
+            // 若不清掉相邻重复事件，会按双倍请求重复计费。
+            if let tot = JSONUtil.dict(info, "total_token_usage") {
+                let ti = JSONUtil.int(tot, "input_tokens")
+                let tcr = JSONUtil.int(tot, "cached_input_tokens")
+                let to = JSONUtil.int(tot, "output_tokens")
+                if ti != 0 || tcr != 0 || to != 0 {
+                    let sig = "\(ti):\(tcr):\(to)"
+                    if sig == lastTotalSig { return }
+                    lastTotalSig = sig
+                }
+            }
             let inputAll = JSONUtil.int(u, "input_tokens")
             let cached = JSONUtil.int(u, "cached_input_tokens")
             let cacheWrite = JSONUtil.int(u, "cache_write_input_tokens")
@@ -273,7 +289,8 @@ public struct CodexSource: UsageSource {
             )
             guard counts.total > 0 else { return }
             let date = JSONUtil.date(o, "timestamp") ?? Date()
-            builder.add(date: date, model: model, counts: counts)
+            let isLongContext = Int64(inputAll) > PricingTable.openAILongContextThreshold
+            builder.add(date: date, model: model, counts: counts, longContext: isLongContext)
         }
     }
 }

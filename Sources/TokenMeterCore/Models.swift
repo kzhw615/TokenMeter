@@ -36,9 +36,11 @@ public struct UsageBucket: Codable, Equatable, Sendable {
     public var project: String    // 项目/仓库名；未知为 "-"
     public var counts: TokenCounts
     public var requests: Int      // 模型调用次数
+    /// 是否属于 >272K 长上下文调用（决定 OpenAI 等厂商的长上下文阶梯单价）
+    public var longContext: Bool
 
     public init(day: String, hour: Int = 0, tool: String, model: String, project: String = "-",
-                counts: TokenCounts, requests: Int) {
+                counts: TokenCounts, requests: Int, longContext: Bool = false) {
         self.day = day
         self.hour = hour
         self.tool = tool
@@ -46,10 +48,11 @@ public struct UsageBucket: Codable, Equatable, Sendable {
         self.project = project
         self.counts = counts
         self.requests = requests
+        self.longContext = longContext
     }
 
     private enum CodingKeys: String, CodingKey {
-        case day, hour, tool, model, project, counts, requests
+        case day, hour, tool, model, project, counts, requests, longContext
     }
 
     public init(from decoder: Decoder) throws {
@@ -61,6 +64,7 @@ public struct UsageBucket: Codable, Equatable, Sendable {
         project = try c.decodeIfPresent(String.self, forKey: .project) ?? "-"
         counts = try c.decode(TokenCounts.self, forKey: .counts)
         requests = try c.decodeIfPresent(Int.self, forKey: .requests) ?? 0
+        longContext = try c.decodeIfPresent(Bool.self, forKey: .longContext) ?? false
     }
 }
 

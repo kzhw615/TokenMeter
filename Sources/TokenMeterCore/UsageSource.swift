@@ -130,26 +130,26 @@ public final class BucketBuilder {
     public var project: String = "-"
     public init(tool: String) { self.tool = tool }
 
-    public func add(date: Date, model: String, counts: TokenCounts, calendar: Calendar = .current) {
+    public func add(date: Date, model: String, counts: TokenCounts, longContext: Bool = false, calendar: Calendar = .current) {
         let day = DayKey.key(for: date, calendar: calendar)
         let hour = calendar.component(.hour, from: date)
-        add(day: day, hour: hour, model: model, counts: counts)
+        add(day: day, hour: hour, model: model, counts: counts, longContext: longContext)
     }
 
-    public func add(day: String, model: String, counts: TokenCounts) {
-        add(day: day, hour: 0, model: model, counts: counts)
+    public func add(day: String, model: String, counts: TokenCounts, longContext: Bool = false) {
+        add(day: day, hour: 0, model: model, counts: counts, longContext: longContext)
     }
 
-    public func add(day: String, hour: Int, model: String, counts: TokenCounts) {
+    public func add(day: String, hour: Int, model: String, counts: TokenCounts, longContext: Bool = false) {
         let model = Self.normalizeModel(model)
-        let key = day + "|" + String(hour) + "|" + model + "|" + project
+        let key = day + "|" + String(hour) + "|" + model + "|" + project + (longContext ? "|L" : "")
         if var b = map[key] {
             b.counts += counts
             b.requests += 1
             map[key] = b
         } else {
             map[key] = UsageBucket(day: day, hour: hour, tool: tool, model: model, project: project,
-                                   counts: counts, requests: 1)
+                                   counts: counts, requests: 1, longContext: longContext)
         }
     }
 
@@ -164,7 +164,7 @@ public final class BucketBuilder {
 
     public func merge(_ buckets: [UsageBucket]) {
         for b in buckets {
-            let key = b.day + "|" + String(b.hour) + "|" + b.model + "|" + b.project
+            let key = b.day + "|" + String(b.hour) + "|" + b.model + "|" + b.project + (b.longContext ? "|L" : "")
             if var e = map[key] {
                 e.counts += b.counts
                 e.requests += b.requests
