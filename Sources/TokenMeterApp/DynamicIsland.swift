@@ -23,43 +23,42 @@ enum FullScreenProbe {
     private static func probe(now: Date) -> (active: Bool, titleBarHeight: CGFloat) {
         if let c = cache, now.timeIntervalSince(c.at) < 1.0 { return (c.active, c.titleBarHeight) }
 
-        // 主判据：菜单栏被隐藏（进入全屏空间时系统会整体移除菜单栏；
-        // 侧边坞存在与否不影响这个值）。「自动隐藏菜单栏」设置也会造成这一项为真，
-        // 所以下面再用几何条件交叉验证：必须有前置窗口从 y=0 起占满屏宽。
+        // 判据（宁可漏判也不要误判——误判会让胶囊在普通窗口上乱冒）：
+        //   ① 菜单栏被隐藏                                   → 几乎一定是全屏空间
+        //   ② 或：菜单栏可见，但「菜单栏下方那一片」被前台应用窗口盖住了
+        //      → 这就是你截图里的情况：Chrome 最大化后，状态栏所在的那条被应用的黑底顶到，
+        //        菜单栏本身还在（Chrome 的「全屏」其实是最大化窗口），但看起来是黑的。
+        //   ③ 且：没有任何可见的普通窗口仍是「带圆角的普通窗口」（即全部铺满屏宽）
+        let screenH = NSScreen.main?.frame.height ?? 900
+        let screenW = NSScreen.main?.frame.width ?? 1440
+        let menuBarH = max(24, screenH - (NSScreen.main?.visibleFrame.maxY ?? screenH))
         let menuHidden = (NSMenu.menuBarVisible() == false)
-        var active: Bool = false
-        var titleBar: CGFloat = 0
+
+        var topCovered = false     // 有整宽窗口盖住了菜单栏附近
+        var anyNormalWindow = false
         if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
-            let screenW = (NSScreen.main?.frame.width ?? 1440)
-            let screenH = (NSScreen.main?.frame.height ?? 900)
             for w in list {
-                // 只看普通应用窗口（层级 0），跳过菜单栏/坞/面板这类系统层
                 guard (w[kCGWindowLayer as String] as? Int) == 0,
-                      let bounds = w[kCGWindowBounds as String] as? [String: Any],
-                      let h = bounds["Height"] as? CGFloat,
-                      let y = bounds["Y"] as? CGFloat,
-                      let wd = bounds["Width"] as? CGFloat,
-                      let x = bounds["X"] as? CGFloat else { continue }
-                // 排除辅助层窗口：实测 cua-driver 这类工具会挂一个 0 层、整屏大小的
-                // 透明窗口在屏幕上（用来做无障碍驱动），会把我们误判成「全屏」。
-                // 真全屏的应用窗口一定有名称/层号，辅助窗口的 owner 就是驱动进程本身。
-                // 已白名单实测：cua-driver 挂在 0 层、整屏大小，会把普通窗口态误判成全屏；
-                // 辅助功能进程（含控制 Mode 的）也一样，必须跳过。
+                      let b = w[kCGWindowBounds as String] as? [String: Any],
+                      let h = b["Height"] as? CGFloat,
+                      let y = b["Y"] as? CGFloat,
+                      let wd = b["Width"] as? CGFloat else { continue }
                 let owner = (w[kCGWindowOwnerName as String] as? String ?? "").lowercased()
-                let auxOwner = owner.contains("driver") || owner.contains("helper") || owner.contains("agent")
-                    || owner.contains("control mode") || owner.contains("windowmanager") || owner.contains("accessibility")
-                if auxOwner { continue }
-                // 占满整屏宽度 + 从 y=0 开始（全屏时窗口会越过原标题栏位置）→ 全屏空间
-                if wd >= screenW - 2, abs(y) <= 2, h >= screenH - 60 {
-                    active = true
+                if owner.contains("driver") || owner.contains("helper") || owner.contains("agent")
+                    || owner.contains("control mode") || owner.contains("windowmanager")
+                    || owner.contains("accessibility") || owner.contains("tokenmeter") { continue }
+                // Chrome 这类应用会把界面拆成多条整宽的子窗口（标签栏 41pt、地址栏 81pt…），
+                // 所以「整宽」不能单独作为判据，必须是「整宽 + 顶到屏幕最顶 + 明显更高」。
+                // 真正全屏时窗口 y 会是 0 或接近 0；普通窗口在最顶上是菜单栏，跳过。
+                if wd >= screenW - 2, h >= 300, y <= menuBarH + 2 {
+                    topCovered = true
+                } else if h > 120 {
+                    anyNormalWindow = true      // 有普通窗口（带标题栏、未铺满）→ 明显不是全屏
                 }
-                // 整宽窗口的头顶高度 = 标题栏空白带（没有全屏时也用来定位）
-                if wd >= screenW - 2, abs(y) <= 2 { titleBar = max(titleBar, min(h, 120)) }
             }
         }
-        if !active && menuHidden { active = true }   // 菜单栏没了就认为在全屏
-        // 标题栏高度兜底：略高于标准 28pt 窗口头，且不越界
-        let clamp: CGFloat = min(max(titleBar, 26), 48)
+        let active = (menuHidden || topCovered) && !anyNormalWindow
+        let clamp: CGFloat = min(max(menuBarH, 26), 48)
         cache = (now, active, clamp)
         return (active, clamp)
     }
@@ -188,7 +187,8 @@ final class IslandController {
             let fs = FullScreenProbe.isFullScreen()
             if fs != dbgLast {
                 dbgLast = fs
-                FileHandle.standardError.write(Data("DBG island fullScreen=\(fs) showing=\(isShowing)\n".utf8))
+                let mb = NSMenu.menuBarVisible()
+                FileHandle.standardError.write(Data("DBG island fullScreen=\(fs) menuBarVisible=\(mb) showing=\(isShowing)\n".utf8))
             }
         }
         FullScreenProbe.invalidate()
