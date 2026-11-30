@@ -501,7 +501,8 @@ public enum ActivityDetector {
         }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let freshWindow: Int64 = 180_000   // 3 分钟：容住 DB 活动时间的滞后
-        let runningWindow: Int64 = 2 * 3_600_000   // 2 小时：长任务期间 DB 完全不写，只能靠这个兜底
+        // 20 分钟：长任务期间 DB 完全不写，只能靠这个兜底；太短会漏掉长任务，太长会在跑完后继续亮
+        let runningWindow: Int64 = 20 * 60_000
 
         // ① 运行中：DB 里存在 working 会话，且「trace 正在写」或「DB 活动时间够新」
         let workingLast = scalar("SELECT MAX(last_activity_at) FROM sessions WHERE status='working'")
