@@ -501,6 +501,7 @@ public enum ActivityDetector {
         }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let freshWindow: Int64 = 180_000   // 3 分钟：容住 DB 活动时间的滞后
+        let runningWindow: Int64 = 2 * 3_600_000   // 2 小时：长任务期间 DB 完全不写，只能靠这个兜底
 
         // ① 运行中：DB 里存在 working 会话，且「trace 正在写」或「DB 活动时间够新」
         let workingLast = scalar("SELECT MAX(last_activity_at) FROM sessions WHERE status='working'")
@@ -509,6 +510,16 @@ public enum ActivityDetector {
             if workBuddyTracesActive(now: now) { return 0 }
         }
         if let n = scalar("SELECT COUNT(*) FROM sessions WHERE status='active' AND last_activity_at > \(nowMs - 60_000)"), n > 0 {
+            return 0
+        }
+        // ①' 长任务兜底（实测踩过）：WorkBuddy 的 status 一行只在结束时变，
+        // 正在跑的长任务长时间是 status='active'；而 last_activity_at / session_usage.updated_at
+        // 都只在「一个 turn 结束时」才写一次——中间几十分钟什么都不写、traces 目录也不追加。
+        // 于是它明明在跑（界面显示「已处理 6m16s」），坞里却是灰点。
+        // 判据：最新活动在 2 小时内，且该会话在 DB 里「没有中断记录 + 没被归档 + 还在 window 内」，
+        // 就认为可能仍在跑。N 分钟没新数据自动回落成灰色，不会永久亮。
+        if let last = scalar("SELECT MAX(last_activity_at) FROM sessions WHERE status IN ('active','working') AND COALESCE(deleted_at,'')=''"),
+           last > 0, nowMs - last <= runningWindow {
             return 0
         }
         // ② 待阅读：有未读会话
