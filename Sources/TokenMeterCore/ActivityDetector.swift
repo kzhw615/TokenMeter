@@ -500,11 +500,16 @@ public enum ActivityDetector {
             return sqlite3_column_int64(stmt, 0)
         }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
-        let freshWindow: Int64 = 180_000   // 3 分钟：容住 DB 活动时间的滞后
-        // 20 分钟：长任务期间 DB 完全不写，只能靠这个兜底；太短会漏掉长任务，太长会在跑完后继续亮
-        let runningWindow: Int64 = 20 * 60_000
+        let freshWindow: Int64 = 180_000          // 3 分钟：容住 DB 活动时间的滞后
+        let runningWindow: Int64 = 10 * 60_000    // 10 分钟：库里时间戳完全不动时的兜底
 
-        // ① 运行中：DB 里存在 working 会话，且「trace 正在写」或「DB 活动时间够新」
+        // ⓪ 主判据——数据库文件是否正在被写：
+        // WorkBuddy 在跑任务时会持续写 workbuddy.db（WAL 也会跟着动），
+        // 停下来的那一刻就再也不写了。比任何时间戳列都直接。
+        // 实测：跑任务时 mtime 每秒在变；任务结束 35 分钟后 mtime 停在结束那一刻。
+        if workBuddyDBActive(now: now) { return 0 }
+
+        // ① 时钟兜底：数据库一时读不出（被锁/权限）或刚启动时，靠库里时间戳判断
         let workingLast = scalar("SELECT MAX(last_activity_at) FROM sessions WHERE status='working'")
         if let last = workingLast, last > 0 {
             if nowMs - last <= freshWindow { return 0 }
@@ -513,12 +518,8 @@ public enum ActivityDetector {
         if let n = scalar("SELECT COUNT(*) FROM sessions WHERE status='active' AND last_activity_at > \(nowMs - 60_000)"), n > 0 {
             return 0
         }
-        // ①' 长任务兜底（实测踩过）：WorkBuddy 的 status 一行只在结束时变，
-        // 正在跑的长任务长时间是 status='active'；而 last_activity_at / session_usage.updated_at
-        // 都只在「一个 turn 结束时」才写一次——中间几十分钟什么都不写、traces 目录也不追加。
-        // 于是它明明在跑（界面显示「已处理 6m16s」），坞里却是灰点。
-        // 判据：最新活动在 2 小时内，且该会话在 DB 里「没有中断记录 + 没被归档 + 还在 window 内」，
-        // 就认为可能仍在跑。N 分钟没新数据自动回落成灰色，不会永久亮。
+        // ①' 兜底：DB 文件被缓存住看不到写入时，用最后活动时间估计。
+        // 10 分钟能覆盖绝大多数单轮长任务，跑完 10 分钟内自动回落。
         if let last = scalar("SELECT MAX(last_activity_at) FROM sessions WHERE status IN ('active','working') AND COALESCE(deleted_at,'')=''"),
            last > 0, nowMs - last <= runningWindow {
             return 0
@@ -531,6 +532,25 @@ public enum ActivityDetector {
         #else
         return nil
         #endif
+    }
+
+    /// WorkBuddy 的库里是否有近期写入（主文件 + WAL/SHM）。
+    /// 窗口 15 秒：状态轮询间隔是 2 秒左右，15 秒足够容住一次抖动，
+    /// 又能在任务停下后很快回落。
+    /// 不用 SQL（PRAGMA data_version 只反映其他连接提交，抓不到「正在跑」这种持续写入）。
+    private static var wbDBCache: (at: Date, active: Bool)?
+    public static func workBuddyDBActive(now: Date = Date(), window: TimeInterval = 15) -> Bool {
+        if let c = cacheLock.withLock({ wbDBCache }), now.timeIntervalSince(c.at) < 2 { return c.active }
+        let fm = FileManager.default
+        let base = NSString(string: "~/.workbuddy/workbuddy.db").expandingTildeInPath
+        var newest: Date?
+        for p in [base, base + "-wal", base + "-shm"] {
+            guard let m = try? fm.attributesOfItem(atPath: p)[.modificationDate] as? Date else { continue }
+            if m > (newest ?? .distantPast) { newest = m }
+        }
+        let active = newest.map { now.timeIntervalSince($0) <= window } ?? false
+        cacheLock.withLock { wbDBCache = (now, active) }
+        return active
     }
 
     /// traces 目录里是否还有近期写入（缓存 10 秒，避免每轮都 stat 数百个文件）
