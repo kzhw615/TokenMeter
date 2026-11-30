@@ -55,7 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? png.write(to: URL(fileURLWithPath: out))
                     FileHandle.standardError.write(Data("DBG receipt wrote \(out)\n".utf8))
                 }
-                NSApp.terminate(nil)
+                // 只有显式要求时才退出：默认渲染完继续常驻，
+                // 避免自测把用户正在用的应用一起关掉（这个坑踩过）。
+                if ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_EXIT"] != nil {
+                    NSApp.terminate(nil)
+                }
             }
         }
         // 截图/排查用：直接打开设置窗口
