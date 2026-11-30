@@ -336,7 +336,6 @@ enum ReceiptRenderer {
         blocks.append(.headerMeta(left: "TOKENMETER POS #01", right: "NO. \(d.receiptNo)"))
         blocks.append(.spacer(10))
         blocks.append(.centered(d.title, font: mono(21, weight: .bold), color: inkPrimary, kern: 1.0, bottomGap: 4))
-        blocks.append(.centered(L10n.t("经 TokenMeter 统计 · 本地数据"), font: mono(9.5), color: inkMuted, kern: 0.2, bottomGap: 14))
 
         blocks.append(.pair(left: L10n.t("区间"), right: "\(d.startDate) – \(d.endDate)",
                             size: 10, weight: .regular, leftColor: inkSecondary, rightColor: inkPrimary,
@@ -348,7 +347,6 @@ enum ReceiptRenderer {
 
         blocks.append(.centered(L10n.t("API 总费用"), font: mono(10.5, weight: .medium), color: inkSecondary, kern: 0.4, bottomGap: 3))
         blocks.append(.centered(money(d.totalCost), font: heroFont(35), color: inkPrimary, kern: -0.6, bottomGap: 4))
-        blocks.append(.centered(L10n.t("按 API 价格折算 · 非发票"), font: mono(9), color: inkMuted, kern: 0.2, bottomGap: 10))
         blocks.append(.dashed(thin: true))
 
         if d.streakDays > 0 {
@@ -417,7 +415,6 @@ enum ReceiptRenderer {
                                caption: "* TM-\(d.receiptNo) *"))
         blocks.append(.spacer(8))
         blocks.append(.centered("*** THANK YOU ***", font: mono(9, weight: .medium), color: inkMuted, kern: 0.9, bottomGap: 3))
-        blocks.append(.centered(L10n.t("由 TokenMeter 生成 · 数据仅在本机统计"), font: mono(8.5), color: inkMuted, kern: 0.1, bottomGap: 0))
         blocks.append(.spacer(22))
 
         // 2. 精确计算总高度
