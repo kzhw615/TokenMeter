@@ -68,11 +68,16 @@ public struct OpenMausBotSource: UsageSource {
         guard let reader = LineReader(path: path) else { return [] }
         reader.forEachLine { line in
             guard line.contains("\"model\""), let o = JSONUtil.object(line) else { return }
-            let input = JSONUtil.intOrNil(o, "input") ?? 0
+            let rawInput = JSONUtil.intOrNil(o, "input") ?? 0
             let output = JSONUtil.intOrNil(o, "output") ?? 0
-            guard input + output > 0 else { return }   // usageStatus=unavailable 的行为 0，跳过
-            let counts = TokenCounts(input: input, output: output,
-                                     cacheRead: JSONUtil.intOrNil(o, "cachedInput") ?? 0,
+            guard rawInput + output > 0 else { return }   // usageStatus=unavailable 的行为 0，跳过
+            // 注意：这里的 input **已经包含** cachedInput（实测 contextTokens == input，
+            // cachedInput 是其中命中的部分）。之前把 input 全额按输入价算、再按缓存价加一次
+            // cachedInput，等于缓存部分被计了两遍——11 月因此多算了约 $400（471 vs 42）。
+            let cached = min(JSONUtil.intOrNil(o, "cachedInput") ?? 0, rawInput)
+            let uncached = max(0, rawInput - cached)
+            let counts = TokenCounts(input: uncached, output: output,
+                                     cacheRead: cached,
                                      cacheWrite: 0)
             let model = Self.normalizeModel(JSONUtil.string(o, "model") ?? "unknown")
             let project = (JSONUtil.string(o, "botId").flatMap { botProjects[$0] })

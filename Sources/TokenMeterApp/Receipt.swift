@@ -705,13 +705,13 @@ struct ReceiptPreview: View {
             Divider()
             HStack(spacing: 10) {
                 Picker("", selection: $compactMode) {
-                    Text(L10n.t("全部模型")).tag(false)
-                    Text(L10n.t("精简前 5")).tag(true)
+                    Text(L10n.t("完整展示")).tag(false)
+                    Text(L10n.t("只展示前 5 模型")).tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 144)
+                .frame(width: 210)
                 Spacer()
                 Button(L10n.t("复制")) {
                     ReceiptRenderer.copyToPasteboard(summary: summary, icons: model.harnessIcons, topModelsPerTool: topLimit)

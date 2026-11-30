@@ -19,7 +19,7 @@ public struct ScanCache: Codable, Sendable {
             self.lastModel = lastModel
         }
     }
-    public var version: Int = 7   // v7: 允许空结果落盘（避免无用量文件每次重解析）+ 增量 offset
+    public var version: Int = 8   // v8: OpenMausBot 修正 input/cachedInput 重复计算，旧缓存需重建
     public var entries: [String: Entry] = [:]
     /// 本次会话是否有新解析（决定是否值得写回磁盘），不持久化
     public var dirty: Bool = false
@@ -43,7 +43,7 @@ public struct ScanCache: Codable, Sendable {
               let c = try? JSONDecoder().decode(ScanCache.self, from: data),
               // v5+ 兼容：会话维度是从缓存分桶现场派生的，不进缓存结构，
               // 因此升级不会触发全量重建
-              c.version >= 5 else { return ScanCache() }
+              c.version >= 8 else { return ScanCache() }
         return c
     }
 
