@@ -221,16 +221,6 @@ final class SideDockController: ObservableObject {
         panel = nil
     }
 
-    /// 全屏胶囊接管时临时收起坞（不动设置里的 sideDock）
-    func hideForIsland() {
-        teardown()
-    }
-
-    /// 退出全屏后按保存的位置恢复
-    func restoreAfterIsland() {
-        apply(mode: appModel?.sideDock ?? "right", model: appModel!, useSaved: true)
-    }
-
     func updateGlassOpacity(_ opacity: Double) {
         glassBackdrop?.setOpacity(opacity)
     }
