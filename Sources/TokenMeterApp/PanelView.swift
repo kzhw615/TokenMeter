@@ -727,7 +727,10 @@ struct PanelView: View {
                 .help(L10n.t("把当前范围生成一张小票图片"))
                 .disabled(model.summariesByRange[model.range] == nil)
                 .popover(isPresented: $receiptOpen, arrowEdge: .top) {
-                    ReceiptPreview().environmentObject(model)
+                    ReceiptPreview(
+                        initialRange: model.range,
+                        earliestDayKey: model.summary?.calendarDays?.first(where: { $0.counts.total > 0 })?.day
+                    ).environmentObject(model)
                 }
             Button(L10n.t("设置")) { actions.openSettings() }
                 .buttonStyle(.borderless)

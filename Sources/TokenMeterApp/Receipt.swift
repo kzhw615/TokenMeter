@@ -35,7 +35,7 @@ struct ReceiptData {
     var tools: [ToolLine]
 
     /// 自定义区间的标题（中文/英文）
-    static var customTitle: String { L10n.isEnglish ? "Custom AI Bill" : "自定义 AI 账单" }
+    static var customTitle: String { L10n.isEnglish ? "AI BILL" : "AI 账 单" }
 
     /// yyyy-MM-dd → 2026年11月1日
     static func prettyDay(_ key: String) -> String {
@@ -126,15 +126,22 @@ struct ReceiptData {
 
     /// 组装小票。默认把每个工具的模型全部列出；也可传 5 做精简展示。
     /// customStart/customEnd（yyyy-MM-dd）用于手选日期区间，会覆盖 Summary 自带的日期。
+    /// 若命中 presetRange（例如本月/上月），则保留该预设账单的标题与区间名。
     init(summary s: Summary, now: Date = Date(), calendar: Calendar = .current,
          startOverride: String? = nil, topModelsPerTool: Int = .max,
-         customStart: String? = nil, customEnd: String? = nil) {
+         customStart: String? = nil, customEnd: String? = nil,
+         presetRange: RangeKind? = nil) {
         let historyDays = s.calendarDays ?? s.days
         let earliestKey = historyDays.first(where: { $0.counts.total > 0 })?.day
         let (start, end) = Self.dateRangeLabel(s.range, now: now, calendar: calendar, earliestDayKey: earliestKey)
         let isCustom = customStart != nil || customEnd != nil
-        title = isCustom ? Self.customTitle : Self.billTitle(for: s.range)
-        rangeLabel = isCustom ? "自定义区间" : s.range.label
+        if let presetRange {
+            title = Self.billTitle(for: presetRange)
+            rangeLabel = presetRange.label
+        } else {
+            title = isCustom ? Self.customTitle : Self.billTitle(for: s.range)
+            rangeLabel = isCustom ? L10n.t("自定义区间") : s.range.label
+        }
         startDate = customStart.map(Self.prettyDay) ?? startOverride ?? start
         endDate = customEnd.map(Self.prettyDay) ?? end
 
@@ -661,15 +668,17 @@ enum ReceiptRenderer {
     /// 弹保存面板存 PNG
     @MainActor
     static func presentSave(model: AppModel, summary: Summary, topModelsPerTool: Int = .max,
-                            startLabel: String? = nil, endLabel: String? = nil) {
+                            startLabel: String? = nil, endLabel: String? = nil,
+                            presetRange: RangeKind? = nil) {
         let data = ReceiptData(summary: summary, topModelsPerTool: topModelsPerTool,
-                               customStart: startLabel, customEnd: endLabel)
+                               customStart: startLabel, customEnd: endLabel,
+                               presetRange: presetRange)
         let img = render(data, icons: model.harnessIcons)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "TokenMeter-\(L10n.t("小票"))-\(DayKey.key(for: Date())).png"
         panel.canCreateDirectories = true
         panel.title = L10n.t("生成小票")
-        panel.message = L10n.t("当前范围：") + summary.range.label
+        panel.message = L10n.t("当前范围：") + data.rangeLabel
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             if let png = draw(img) { try png.write(to: url) }
@@ -682,9 +691,11 @@ enum ReceiptRenderer {
     /// 复制到剪贴板（直接粘到聊天/文档里）
     @MainActor
     static func copyToPasteboard(summary: Summary, icons: [String: NSImage] = [:], topModelsPerTool: Int = .max,
-                                 startLabel: String? = nil, endLabel: String? = nil) {
+                                 startLabel: String? = nil, endLabel: String? = nil,
+                                 presetRange: RangeKind? = nil) {
         let img = render(ReceiptData(summary: summary, topModelsPerTool: topModelsPerTool,
-                                     customStart: startLabel, customEnd: endLabel), icons: icons)
+                                     customStart: startLabel, customEnd: endLabel,
+                                     presetRange: presetRange), icons: icons)
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects([img])
@@ -695,63 +706,238 @@ enum ReceiptRenderer {
 
 /// 小票预览：看到效果再决定保存或者复制
 struct ReceiptPreview: View {
+    private enum DateEdge { case start, end }
+
     @EnvironmentObject var model: AppModel
     @State private var image: NSImage?
     @State private var compactMode = false
 
-    // 手选的起止日期（默认：本月 1 号 ~ 今天）
     @State private var startDate: Date
     @State private var endDate: Date
+    @State private var editingEdge: DateEdge? = nil
+    @State private var hoveredPreset: RangeKind? = nil
+    @State private var hoveredEdge: DateEdge? = nil
+
     /// 自定义区间的汇总（改日期后重算）
     @State private var custom: Summary?
     @State private var computing = false
+    private let initialEarliestKey: String?
 
+    private static let presets: [RangeKind] = [.today, .d7, .thisMonth, .lastMonth, .all]
     private var topLimit: Int { compactMode ? 5 : .max }
 
     private static func dayKey(_ d: Date) -> String {
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: d)
+        DayKey.key(for: d)
     }
 
-    init() {
+    /// 按预设范围推算起止日期
+    private static func presetDates(_ r: RangeKind, now: Date = Date(), earliestKey: String?) -> (Date, Date) {
         let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        let s: Date = {
+            if let k = r.startDayKey(now: now, calendar: cal),
+               let d = DayKey.date(from: k, calendar: cal) { return d }
+            if let earliestKey, let d = DayKey.date(from: earliestKey, calendar: cal) { return d }
+            return today
+        }()
+        let e: Date = {
+            if let k = r.endDayKey(now: now, calendar: cal),
+               let d = DayKey.date(from: k, calendar: cal) { return d }
+            return today
+        }()
+        return (min(s, e), min(e, today))
+    }
+
+    init(initialRange: RangeKind = .thisMonth, earliestDayKey: String? = nil) {
+        self.initialEarliestKey = earliestDayKey
         let now = Date()
-        let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now
+        let (presetStart, presetEnd) = Self.presetDates(initialRange, now: now, earliestKey: earliestDayKey)
         // 自测用：TOKENMETER_RECEIPT_FROM / _TO 可指定初始起止日（yyyy-MM-dd）
         let env = ProcessInfo.processInfo.environment
-        let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
-        let from = env["TOKENMETER_RECEIPT_FROM"].flatMap { fmt.date(from: $0) } ?? monthStart
-        let to = env["TOKENMETER_RECEIPT_TO"].flatMap { fmt.date(from: $0) } ?? now
-        _startDate = State(initialValue: from)
-        _endDate = State(initialValue: min(to, now))
+        let from = env["TOKENMETER_RECEIPT_FROM"].flatMap { DayKey.date(from: $0) } ?? presetStart
+        let to = env["TOKENMETER_RECEIPT_TO"].flatMap { DayKey.date(from: $0) } ?? presetEnd
+        let clampedTo = min(to, now)
+        _startDate = State(initialValue: min(from, clampedTo))
+        _endDate = State(initialValue: clampedTo)
+    }
+
+    private var resolvedEarliestKey: String? {
+        if let minBucketDay = model.lastBuckets.min(by: { $0.day < $1.day })?.day {
+            return minBucketDay
+        }
+        if let firstCal = model.summary?.calendarDays?.first(where: { $0.counts.total > 0 })?.day {
+            return firstCal
+        }
+        return initialEarliestKey
+    }
+
+    /// 判断当前选中的起止日期是否正好命中某个快捷预设
+    private var activePreset: RangeKind? {
+        let curS = Self.dayKey(startDate)
+        let curE = Self.dayKey(endDate)
+        let now = Date()
+        let earliest = resolvedEarliestKey
+        for p in Self.presets {
+            let (ps, pe) = Self.presetDates(p, now: now, earliestKey: earliest)
+            if Self.dayKey(ps) == curS && Self.dayKey(pe) == curE {
+                return p
+            }
+        }
+        return nil
+    }
+
+    private var dayCount: Int {
+        let cal = Calendar.current
+        let s = cal.startOfDay(for: startDate)
+        let e = cal.startOfDay(for: endDate)
+        let diff = cal.dateComponents([.day], from: s, to: e).day ?? 0
+        return max(1, diff + 1)
+    }
+
+    private var dayCountBadge: String {
+        L10n.isEnglish ? "\(dayCount)d" : "\(dayCount) 天"
+    }
+
+    private func applyPreset(_ r: RangeKind) {
+        let (ps, pe) = Self.presetDates(r, now: Date(), earliestKey: resolvedEarliestKey)
+        startDate = ps
+        endDate = pe
+        withAnimation(.easeInOut(duration: 0.16)) {
+            editingEdge = nil
+        }
+    }
+
+    private func toggleEdge(_ edge: DateEdge) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            editingEdge = (editingEdge == edge) ? nil : edge
+        }
+    }
+
+    private func bindingForEdge(_ edge: DateEdge) -> Binding<Date> {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        return Binding<Date>(
+            get: { edge == .start ? startDate : endDate },
+            set: { picked in
+                let clamped = min(cal.startOfDay(for: picked), today)
+                if edge == .start {
+                    startDate = clamped
+                    if clamped > endDate { endDate = clamped }
+                } else {
+                    endDate = clamped
+                    if clamped < startDate { startDate = clamped }
+                }
+            }
+        )
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            // 日期区间：开始 / 结束（各占一行，避免两个 compact 选择器挤在一起被裁切）
-            VStack(spacing: 6) {
-                HStack(spacing: 8) {
-                    Text(L10n.t("开始")).font(.caption).foregroundStyle(.secondary).frame(width: 32, alignment: .leading)
-                    DatePicker("", selection: $startDate, in: ...endDate, displayedComponents: .date)
-                        .labelsHidden()
-                        .datePickerStyle(.field)      // field 样式不弹日历按钮，宽度可控
-                        .frame(width: 132)
-                        .environment(\.locale, Locale(identifier: "zh_CN"))
+            // 顶部日期控制区：快捷预设胶囊 + 一体化起止日期条 + 按需展开内联日历
+            VStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    ForEach(Self.presets, id: \.self) { preset in
+                        let selected = activePreset == preset
+                        let hovered = hoveredPreset == preset
+                        Button {
+                            applyPreset(preset)
+                        } label: {
+                            Text(preset.tabLabel)
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule().fill(
+                                        selected ? Color.accentColor.opacity(0.15)
+                                            : (hovered ? Color.primary.opacity(0.06) : Color.clear)
+                                    )
+                                )
+                                .overlay(
+                                    Capsule().stroke(
+                                        selected ? Color.accentColor.opacity(0.35) : Color.clear,
+                                        lineWidth: 0.5
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { inside in
+                            hoveredPreset = inside ? preset : (hoveredPreset == preset ? nil : hoveredPreset)
+                        }
+                    }
                     Spacer(minLength: 0)
                 }
-                HStack(spacing: 8) {
-                    Text(L10n.t("结束")).font(.caption).foregroundStyle(.secondary).frame(width: 32, alignment: .leading)
-                    DatePicker("", selection: $endDate, in: startDate...Date(), displayedComponents: .date)
+
+                // 一体化起止日期胶囊条
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    dateEdgePill(edge: .start, text: Self.dayKey(startDate))
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    dateEdgePill(edge: .end, text: Self.dayKey(endDate))
+                    Spacer(minLength: 4)
+                    if computing {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Text(dayCountBadge)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
+                )
+
+                // 按需展开的内联图形日历抽屉（避免嵌套 Popover 与外层弹窗冲突）
+                if let edge = editingEdge {
+                    VStack(spacing: 6) {
+                        HStack(spacing: 6) {
+                            calendarTabButton(edge: .start, label: L10n.t("开始日期"), active: edge == .start)
+                            calendarTabButton(edge: .end, label: L10n.t("结束日期"), active: edge == .end)
+                            Spacer(minLength: 0)
+                            Button(L10n.t("完成")) {
+                                withAnimation(.easeInOut(duration: 0.16)) { editingEdge = nil }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                        }
+                        DatePicker(
+                            "",
+                            selection: bindingForEdge(edge),
+                            in: ...Date(),
+                            displayedComponents: .date
+                        )
+                        .datePickerStyle(.graphical)
                         .labelsHidden()
-                        .datePickerStyle(.field)
-                        .frame(width: 132)
-                        .environment(\.locale, Locale(identifier: "zh_CN"))
-                    Spacer(minLength: 0)
-                    if computing { ProgressView().controlSize(.small) }
+                        .environment(\.locale, Locale(identifier: L10n.isEnglish ? "en_US_POSIX" : "zh_CN"))
+                    }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(Color.primary.opacity(0.10), lineWidth: 0.5)
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
             Divider()
 
             ScrollView {
@@ -784,7 +970,8 @@ struct ReceiptPreview: View {
                     ReceiptRenderer.copyToPasteboard(summary: custom, icons: model.harnessIcons,
                                                      topModelsPerTool: topLimit,
                                                      startLabel: Self.dayKey(startDate),
-                                                     endLabel: Self.dayKey(endDate))
+                                                     endLabel: Self.dayKey(endDate),
+                                                     presetRange: activePreset)
                     model.settingsMessage = L10n.t("小票已复制到剪贴板")
                 }
                 .disabled(custom == nil)
@@ -792,7 +979,8 @@ struct ReceiptPreview: View {
                     guard let custom else { return }
                     ReceiptRenderer.presentSave(model: model, summary: custom, topModelsPerTool: topLimit,
                                                 startLabel: Self.dayKey(startDate),
-                                                endLabel: Self.dayKey(endDate))
+                                                endLabel: Self.dayKey(endDate),
+                                                presetRange: activePreset)
                 }
                 .disabled(custom == nil)
                 .keyboardShortcut("s", modifiers: .command)
@@ -803,6 +991,54 @@ struct ReceiptPreview: View {
         .task(id: "\(Self.dayKey(startDate))-\(Self.dayKey(endDate))-\(compactMode)") {
             await recompute()
         }
+    }
+
+    @ViewBuilder
+    private func dateEdgePill(edge: DateEdge, text: String) -> some View {
+        let active = editingEdge == edge
+        let hovered = hoveredEdge == edge
+        Button {
+            toggleEdge(edge)
+        } label: {
+            Text(text)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(active ? Color.accentColor : Color.primary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 5).fill(
+                        active ? Color.accentColor.opacity(0.16)
+                            : (hovered ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5).stroke(
+                        active ? Color.accentColor.opacity(0.45) : Color.clear,
+                        lineWidth: 0.5
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            hoveredEdge = inside ? edge : (hoveredEdge == edge ? nil : hoveredEdge)
+        }
+    }
+
+    @ViewBuilder
+    private func calendarTabButton(edge: DateEdge, label: String, active: Bool) -> some View {
+        Button {
+            editingEdge = edge
+        } label: {
+            Text(label)
+                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule().fill(active ? Color.accentColor.opacity(0.14) : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     /// 按手选区间重新汇总（复用内存里的 buckets，不再扫盘）
@@ -818,6 +1054,7 @@ struct ReceiptPreview: View {
         let statuses = model.summary?.sourceStatuses ?? []
         let sKey = Self.dayKey(start)
         let eKey = Self.dayKey(end)
+        let preset = activePreset
         let sum = await Task.detached(priority: .userInitiated) { () -> Summary in
             Aggregator.summarizeCustom(buckets: buckets, startKey: sKey, endKey: eKey,
                                        pricing: pricing, statuses: statuses)
@@ -825,7 +1062,8 @@ struct ReceiptPreview: View {
         custom = sum
         image = ReceiptRenderer.render(
             ReceiptData(summary: sum, topModelsPerTool: topLimit,
-                        customStart: sKey, customEnd: eKey),
+                        customStart: sKey, customEnd: eKey,
+                        presetRange: preset),
             icons: model.harnessIcons
         )
     }

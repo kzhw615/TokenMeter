@@ -295,5 +295,9 @@ enum L10n {
         "TOKEN 总量": "TOTAL TOKENS",
         "个模型暂无公开定价": "UNPRICED MODELS",
         "由 TokenMeter 生成 · 数据仅在本机统计": "GENERATED LOCALLY BY TOKENMETER",
+        "开始日期": "Start date",
+        "结束日期": "End date",
+        "完成": "Done",
+        "自定义区间": "Custom range",
     ]
 }
