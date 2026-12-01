@@ -499,32 +499,39 @@ public enum ActivityDetector {
             guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
             return sqlite3_column_int64(stmt, 0)
         }
+        func hasTable(_ name: String) -> Bool {
+            var stmt: OpaquePointer?
+            let sql = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='\(name)'"
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return false }
+            return sqlite3_column_int64(stmt, 0) > 0
+        }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
-        let freshWindow: Int64 = 180_000          // 3 分钟：容住 DB 活动时间的滞后
-        let runningWindow: Int64 = 10 * 60_000    // 10 分钟：库里时间戳完全不动时的兜底
+        let freshWindow: Int64 = 180_000   // 3 分钟：容住 DB 活动时间的滞后
 
-        // ⓪ 主判据——数据库文件是否正在被写：
-        // WorkBuddy 在跑任务时会持续写 workbuddy.db（WAL 也会跟着动），
-        // 停下来的那一刻就再也不写了。比任何时间戳列都直接。
-        // 实测：跑任务时 mtime 每秒在变；任务结束 35 分钟后 mtime 停在结束那一刻。
-        if workBuddyDBActive(now: now) { return 0 }
+        // 判据只信数据库里的真实状态字段，不看文件 mtime。
+        //
+        // 之前用过「workbuddy.db / -wal / -shm 的 mtime 在 15 秒内变过 = 在运行」，
+        // 实测是错的：WorkBuddy 的后台进程（Electron、浏览器扩展 native host、
+        // MCP bridge）会反复打开数据库做**读**操作，每次都刷新 mtime，
+        // 而 WAL 文件大小始终是 0 字节——一个字节都没写进去。
+        // 结果就是没跑任务也一直亮呼吸灯。
+        //
+        // 现在只认两种证据：
+        //   ① automation_runtime_state.running = 1（定时任务的官方运行标志）
+        //   ② sessions 里有 status='working' 的会话，且 3 分钟内有活动
+        // 缺证据就判为空闲。漏判只是显示偏保守，误判才是真正误导用户的问题。
 
-        // ① 时钟兜底：数据库一时读不出（被锁/权限）或刚启动时，靠库里时间戳判断
-        let workingLast = scalar("SELECT MAX(last_activity_at) FROM sessions WHERE status='working'")
-        if let last = workingLast, last > 0 {
-            if nowMs - last <= freshWindow { return 0 }
-            if workBuddyTracesActive(now: now) { return 0 }
-        }
-        if let n = scalar("SELECT COUNT(*) FROM sessions WHERE status='active' AND last_activity_at > \(nowMs - 60_000)"), n > 0 {
+        if hasTable("automation_runtime_state"),
+           let running = scalar("SELECT COUNT(*) FROM automation_runtime_state WHERE running = 1"), running > 0 {
             return 0
         }
-        // ①' 兜底：DB 文件被缓存住看不到写入时，用最后活动时间估计。
-        // 10 分钟能覆盖绝大多数单轮长任务，跑完 10 分钟内自动回落。
-        if let last = scalar("SELECT MAX(last_activity_at) FROM sessions WHERE status IN ('active','working') AND COALESCE(deleted_at,'')=''"),
-           last > 0, nowMs - last <= runningWindow {
+        if let last = scalar("SELECT MAX(last_activity_at) FROM sessions WHERE status='working'"),
+           last > 0, nowMs - last <= freshWindow {
             return 0
         }
-        // ② 待阅读：有未读会话
+        // ② 待阅读：有未读会话（24 小时内活动过的）
         if let n = scalar("SELECT COUNT(*) FROM sessions WHERE unread = 1 AND last_activity_at > \(nowMs - 86_400_000)"), n > 0 {
             return 1
         }
@@ -532,25 +539,6 @@ public enum ActivityDetector {
         #else
         return nil
         #endif
-    }
-
-    /// WorkBuddy 的库里是否有近期写入（主文件 + WAL/SHM）。
-    /// 窗口 15 秒：状态轮询间隔是 2 秒左右，15 秒足够容住一次抖动，
-    /// 又能在任务停下后很快回落。
-    /// 不用 SQL（PRAGMA data_version 只反映其他连接提交，抓不到「正在跑」这种持续写入）。
-    private static var wbDBCache: (at: Date, active: Bool)?
-    public static func workBuddyDBActive(now: Date = Date(), window: TimeInterval = 15) -> Bool {
-        if let c = cacheLock.withLock({ wbDBCache }), now.timeIntervalSince(c.at) < 2 { return c.active }
-        let fm = FileManager.default
-        let base = NSString(string: "~/.workbuddy/workbuddy.db").expandingTildeInPath
-        var newest: Date?
-        for p in [base, base + "-wal", base + "-shm"] {
-            guard let m = try? fm.attributesOfItem(atPath: p)[.modificationDate] as? Date else { continue }
-            if m > (newest ?? .distantPast) { newest = m }
-        }
-        let active = newest.map { now.timeIntervalSince($0) <= window } ?? false
-        cacheLock.withLock { wbDBCache = (now, active) }
-        return active
     }
 
     /// traces 目录里是否还有近期写入（缓存 10 秒，避免每轮都 stat 数百个文件）
