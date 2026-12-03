@@ -34,12 +34,15 @@ struct BarFlareShape: Shape {
         let ixR = side == "right" ? w : w - ix
         // fuse 0→1 的形变：外侧角和内侧角用同一半径，只在「凸/凹」之间插值
         //   f=0 外凸圆角（浮块）   f=1 内凹喇叭口（融入屏边）
-        // 端点沿屏边移动 ±r，控制点移动 ±0.45r，全程切线保持水平/垂直，不会出现拐角或越界裁切
+        // 端点沿屏边移动 ±fr，控制点沿切线从端点向角点量 kappa * fr（即距角点 (1 - kappa) * fr），
+        // 全程切线保持水平/垂直，不会出现拐角或越界裁切
         let d = (1 - 2 * fuse)               // 1 → -1
         // 外侧半径随 fuse 插值：脱边(fuse=0)时与内侧同半径 → 四角一致；
         // 贴边(fuse=1)时用较小的喇叭口半径，避免视觉上比左侧更重
         let fr = radius + (flareRadius - radius) * fuse
-        let k = 0.5523 * fr * d              // 0.5523 = 三次贝塞尔拟合圆的标准系数
+        let kappa: CGFloat = 0.55228475      // 四分之一圆弧三次贝塞尔标准系数
+        let c = (1 - kappa) * fr
+        let cy = c * d
         var p = Path()
 
         if side == "right" {
@@ -47,13 +50,13 @@ struct BarFlareShape: Shape {
             p.addLine(to: CGPoint(x: w - fr, y: oy))
             // 右上角
             p.addCurve(to: CGPoint(x: w, y: oy + fr * d),
-                       control1: CGPoint(x: w - fr + 0.5523 * fr, y: oy),
-                       control2: CGPoint(x: w, y: oy + k))
+                       control1: CGPoint(x: w - c, y: oy),
+                       control2: CGPoint(x: w, y: oy + cy))
             // 右下角
             p.addLine(to: CGPoint(x: w, y: ob - fr * d))
             p.addCurve(to: CGPoint(x: w - fr, y: ob),
-                       control1: CGPoint(x: w, y: ob - k),
-                       control2: CGPoint(x: w - fr + 0.5523 * fr, y: ob))
+                       control1: CGPoint(x: w, y: ob - cy),
+                       control2: CGPoint(x: w - c, y: ob))
             p.addLine(to: CGPoint(x: ixL + r, y: ob))
             p.addArc(center: CGPoint(x: ixL + r, y: ob - r), radius: r,
                      startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
@@ -64,13 +67,15 @@ struct BarFlareShape: Shape {
         } else {
             p.move(to: CGPoint(x: ixR - r, y: oy))
             p.addLine(to: CGPoint(x: fr, y: oy))
+            // 左上角
             p.addCurve(to: CGPoint(x: 0, y: oy + fr * d),
-                       control1: CGPoint(x: 0.5523 * fr, y: oy),
-                       control2: CGPoint(x: 0, y: oy + 0.5523 * r * d))
+                       control1: CGPoint(x: c, y: oy),
+                       control2: CGPoint(x: 0, y: oy + cy))
+            // 左下角
             p.addLine(to: CGPoint(x: 0, y: ob - fr * d))
-            p.addCurve(to: CGPoint(x: r, y: ob),
-                       control1: CGPoint(x: 0, y: ob - 0.5523 * r * d),
-                       control2: CGPoint(x: 0.5523 * fr, y: ob))
+            p.addCurve(to: CGPoint(x: fr, y: ob),
+                       control1: CGPoint(x: 0, y: ob - cy),
+                       control2: CGPoint(x: c, y: ob))
             p.addLine(to: CGPoint(x: ixR - r, y: ob))
             p.addArc(center: CGPoint(x: ixR - r, y: ob - r), radius: r,
                      startAngle: .degrees(90), endAngle: .degrees(0), clockwise: true)
