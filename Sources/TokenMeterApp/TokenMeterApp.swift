@@ -116,6 +116,15 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 一键更新不可用时的原因（显示在更新横幅里，避免用户以为功能坏了）
+    var autoUpdateUnavailableReason: String {
+        if latestAssetURL == nil { return L10n.t("一键更新不可用：拿不到下载地址，请用下载页") }
+        if latestDigest == nil {
+            return L10n.t("GitHub API 受限，改用备用通道（会校验版本号与签名）")
+        }
+        return ""
+    }
+
     var updateButtonTitle: String {
         switch updatePhase {
         case .idle, .failed: return L10n.t("一键更新")

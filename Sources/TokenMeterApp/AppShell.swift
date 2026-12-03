@@ -46,6 +46,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // 自测用：TOKENMETER_CLEANUP_OUT=<路径> 时把「残留副本扫描 + 清理」结果写成文本
+        if let out = ProcessInfo.processInfo.environment["TOKENMETER_CLEANUP_OUT"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                let before = AppModel.findInstalledCopies()
+                let removed = AppModel.cleanupStrayCopies()
+                let after = AppModel.findInstalledCopies()
+                let text = "before(\(before.count)): \(before.joined(separator: "\n"))\n"
+                    + "removed=\(removed)\n"
+                    + "after(\(after.count)): \(after.joined(separator: "\n"))\n"
+                try? text.write(toFile: out, atomically: true, encoding: .utf8)
+                FileHandle.standardError.write(Data("DBG cleanup wrote \(out)\n".utf8))
+            }
+        }
         // 自测用：TOKENMETER_SHOW_RECEIPT=1 时自动点开小票预览
         if ProcessInfo.processInfo.environment["TOKENMETER_SHOW_RECEIPT"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) {

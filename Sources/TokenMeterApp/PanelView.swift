@@ -133,6 +133,11 @@ struct PanelView: View {
                             Button(model.updateButtonTitle) { model.startUpdate() }
                                 .buttonStyle(.borderless).font(.caption)
                                 .disabled(model.updatePhase.busy)
+                        } else {
+                            // 说明为什么不能一键更新，而不是静默只留「下载页」
+                            Text(model.autoUpdateUnavailableReason)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                         Button(L10n.t("下载页")) {
                             if let u = model.releaseURL { NSWorkspace.shared.open(u) }

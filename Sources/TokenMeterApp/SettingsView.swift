@@ -5,6 +5,7 @@ import TokenMeterCore
 
 /// 独立设置窗口内容（从状态栏面板拆出）
 struct SettingsView: View {
+    @State private var strayCopies: [String] = AppModel.findInstalledCopies()
     @EnvironmentObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dockCaptureAllowed = CGPreflightScreenCaptureAccess()
@@ -471,6 +472,34 @@ struct SettingsView: View {
             }
             Text(L10n.t("所有数据均来自本机日志，不会上传到任何服务器。"))
                 .font(.caption2).foregroundStyle(.tertiary)
+            Divider()
+            // 清理历史更新留下的多余副本：旧实现把备份写在临时目录按时间戳累加，
+            // 会被 Launchpad 当成多个 TokenMeter.app。
+            HStack(spacing: 8) {
+                Button(L10n.t("清理多余副本")) {
+                    let n = AppModel.cleanupStrayCopies()
+                    model.settingsMessage = n > 0
+                        ? L10n.t("已清理") + " \(n) " + L10n.t("个残留副本")
+                        : L10n.t("没有发现多余副本")
+                    strayCopies = AppModel.findInstalledCopies()
+                }
+                .font(.caption)
+                if let msg = model.settingsMessage {
+                    Text(msg).font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            if !strayCopies.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.t("检测到这些位置有 TokenMeter.app："))
+                        .font(.caption2).foregroundStyle(.secondary)
+                    ForEach(strayCopies, id: \.self) { p in
+                        Text(p).font(.caption2).foregroundStyle(.tertiary).textSelection(.enabled)
+                    }
+                    Text(L10n.t("只保留「应用程序」文件夹里的那一份即可。"))
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
+            }
         }
     }
 
