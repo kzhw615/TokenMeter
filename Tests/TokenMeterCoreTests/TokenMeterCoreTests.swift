@@ -410,6 +410,24 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(all.counts.input, 15_000_000, "两端边界都要包含")
     }
 
+    /// 免费模型（kado / hy4flash）要有 0 价条目，不应出现在「未定价模型」里
+    func testFreeModelsPricedAtZero() {
+        let table = PricingTable(prices: PricingTable.builtin)
+        for name in ["kado", "hy4flash", "hy4flash-free"] {
+            let p = table.price(for: name)
+            XCTAssertNotNil(p, "\(name) 缺少价目条目")
+            XCTAssertEqual(p?.input, 0, "\(name) 应为 0 价")
+            XCTAssertEqual(p?.output, 0)
+        }
+        // 0 价条目存在 → 不会被当成未定价
+        let buckets = [UsageBucket(day: "2026-12-01", hour: 12, tool: "DSH", model: "kado", project: "-",
+                                   counts: TokenCounts(input: 20_000, output: 100, cacheRead: 0, cacheWrite: 0),
+                                   requests: 1)]
+        let s = Aggregator.summarize(buckets: buckets, range: .today, pricing: table, statuses: [])
+        XCTAssertTrue(s.unpricedModels.isEmpty, "免费模型不该出现在未定价列表")
+        XCTAssertEqual(s.cost, 0, "免费模型费用应为 0")
+    }
+
     // MARK: - 版本比较
 
     /// 版本比较要正确处理多位数字段（0.9.10 > 0.9.9，字符串比较会得出相反结果）

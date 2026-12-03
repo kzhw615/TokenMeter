@@ -127,7 +127,7 @@ public struct PricingTable: Codable {
 
     /// 内置默认表 + 用户覆盖（~/Library/Application Support/TokenMeter/pricing.json）
     /// 内置价目版本号：更新内置表时递增，用于把旧的自动生成模板升级到新价目
-    public static let builtinVersion = 8   // v8: GPT-6.1/6.2 恢复 5% cacheRead（>272K 动态翻倍）+ Qwen Max 国际站美元官价
+    public static let builtinVersion = 9   // v9: kado 记为免费模型（0 元），不再报未定价
 
     private static let legacyPatterns: Set<String> = ["auto-gpt-6-1-sol"]
 
@@ -244,6 +244,7 @@ public struct PricingTable: Codable {
         // 免费模型：显式标 0，否则会落进「未定价模型」提示里
         .init(pattern: "hy4flash-free", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, note: "免费模型"),
         .init(pattern: "hy4flash", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, note: "免费模型"),
+        .init(pattern: "kado", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, note: "免费模型"),
         .init(pattern: "o4-mini", input: 1.1, output: 4.4, cacheRead: 0.275),
         .init(pattern: "o3", input: 2, output: 8, cacheRead: 0.5),
 
