@@ -35,12 +35,12 @@ public struct HermesSource: UsageSource {
         for dbPath in dbs {
             guard FileManager.default.fileExists(atPath: dbPath) else { continue }
             files += 1
-            if let cached = cache.cachedBuckets(path: dbPath) {
+            if let cached = cache.cachedBuckets(dbPath: dbPath) {
                 builder.merge(cached)
                 continue
             }
             let buckets = parse(dbPath: dbPath)
-            cache.store(path: dbPath, buckets: buckets)
+            cache.store(dbPath: dbPath, buckets: buckets)
             builder.merge(buckets)
         }
         return ScanResult(buckets: builder.buckets, files: files)

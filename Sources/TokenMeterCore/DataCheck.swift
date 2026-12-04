@@ -4,7 +4,7 @@ import Foundation
 ///
 /// 为什么需要它：本项目历史上出现过的两次严重偏差（Codex output 重复计量、空桶缓存污染导致
 /// 某天少算 6 倍）在界面上都毫无异常，只能靠人工对账才发现。体检把这些检查自动化。
-public struct DataIssue: Sendable {
+public struct DataIssue: Sendable, Equatable {
     public enum Level: String, Sendable { case error = "错误", warning = "警告", info = "提示" }
     public var level: Level
     public var title: String

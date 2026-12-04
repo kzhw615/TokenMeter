@@ -31,10 +31,18 @@ final class AppModel: ObservableObject {
         didSet { updateScanProgressTimer() }
     }
     @Published var scanStartedAt: Date?
-    /// 扫描进度（0...1）与已处理/总文件数
-    @Published var scanFraction: Double = 0
-    @Published var scanDone: Int = 0
-    @Published var scanTotal: Int = 0
+    /// 扫描进度（0...1）与已处理/总文件数。
+    /// 合成一个 @Published：分开三个字段时每个 tick 连写三次会发三次 objectWillChange，
+    /// 坞可见时就是每秒 10 次整树重绘（含阴影与渐变描边）。
+    struct ScanProgressSnapshot: Equatable {
+        var fraction: Double = 0
+        var done: Int = 0
+        var total: Int = 0
+    }
+    @Published private(set) var scanSnapshot = ScanProgressSnapshot()
+    var scanFraction: Double { scanSnapshot.fraction }
+    var scanDone: Int { scanSnapshot.done }
+    var scanTotal: Int { scanSnapshot.total }
     /// 当前正在扫描的数据源（骨架屏展示用）
     @Published var scanLabel: String = ""
     private var scanProgress: ScanProgress?
@@ -212,14 +220,29 @@ final class AppModel: ObservableObject {
     func filteredSummary(tool: String?, project: String?) -> Summary? {
         guard tool != nil || project != nil else { return summary }
         guard !lastBuckets.isEmpty else { return summary }
+        // 记忆化：body 每次求值都会调这里（hover 是 60–120Hz），不缓存的话
+        // 鼠标在面板上移动的每一帧都要重跑一遍 1.5 万桶过滤 + 完整聚合。
+        let key = FilterKey(tool: tool, project: project, range: range, scanAt: lastScan)
+        if let hit = filteredCache, hit.key == key { return hit.value }
         let filtered = lastBuckets.filter { b in
             if let tool, b.tool != tool { return false }
             if let project, b.project != project { return false }
             return true
         }
         let statuses = summary?.sourceStatuses ?? []
-        return Aggregator.summarize(buckets: filtered, range: range, pricing: lastPricing, statuses: statuses)
+        let value = Aggregator.summarize(buckets: filtered, range: range, pricing: lastPricing, statuses: statuses)
+        filteredCache = (key, value)
+        return value
     }
+
+    /// filteredSummary 的记忆化键：范围或扫描结果变了就重算
+    private struct FilterKey: Equatable {
+        let tool: String?
+        let project: String?
+        let range: RangeKind
+        let scanAt: Date?
+    }
+    private var filteredCache: (key: FilterKey, value: Summary?)?
     /// 面板外观：auto（跟随系统）/ dark / light
     @Published var panelAppearance: String = UserDefaults.standard.string(forKey: "panelAppearance") ?? "auto" {
         didSet { UserDefaults.standard.set(panelAppearance, forKey: "panelAppearance") }
@@ -339,6 +362,12 @@ final class AppModel: ObservableObject {
     }
 
     private static let flameFPS = 30.0
+    /// 调试：TOKENMETER_HEARTBEAT 覆盖火苗心跳间隔（秒）。只读一次，timer 创建时用。
+    private static let heartbeatOverride: TimeInterval? = {
+        guard let v = ProcessInfo.processInfo.environment["TOKENMETER_HEARTBEAT"].flatMap(Double.init),
+              v.isFinite, v > 0 else { return nil }
+        return v
+    }()
 
     /// 先按整组帧的可见区域裁掉透明边，再缩放/预解码。
     /// 火焰素材 88×88 里可见部分只占约 41% 宽，直接缩到 12pt 时火焰只剩 5pt，
@@ -601,8 +630,7 @@ final class AppModel: ObservableObject {
             return
         }
         guard flameTimer == nil else { return }
-        let override = ProcessInfo.processInfo.environment["TOKENMETER_HEARTBEAT"].flatMap(Double.init)
-        let interval = override.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? (1 / Self.flameFPS)
+        let interval = Self.heartbeatOverride ?? (1 / Self.flameFPS)
         lastHeartbeat = ProcessInfo.processInfo.systemUptime
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -631,9 +659,9 @@ final class AppModel: ObservableObject {
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let p = self.scanProgress else { return }
-                self.scanFraction = p.fraction
-                self.scanDone = p.done
-                self.scanTotal = p.total
+                let next = ScanProgressSnapshot(fraction: p.fraction, done: p.done, total: p.total)
+                // 值没变就不发布，避免无谓的整树重绘
+                if self.scanSnapshot != next { self.scanSnapshot = next }
             }
         }
         t.tolerance = interval * 0.2
@@ -923,9 +951,7 @@ final class AppModel: ObservableObject {
         dbgRefreshCount += 1
         scanning = true
         scanStartedAt = Date()
-        scanFraction = 0
-        scanDone = 0
-        scanTotal = 0
+        scanSnapshot = ScanProgressSnapshot()
         let progress = ScanProgress()
         // 用上一次扫描的文件总数作为进度分母：省掉一次全量目录遍历
         progress.start(total: lastFileTotal)
@@ -945,7 +971,9 @@ final class AppModel: ObservableObject {
 
             /// 把一份 buckets 汇总成七个范围并推到 UI
             func publish(_ buckets: [UsageBucket], statuses: [SourceStatus], partial: Bool) {
-                let all = Aggregator.summarizeAll(buckets: buckets, pricing: pricing, statuses: statuses)
+                // 阶段一只有最近两天的数据，趋势/日历一律沿用上一轮 → 不必构建全历史序列
+                let all = Aggregator.summarizeAll(buckets: buckets, pricing: pricing, statuses: statuses,
+                                                  series: !partial)
                 let todayTotal = all[.today]?.counts.total ?? 0
                 let fileTotal = statuses.reduce(0) { $0 + $1.files }
                 Task { @MainActor in
@@ -957,6 +985,7 @@ final class AppModel: ObservableObject {
                         for (r, var summary) in next {
                             if let prev = self.summariesByRange[r] {
                                 // 有上一轮：沿用完整系列数据，避免闪成"只剩一个颜色"
+                                summary.trendDays = prev.trendDays
                                 summary.trendByTool = prev.trendByTool
                                 summary.trendByModel = prev.trendByModel
                                 summary.hoursByModel = prev.hoursByModel
@@ -965,14 +994,17 @@ final class AppModel: ObservableObject {
                                 summary.calendarDays = prev.calendarDays
                                 summary.calendarByTool = prev.calendarByTool
                                 summary.calendarByModel = prev.calendarByModel
+                                summary.habitGrid = prev.habitGrid
                             } else {
                                 // 首启无上一轮：宁可空着（显示"暂无数据"）也不要画错的图
+                                summary.trendDays = nil
                                 summary.trendByTool = nil
                                 summary.trendByModel = nil
                                 summary.hoursByModel = nil
                                 summary.calendarDays = nil
                                 summary.calendarByTool = nil
                                 summary.calendarByModel = nil
+                                summary.habitGrid = nil
                             }
                             next[r] = summary
                         }
@@ -1060,6 +1092,9 @@ final class AppModel: ObservableObject {
             malloc_zone_pressure_relief(nil, 0)
             let todayTotal = all[.today]?.counts.total ?? 0
             let fileTotal = scanned.statuses.reduce(0) { $0 + $1.files }
+            // 体检要遍历 1.5 万桶约 6 遍，放在后台算，别卡主线程
+            let issues = DataCheck.run(buckets: scanned.buckets, statuses: scanned.statuses)
+                + DataCheck.pricingIssues(buckets: scanned.buckets, pricing: pricing)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.summariesByRange = all
@@ -1075,8 +1110,8 @@ final class AppModel: ObservableObject {
                 self.evaluateBudget()
                 self.hasPublishedData = true
                 self.lastFullScanAt = Date()
-                self.dataIssues = DataCheck.run(buckets: scanned.buckets, statuses: scanned.statuses)
-                    + DataCheck.pricingIssues(buckets: scanned.buckets, pricing: pricing)
+                // 值没变就不重新赋值：@Published 每次赋值都会让坞和设置页整树重绘
+                if self.dataIssues != issues { self.dataIssues = issues }
             }
         }
     }

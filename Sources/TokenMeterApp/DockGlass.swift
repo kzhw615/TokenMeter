@@ -324,6 +324,10 @@ private final class DockGlassCapture {
 
     private func reconcile() async {
         defer { updateTask = nil }
+        // start() 在 await 期间 desired 被清空时会提前返回，此时 stream 仍是 nil，
+        // configured 也停在旧值 → while 立刻再转一圈，每圈重新枚举全屏窗口。
+        // 没有退避就是 100% 单核空转，加个上限把这类竞态收敛掉。
+        var spins = 0
         while configured != desired {
             let target = desired
             if target?.displayID != configured?.displayID || target?.windowID != configured?.windowID {
@@ -338,7 +342,19 @@ private final class DockGlassCapture {
                 } else {
                     try await start(target)
                 }
-                if stream != nil { configured = target }
+                if stream != nil {
+                    configured = target
+                    spins = 0
+                } else {
+                    // start() 提前返回：稍等一下再试，连续失败就放弃这一轮
+                    spins += 1
+                    if spins > 5 {
+                        desired = nil
+                        present?(nil)
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
             } catch {
                 await stop()
                 if desired == target {

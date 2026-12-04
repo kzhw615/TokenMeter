@@ -19,12 +19,12 @@ public struct OpenCodeSource: UsageSource {
         guard FileManager.default.fileExists(atPath: dbPath) else {
             return ScanResult(note: nil)
         }
-        // sqlite 文件指纹用 db 文件本身
-        if let cached = cache.cachedBuckets(path: dbPath) {
+        // sqlite 文件指纹要把 -wal 算进去，否则 WAL 未 checkpoint 时会一直读旧桶
+        if let cached = cache.cachedBuckets(dbPath: dbPath) {
             return ScanResult(buckets: cached, files: 1)
         }
         let buckets = parse(dbPath: dbPath)
-        cache.store(path: dbPath, buckets: buckets)
+        cache.store(dbPath: dbPath, buckets: buckets)
         return ScanResult(buckets: buckets, files: 1)
     }
 

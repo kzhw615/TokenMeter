@@ -28,12 +28,15 @@ public struct DshSource: UsageSource {
                 continue
             }
             // 压缩日志：按 zstd 帧边界增量解析，避免每次解压整个文件（活跃会话可达数 MB）
-            // 活跃文件一直在增长：不能要求指纹完全一致，只要求「比上次更大」（append-only）
+            // 活跃文件一直在增长：不能要求指纹完全一致，只要求「比上次更大」（append-only）。
+            // 注意必须是严格大于：等于时文件没变，下面的指纹命中分支就能直接返回。
+            // 写成 >= 会让每个未变化的 .zstd 都先走一次 lastFrameStart（读尾部 4MB +
+            // 复制成 [UInt8]），实测 99 个全部命中缓存的文件白花 126ms / 130MB IO。
             if path.hasSuffix(".zstd"),
                let entry = cache.cachedEntry(path: path),
                entry.offset > 0,
                let cur = prints[i],
-               cur.size >= entry.size,
+               cur.size > entry.size,
                let boundary = Zstd.lastFrameStart(path: path),
                boundary > entry.offset {
                 let dbg = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
@@ -108,7 +111,7 @@ public struct DshSource: UsageSource {
         guard let reader = LineReader(path: path) else { return [] }
         let state = ParseState(builder: builder)
         state.currentModel = firstModel(path: path) ?? "unknown"
-        reader.forEachLine { state.consume($0) }
+        reader.forEachLine(where: { Self.needsLine($0) }) { state.consume($0) }
         state.flush()
         return builder.buckets
     }
@@ -251,7 +254,7 @@ public struct DshSource: UsageSource {
     private func parseZstdStreaming(path: String) -> (buckets: [UsageBucket], model: String?) {
         let builder = makeBuilder(path: path)
         let state = ParseState(builder: builder)
-        let ok = Zstd.forEachDecompressedLine(path: path) { line in
+        let ok = Zstd.forEachDecompressedLine(path: path, where: { Self.needsLine($0) }) { line in
             state.consume(line)
         }
         if !ok, let data = Zstd.decompress(path: path) {
@@ -285,7 +288,7 @@ public struct DshSource: UsageSource {
     private func firstModel(path: String) -> String? {
         guard let reader = LineReader(path: path) else { return nil }
         var found: String?
-        reader.forEachLine { line in
+        reader.forEachLine(where: { JSONUtil.bytesContain($0, "\"model/selection\"") }) { line in
             if found == nil, line.contains("\"model/selection\"") {
                 found = Self.modelFromSelection(line)
             }
@@ -296,6 +299,11 @@ public struct DshSource: UsageSource {
     private static func modelFromSelection(_ line: String) -> String? {
         guard let o = JSONUtil.object(line), let data = JSONUtil.dict(o, "data") else { return nil }
         return JSONUtil.string(data, "model")
+    }
+
+    /// 字节层谓词：这行是否可能影响解析结果（跳过无关行的 UTF-8 解码）
+    static func needsLine(_ buf: UnsafeRawBufferPointer) -> Bool {
+        JSONUtil.bytesContain(buf, "\"usage\"") || JSONUtil.bytesContain(buf, "\"model/selection\"")
     }
 
     private final class ParseState {

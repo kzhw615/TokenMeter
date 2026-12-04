@@ -13,17 +13,22 @@ public struct ZCodeSource: UsageSource {
     public func scan(cache: inout ScanCache) -> ScanResult {
         let dbPath = SourcePaths.expand("~/.zcode/cli/db/db.sqlite")
         guard FileManager.default.fileExists(atPath: dbPath) else { return ScanResult() }
-        if let cached = cache.cachedBuckets(path: dbPath) {
+        // 指纹含 -wal：WAL 未 checkpoint 时 db 的 size/mtime 不变，只看 db 会一直读旧桶
+        if let cached = cache.cachedBuckets(dbPath: dbPath) {
             // 旧版本还没有做项目归属，缓存里全是 "-"。数据库没变 → 指纹命中 → 永远读不到
-            // 项目名。这里检测到「全部未归属」就丢掉缓存重算一次（这个库很小，代价可忽略）。
+            // 项目名。这里检测到「全部未归属」就丢掉缓存重算一次。
+            // marker 记住已试过：会话确实没写 directory 时不写 marker 就会每轮都全表重解析
+            // （Codex / WorkBuddy 早就用同样的 marker 修过）。
             let allUnassigned = !cached.isEmpty && cached.allSatisfy { $0.project == "-" }
-            if !allUnassigned {
+            let markKey = "__zcodeproj:\(dbPath)"
+            if !allUnassigned || cache.threadModels?[markKey] != nil {
                 return ScanResult(buckets: cached, files: 1)
             }
+            cache.threadModels = (cache.threadModels ?? [:]).merging([markKey: "1"]) { _, new in new }
             cache.dropEntry(path: dbPath)
         }
         let buckets = parse(dbPath: dbPath)
-        cache.store(path: dbPath, buckets: buckets)
+        cache.store(dbPath: dbPath, buckets: buckets)
         return ScanResult(buckets: buckets, files: 1)
     }
 

@@ -335,11 +335,33 @@ final class SideDockController: ObservableObject {
                     .environmentObject(AppActions.shared)
                     .background(.regularMaterial))
             win.isReleasedWhenClosed = false
+            // 关闭时把视图树摘掉：NSHostingView 订阅 @EnvironmentObject model，
+            // 留着就会在窗口关着的时候继续跟着每个 @Published（扫描进度 0.3s 一次）
+            // 重算整棵 PanelView。与 StatusBarController.hidePanel 同一个道理，
+            // 下次 showDetail 会重建。
+            win.delegate = DetailWindowDelegate.shared
             detail = win
+        }
+        if detail?.contentView == nil {
+            detail?.contentView = NSHostingView(rootView:
+                PanelView()
+                    .environmentObject(model)
+                    .environmentObject(AppActions.shared)
+                    .background(.regularMaterial))
         }
         detail?.center()
         detail?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+/// 详情窗口关闭时释放 SwiftUI 视图树（窗口本身保留，下次打开始终复用）
+private final class DetailWindowDelegate: NSObject, NSWindowDelegate {
+    static let shared = DetailWindowDelegate()
+    func windowWillClose(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow else { return }
+        win.contentView = nil
+        malloc_zone_pressure_relief(nil, 0)
     }
 }
 

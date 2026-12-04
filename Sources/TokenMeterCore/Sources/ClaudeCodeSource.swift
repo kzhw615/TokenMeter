@@ -56,7 +56,8 @@ public struct ClaudeCodeSource: UsageSource {
         }
         var seenMessageIDs = Set<String>()
         guard let reader = LineReader(path: path) else { return [] }
-        reader.forEachLine { line in
+        // 字节层先过滤：绝大多数行不含 usage，直接跳过 UTF-8 解码
+        reader.forEachLine(where: { JSONUtil.bytesContain($0, "\"usage\"") }) { line in
             guard line.contains("\"usage\"") else { return }
             guard let o = JSONUtil.object(line),
                   JSONUtil.string(o, "type") == "assistant",

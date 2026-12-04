@@ -130,7 +130,7 @@ public struct CodexSource: UsageSource {
             state.parentID = seedParent
             state.lastTotalSig = entry.lastTotalSig
             state.builder.project = entry.buckets.first(where: { $0.project != "-" })?.project ?? "-"
-            reader.forEachLine { state.consume($0) }
+            reader.forEachLine(where: { Self.needsLine($0) }) { state.consume($0) }
             var merged = entry.buckets
             merged.append(contentsOf: state.builder.buckets)
             let parsed = Parsed(buckets: merged, model: state.model,
@@ -213,7 +213,7 @@ public struct CodexSource: UsageSource {
         let state = ParseState()
         if path.hasSuffix(".zst") {
             // 经临时文件流式读：避免 GB 级解压结果整体驻留内存
-            if !Zstd.forEachDecompressedLine(path: path, handler: { state.consume($0) }) {
+            if !Zstd.forEachDecompressedLine(path: path, where: { Self.needsLine($0) }, { state.consume($0) }) {
                 guard let data = Zstd.decompress(path: path) else {
                     return Parsed(buckets: [], model: "unknown", threadID: nil, parentID: nil, lastTotalSig: nil)
                 }
@@ -223,10 +223,20 @@ public struct CodexSource: UsageSource {
             guard let reader = LineReader(path: path) else {
                 return Parsed(buckets: [], model: "unknown", threadID: nil, parentID: nil, lastTotalSig: nil)
             }
-            reader.forEachLine { state.consume($0) }
+            reader.forEachLine(where: { Self.needsLine($0) }) { state.consume($0) }
         }
         return Parsed(buckets: state.builder.buckets, model: state.model,
                       threadID: state.threadID, parentID: state.parentID, lastTotalSig: state.lastTotalSig)
+    }
+
+    /// 字节层谓词：这行是否可能影响解析结果。
+    /// 实测 552MB 的 codex 日志里 98207 行只有 11496 行含 token_count，
+    /// 剩下的行若先解码成 String 再 `contains` 丢弃，等于白付一次分配 + UTF-8 校验。
+    static func needsLine(_ buf: UnsafeRawBufferPointer) -> Bool {
+        JSONUtil.bytesContain(buf, "\"token_count\"")
+            || JSONUtil.bytesContain(buf, "\"session_meta\"")
+            || JSONUtil.bytesContain(buf, "thread_settings_applied")
+            || JSONUtil.bytesContain(buf, "\"turn_context\"")
     }
 
     final class ParseState {

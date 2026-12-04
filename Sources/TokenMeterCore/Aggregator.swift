@@ -175,7 +175,8 @@ public enum Aggregator {
                                     pricing: PricingTable,
                                     statuses: [SourceStatus],
                                     now: Date = Date(),
-                                    customWindow: (start: String, end: String)? = nil) -> [RangeKind: Summary] {
+                                    customWindow: (start: String, end: String)? = nil,
+                                    series: Bool = true) -> [RangeKind: Summary] {
         let cal0 = Calendar.current
         let todayKey = DayKey.key(for: cal0.startOfDay(for: now), calendar: cal0)
         let nowHour = cal0.component(.hour, from: now)
@@ -362,46 +363,56 @@ public enum Aggregator {
             }
         }
 
-        // 全量历史序列（与范围无关，只计算一次）
-        let startOfToday = cal0.startOfDay(for: now)
-        func dayKeys(from start: Date, to end: Date) -> [String] {
-            var out: [String] = []
-            var d = cal0.startOfDay(for: start)
-            let last = cal0.startOfDay(for: end)
-            while d <= last {
-                out.append(DayKey.key(for: d, calendar: cal0))
-                guard let next = cal0.date(byAdding: .day, value: 1, to: d) else { break }
-                d = next
+        // 全量历史序列（与范围无关，只计算一次）。
+        // series=false 时整段跳过：调用方若随后会用上一轮的完整序列覆盖这些字段
+        // （App 阶段一只出「今天/昨天」，趋势/日历一律沿用旧值），构建它们就是纯浪费。
+        var trend: [DayStat] = []
+        var trendByTool: [DayStack] = []
+        var trendByModel: [DayStack] = []
+        var calendarDays: [DayStat] = []
+        var calendarByTool: [DayStack] = []
+        var calendarByModel: [DayStack] = []
+        if series {
+            let startOfToday = cal0.startOfDay(for: now)
+            func dayKeys(from start: Date, to end: Date) -> [String] {
+                var out: [String] = []
+                var d = cal0.startOfDay(for: start)
+                let last = cal0.startOfDay(for: end)
+                while d <= last {
+                    out.append(DayKey.key(for: d, calendar: cal0))
+                    guard let next = cal0.date(byAdding: .day, value: 1, to: d) else { break }
+                    d = next
+                }
+                return out
             }
-            return out
-        }
-        let barsKeys = dayKeys(from: cal0.date(byAdding: .day, value: -29, to: startOfToday) ?? startOfToday,
-                               to: startOfToday)
-        let calendarKeys: [String] = {
-            guard let earliest = dayMapAll.keys.min(), let d = DayKey.date(for: earliest) else { return barsKeys }
-            let capped = max(d, cal0.date(byAdding: .day, value: -729, to: startOfToday) ?? d)
-            let keys = dayKeys(from: capped, to: startOfToday)
-            return keys.count > 1 ? keys : barsKeys
-        }()
-        func stack(_ m: [String: [String: (TokenCounts, Double)]], day key: String) -> DayStack {
-            let parts = (m[key] ?? [:])
-                .filter { !ignoredModels.contains($0.key.lowercased()) }
-                .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
-                .sorted { $0.counts.total > $1.counts.total }
-            return DayStack(day: key, parts: parts)
-        }
-        func dayStats(_ keys: [String]) -> [DayStat] {
-            keys.map { key in
-                let e = dayMapAll[key]
-                return DayStat(day: key, counts: e?.counts ?? TokenCounts(), cost: e?.cost ?? 0)
+            let barsKeys = dayKeys(from: cal0.date(byAdding: .day, value: -29, to: startOfToday) ?? startOfToday,
+                                   to: startOfToday)
+            let calendarKeys: [String] = {
+                guard let earliest = dayMapAll.keys.min(), let d = DayKey.date(for: earliest) else { return barsKeys }
+                let capped = max(d, cal0.date(byAdding: .day, value: -729, to: startOfToday) ?? d)
+                let keys = dayKeys(from: capped, to: startOfToday)
+                return keys.count > 1 ? keys : barsKeys
+            }()
+            func stack(_ m: [String: [String: (TokenCounts, Double)]], day key: String) -> DayStack {
+                let parts = (m[key] ?? [:])
+                    .filter { !ignoredModels.contains($0.key.lowercased()) }
+                    .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
+                    .sorted { $0.counts.total > $1.counts.total }
+                return DayStack(day: key, parts: parts)
             }
+            func dayStats(_ keys: [String]) -> [DayStat] {
+                keys.map { key in
+                    let e = dayMapAll[key]
+                    return DayStat(day: key, counts: e?.counts ?? TokenCounts(), cost: e?.cost ?? 0)
+                }
+            }
+            trend = dayStats(barsKeys)
+            trendByTool = trend.map { stack(dayToolMap, day: $0.day) }
+            trendByModel = trend.map { stack(dayModelMap, day: $0.day) }
+            calendarDays = dayStats(calendarKeys)
+            calendarByTool = calendarDays.map { stack(dayToolMap, day: $0.day) }
+            calendarByModel = calendarDays.map { stack(dayModelMap, day: $0.day) }
         }
-        let trend = dayStats(barsKeys)
-        let trendByTool = trend.map { stack(dayToolMap, day: $0.day) }
-        let trendByModel = trend.map { stack(dayModelMap, day: $0.day) }
-        let calendarDays = dayStats(calendarKeys)
-        let calendarByTool = calendarDays.map { stack(dayToolMap, day: $0.day) }
-        let calendarByModel = calendarDays.map { stack(dayModelMap, day: $0.day) }
         let unpricedList = Array(unpriced).sorted()
 
         var out: [RangeKind: Summary] = [:]
@@ -493,7 +504,7 @@ public enum Aggregator {
                 tools: tools,
                 models: models,
                 days: days,
-                trendDays: trend,
+                trendDays: series ? trend : nil,
                 projects: projects,
                 hours: hours,
                 hoursMode: hoursMode,
@@ -505,14 +516,14 @@ public enum Aggregator {
                 comparableCounts: acc.sameTimeCutoff == nil ? nil : acc.comparableCounts,
                 comparableCost: acc.sameTimeCutoff == nil ? nil : acc.comparableCost,
                 hoursByModel: hoursByModel,
-                trendByTool: trendByTool,
-                trendByModel: trendByModel,
+                trendByTool: series ? trendByTool : nil,
+                trendByModel: series ? trendByModel : nil,
                 forecastCost: forecastCost,
                 forecastCounts: forecastCounts,
-                calendarDays: calendarDays,
-                calendarByTool: calendarByTool,
-                calendarByModel: calendarByModel,
-                habitGrid: habitGrid,
+                calendarDays: series ? calendarDays : nil,
+                calendarByTool: series ? calendarByTool : nil,
+                calendarByModel: series ? calendarByModel : nil,
+                habitGrid: series ? habitGrid : nil,
                 projectModels: projectModels,
                 toolModels: toolModels
             )

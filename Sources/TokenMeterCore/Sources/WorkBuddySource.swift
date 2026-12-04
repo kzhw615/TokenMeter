@@ -12,7 +12,16 @@ public struct WorkBuddySource: UsageSource {
     public init() {}
 
     public func logFiles() -> [String] {
-        SourcePaths.files(under: ["~/.workbuddy/traces"], suffixes: [".jsonl"])
+        // traces/ 是老的 span 格式；projects/ 是新版会话日志（2026-12 起 WorkBuddy 只写这里，
+        // 实测 traces 从 11-27 之后再没有新文件，导致工具列表里 WorkBuddy 整个消失）。
+        // 两边都扫，按文件格式各自解析。
+        SourcePaths.files(under: ["~/.workbuddy/traces", "~/.workbuddy/projects"], suffixes: [".jsonl"])
+    }
+
+    /// 是否为新版会话日志（projects/<工作区>/<会话>.jsonl）。
+    /// 用「路径里含 /projects/ 段」判断，不绑定家目录，测试夹具也能命中。
+    static func isSessionLog(_ path: String) -> Bool {
+        path.contains("/projects/")
     }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
@@ -54,13 +63,17 @@ public struct WorkBuddySource: UsageSource {
     }
 
     public func parseFile(path: String) -> [UsageBucket] {
+        if Self.isSessionLog(path) { return Self.parseSessionLog(path: path) }
         let projects = Self.projects()
         let builder = BucketBuilder(tool: "WorkBuddy")
         guard let reader = LineReader(path: path) else { return [] }
         var pending: [(date: Date, model: String, counts: TokenCounts)] = []
         var hits: [String: Int] = [:]
         var candidates: [String: Int] = [:]
-        reader.forEachLine { line in
+        reader.forEachLine(where: { buf in
+            // 字节层先过滤：只有含 /Users/ 或 generation 的行才需要解码
+            JSONUtil.bytesContain(buf, "/Users/") || JSONUtil.bytesContain(buf, "\"generation\"")
+        }) { line in
             if !projects.isEmpty, line.contains("/Users/") {
                 for p in projects where line.contains(p.path) {
                     hits[p.path, default: 0] += 1
@@ -106,6 +119,83 @@ public struct WorkBuddySource: UsageSource {
             builder.add(date: p.date, model: p.model, counts: p.counts)
         }
         return builder.buckets
+    }
+
+    /// 新版会话日志（projects/<工作区>/<会话>.jsonl）解析。
+    ///
+    /// 每行是一个事件（message / function_call / function_call_result…），
+    /// 用量在 `providerData.usage`（或 `message.usage`）里，字段名和 traces 不同：
+    ///
+    ///     "usage": {"requests": 1, "inputTokens": 40732, "outputTokens": 282,
+    ///               "totalTokens": 41014,
+    ///               "inputTokensDetails": [{"cached_tokens": 8192}], ...}
+    ///
+    /// 注意 inputTokens **包含** cached_tokens（实测 rawUsage.prompt_tokens == inputTokens，
+    /// prompt_tokens_details.cached_tokens 是其中命中的部分），所以要减掉再按输入价计，
+    /// 否则缓存部分会被重复计价（同 OpenMausBot 踩过的坑）。
+    /// 项目名直接取目录名：projects/<工作区目录名>/，比反查 spaces 表更准。
+    static func parseSessionLog(path: String) -> [UsageBucket] {
+        let builder = BucketBuilder(tool: "WorkBuddy")
+        // …/projects/<工作区>/<会话>.jsonl → 工作区目录名即项目名
+        let dir = (path as NSString).deletingLastPathComponent
+        let workspace = (dir as NSString).lastPathComponent
+        builder.project = Self.projectName(fromWorkspaceDir: workspace)
+
+        guard let reader = LineReader(path: path) else { return [] }
+        reader.forEachLine(where: { buf in
+            // 字节层先过滤：只有带用量的行才需要解码
+            JSONUtil.bytesContain(buf, "\"usage\"")
+        }) { line in
+            guard let o = JSONUtil.object(line) else { return }
+            // usage 在 providerData 里（function_call）或 message 里（message）
+            let provider = JSONUtil.dict(o, "providerData")
+            var usage = provider.flatMap { JSONUtil.dict($0, "usage") }
+            if usage == nil { usage = JSONUtil.dict(o, "message").flatMap { JSONUtil.dict($0, "usage") } }
+            guard let usage else { return }
+            guard let counts = Self.sessionCounts(from: usage) else { return }
+            let model = provider.flatMap { JSONUtil.string($0, "model") }
+                ?? JSONUtil.string(o, "model") ?? "unknown"
+            let date = JSONUtil.intOrNil(o, "timestamp").map(JSONUtil.dateFromMillis) ?? Date()
+            builder.add(date: date, model: model, counts: counts)
+        }
+        return builder.buckets
+    }
+
+    /// 会话日志的 usage → TokenCounts（inputTokens 含 cached，需减去）
+    static func sessionCounts(from usage: [String: Any]) -> TokenCounts? {
+        let inputAll = JSONUtil.int(usage, "inputTokens")
+        let output = JSONUtil.int(usage, "outputTokens")
+        var cached: Int64 = 0
+        if let list = usage["inputTokensDetails"] as? [[String: Any]] {
+            for d in list { cached += JSONUtil.int(d, "cached_tokens") }
+        }
+        cached = min(cached, inputAll)
+        let counts = TokenCounts(
+            input: max(0, inputAll - cached),
+            output: output,
+            cacheRead: cached,
+            cacheWrite: 0
+        )
+        return counts.total > 0 ? counts : nil
+    }
+
+    /// 工作区目录名 → 项目名。
+    /// WorkBuddy 把绝对路径编码成目录名（Users-kzhw-Documents-GEO），
+    /// 去掉家目录前缀后取最后一段；纯时间戳/UUID 形式的目录名返回 nil（未归属）。
+    static func projectName(fromWorkspaceDir dir: String) -> String {
+        var name = dir
+        // 目录名形如 Users-<用户名>-<其余路径>，剥掉前两段
+        let parts = name.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
+        if parts.count == 3, parts[0] == "Users" { name = String(parts[2]) }
+        // 剥掉常见的一级容器目录，留下真正的项目名（Documents-GEO → GEO）
+        for container in ["Documents-", "Desktop-", "Downloads-", "Projects-"] where name.hasPrefix(container) {
+            name = String(name.dropFirst(container.count))
+            break
+        }
+        // 形如 WorkBuddy-2026-06-09-10-48-16 的自建工作区，保留原名
+        let looksLikeId = name.count >= 32 && !name.contains("-")
+        if name.isEmpty || looksLikeId || name == "workbuddy" { return "-" }
+        return name
     }
 
     private static let pathTokenStopSet = CharacterSet(charactersIn: "\"\\'\n\r\t /<>|*?()[],;")

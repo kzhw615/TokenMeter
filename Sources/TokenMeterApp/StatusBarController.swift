@@ -231,11 +231,17 @@ final class StatusBarController: NSObject {
     private var flameLayerSize: CGFloat = 0
     private var frameCache: [Int: CGImage] = [:]
 
+    // 环境变量只读一次：ProcessInfo.environment 每次调用都会新建一份完整的字典，
+    // 而 refreshIcon 在燃烧时以 30fps 跑，等于每秒 60 次无谓分配。
+    private static let noBarFlame = ProcessInfo.processInfo.environment["TOKENMETER_NO_BARFLAME"] != nil
+    private static let oldBarFlame = ProcessInfo.processInfo.environment["TOKENMETER_OLD_BARFLAME"] != nil
+    private static let debug = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
+
     private func refreshIcon(frame: Int) {
         // 诊断：跳过菜单栏火苗刷新，用于确认这部分的开销
-        if ProcessInfo.processInfo.environment["TOKENMETER_NO_BARFLAME"] != nil { return }
+        if Self.noBarFlame { return }
         guard let button = item.button else { return }
-        if ProcessInfo.processInfo.environment["TOKENMETER_OLD_BARFLAME"] != nil {
+        if Self.oldBarFlame {
             refreshIconLegacy(frame: frame, button: button)
             return
         }
@@ -279,8 +285,7 @@ final class StatusBarController: NSObject {
             }()
             if let cg { flameLayer?.contents = cg }
             flameLayer?.isHidden = false
-            if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil, index == 0,
-               let cell = button.cell {
+            if Self.debug, index == 0, let cell = button.cell {
                 let titleRect = cell.titleRect(forBounds: button.bounds)
                 let imageRect = cell.imageRect(forBounds: button.bounds)
                 FileHandle.standardError.write(Data(String(format: "DBG gap imgMaxX=%.1f titleMinX=%.1f 间隙=%.1fpt flameFrame=%@ size=%.1f\n",

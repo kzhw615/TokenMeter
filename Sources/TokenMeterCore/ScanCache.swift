@@ -60,6 +60,28 @@ public struct ScanCache: Codable, Sendable {
         }
     }
 
+    /// SQLite 库的指纹：db 本身 + 同名 `-wal`。
+    /// WAL 模式下新写入先落到 `-wal`，checkpoint 之前 db 的 size/mtime 都不变，
+    /// 只看 db 会让缓存永久返回旧桶（表现为「用量数字不更新」）。
+    public static func dbFingerprint(path: String) -> (size: Int64, mtime: Double)? {
+        guard let base = fingerprint(path: path) else { return nil }
+        guard let wal = fingerprint(path: path + "-wal") else { return base }
+        return (base.size + wal.size, max(base.mtime, wal.mtime))
+    }
+
+    /// SQLite 库专用：指纹命中才返回缓存桶
+    public func cachedBuckets(dbPath: String) -> [UsageBucket]? {
+        guard let fp = Self.dbFingerprint(path: dbPath), let e = entries[dbPath] else { return nil }
+        guard e.size == fp.size, abs(e.mtime - fp.mtime) < 0.001 else { return nil }
+        return e.buckets
+    }
+
+    public mutating func store(dbPath: String, buckets: [UsageBucket]) {
+        guard let fp = Self.dbFingerprint(path: dbPath) else { return }
+        entries[dbPath] = Entry(size: fp.size, mtime: fp.mtime, buckets: buckets)
+        dirty = true
+    }
+
     public static func fingerprint(path: String) -> (size: Int64, mtime: Double)? {
         // 目录遍历时已经拿到属性就直接用，省掉一次 stat（7000 文件能省 20~40ms）
         if let cached = SourcePaths.cachedAttr(path) { return cached }

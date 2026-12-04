@@ -316,7 +316,7 @@ extension PanelView {
     func trendSection(_ s: Summary) -> some View {
         let byModel = trendStackMode == "model"
         let stacks: [DayStack] = byModel ? (s.trendByModel ?? []) : (s.trendByTool ?? [])
-        let fallback: [DayStack] = s.trendDays.map { d in
+        let fallback: [DayStack] = (s.trendDays ?? []).map { d in
             DayStack(day: d.day, parts: d.counts.total > 0
                 ? [StackPart(name: L10n.t(byModel ? "全部模型" : "全部工具"), counts: d.counts, cost: d.cost)] : [])
         }

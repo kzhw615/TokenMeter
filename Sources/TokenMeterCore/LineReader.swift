@@ -52,6 +52,14 @@ public final class LineReader {
     }
 
     public func forEachLine(_ body: (String) -> Void) {
+        forEachLine(where: nil, body)
+    }
+
+    /// 字节级谓词过滤：先在原始字节上判断这行是否值得解码，再做 UTF-8 解码。
+    /// 日志里绝大多数行与统计无关（实测 codex 552MB 文件里 88% 的行不含 token_count），
+    /// 旧写法对每一行都 `String(decoding:)`，等于为这些行白付一次分配 + UTF-8 校验。
+    /// 谓词必须在字节层（ASCII 关键字不会与 UTF-8 多字节序列误匹配），返回 false 的行直接跳过。
+    public func forEachLine(where keep: ((UnsafeRawBufferPointer) -> Bool)?, _ body: (String) -> Void) {
         while true {
             // 关键：read(upToCount:) 返回的 Data 是自动释放对象，必须和解析一起放进
             // autoreleasepool，否则整份日志的块会在池里累积（实测 1.4GB 文件 → 1.5GB 内存，
@@ -64,50 +72,73 @@ public final class LineReader {
                 }
                 if remaining > 0 { remaining -= Int64(chunk.count) }
                 buffer.append(chunk)
-                flush(complete: false, body)
+                flush(complete: false, where: keep, body)
                 return false
             }
             if finished { break }
         }
         autoreleasepool {
-            flush(complete: true, body)
+            flush(complete: true, where: keep, body)
         }
         try? handle.close()
     }
 
-    private func flush(complete: Bool, _ body: (String) -> Void) {
-        var start = buffer.startIndex
+    /// buffer 里「已消费到」的位置。每次 flush 从这里开始扫，而不是从头，
+    /// 否则延迟压缩会让已吐出的行在下一块到来时被重复吐一遍。
+    private var consumed = 0
+
+    private func flush(complete: Bool, where keep: ((UnsafeRawBufferPointer) -> Bool)?, _ body: (String) -> Void) {
+        let base = buffer.startIndex
+        var start = base + consumed
         if skippingOversizedLine {
             if let idx = buffer[start...].firstIndex(of: delim) {
                 start = buffer.index(after: idx)
                 skippingOversizedLine = false
             } else {
                 buffer.removeAll(keepingCapacity: false)
+                consumed = 0
                 return
             }
         }
         while let idx = buffer[start...].firstIndex(of: delim) {
             let line = buffer[start..<idx]
             if !line.isEmpty, line.count <= maxLineBytes {
-                body(String(decoding: line, as: UTF8.self))
+                emit(line, where: keep, body)
             }
             start = buffer.index(after: idx)
         }
-        if !complete, start == buffer.startIndex, buffer.count > maxLineBytes {
+        if !complete, start == base + consumed, buffer.count - consumed > maxLineBytes {
             // 尚未遇到换行且已超上限：进入跳过模式直到遇到下一个换行，避免截断残片污染下一行
             skippingOversizedLine = true
             buffer.removeAll(keepingCapacity: false)
+            consumed = 0
             return
         }
         if complete {
             if start < buffer.endIndex {
                 let line = buffer[start...]
-                if !line.isEmpty, line.count <= maxLineBytes { body(String(decoding: line, as: UTF8.self)) }
+                if !line.isEmpty, line.count <= maxLineBytes { emit(line, where: keep, body) }
             }
             buffer = Data()
+            consumed = 0
         } else {
-            buffer = Data(buffer[start...])
+            consumed = start - base
+            // 只在已消费部分超过一半时整体前移：
+            // 旧写法每块都 `Data(buffer[start...])`，解析 2.3GB 文件约 2.3GB 无谓 memcpy；
+            // 改成按需压缩后，单次拷贝量减半，且半行（超长行）仍能继续累积。
+            if consumed >= buffer.count / 2 {
+                buffer.removeSubrange(buffer.startIndex..<(base + consumed))
+                consumed = 0
+            }
         }
+    }
+
+    private func emit(_ line: Data, where keep: ((UnsafeRawBufferPointer) -> Bool)?, _ body: (String) -> Void) {
+        if let keep {
+            let wanted = line.withUnsafeBytes { keep($0) }
+            guard wanted else { return }
+        }
+        body(String(decoding: line, as: UTF8.self))
     }
 }
 
@@ -141,16 +172,19 @@ public enum Zstd {
         let start: UInt64 = size > window ? size - window : 0
         do { try fh.seek(toOffset: start) } catch { return nil }
         guard let data = try? fh.readToEnd(), !data.isEmpty else { return nil }
-        let bytes = [UInt8](data)
+        // 原地扫魔数：不复制成 [UInt8]（旧写法在 4MB 窗口上多分配一份）
         var last: Int64 = 0
-        var i = 0
-        let n = bytes.count
-        while i + 4 <= n {
-            if bytes[i] == 0x28, bytes[i+1] == 0xB5, bytes[i+2] == 0x2F, bytes[i+3] == 0xFD {
-                last = Int64(start) + Int64(i)
-                i += 4
-            } else {
-                i += 1
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            let n = raw.count
+            var i = 0
+            while i + 4 <= n {
+                if base[i] == 0x28, base[i+1] == 0xB5, base[i+2] == 0x2F, base[i+3] == 0xFD {
+                    last = Int64(start) + Int64(i)
+                    i += 4
+                } else {
+                    i += 1
+                }
             }
         }
         return last
@@ -164,14 +198,16 @@ public enum Zstd {
         let start: UInt64 = size > UInt64(window) ? size - UInt64(window) : 0
         do { try fh.seek(toOffset: start) } catch { return nil }
         guard let chunk = try? fh.readToEnd(), !chunk.isEmpty else { return nil }
-        let bytes = [UInt8](chunk)
         var positions: [Int] = []
-        var i = 0
-        let n = bytes.count
-        while i + 4 <= n {
-            if bytes[i] == 0x28, bytes[i+1] == 0xB5, bytes[i+2] == 0x2F, bytes[i+3] == 0xFD {
-                positions.append(i); i += 4
-            } else { i += 1 }
+        chunk.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            let n = raw.count
+            var i = 0
+            while i + 4 <= n {
+                if base[i] == 0x28, base[i+1] == 0xB5, base[i+2] == 0x2F, base[i+3] == 0xFD {
+                    positions.append(i); i += 4
+                } else { i += 1 }
+            }
         }
         guard positions.count >= 2 else { return nil }
         let begin = Int64(start) + Int64(positions[0])
@@ -204,6 +240,13 @@ public enum Zstd {
     /// 用于大 .zst（实测有 360MB 压缩、解压后 GB 级的会话日志）。
     @discardableResult
     public static func forEachDecompressedLine(path: String, handler: (String) -> Void) -> Bool {
+        forEachDecompressedLine(path: path, where: nil, handler)
+    }
+
+    @discardableResult
+    public static func forEachDecompressedLine(path: String,
+                                               where keep: ((UnsafeRawBufferPointer) -> Bool)?,
+                                               _ handler: (String) -> Void) -> Bool {
         guard let zstd = zstdPath() else { return false }
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("tokenmeter-\(UUID().uuidString).jsonl")
@@ -223,7 +266,7 @@ public enum Zstd {
         guard p.terminationStatus == 0 else { return false }
         try? sink.close()
         guard let reader = LineReader(path: tmp.path) else { return false }
-        reader.forEachLine(handler)
+        reader.forEachLine(where: keep, handler)
         return true
     }
 
@@ -267,6 +310,30 @@ extension LineReader {
 }
 
 public enum JSONUtil {
+    /// 字节级「包含」判断，配合 LineReader.forEachLine(where:) 做解码前过滤。
+    /// needle 必须是 ASCII（UTF-8 里 ASCII 字节不会出现在多字节序列内部，不会误匹配）。
+    public static func bytesContain(_ buf: UnsafeRawBufferPointer, _ needle: StaticString) -> Bool {
+        let n = needle.utf8CodeUnitCount
+        guard n > 0, buf.count >= n, let base = buf.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+            return false
+        }
+        let first = needle.utf8Start[0]
+        let last = base + buf.count - n
+        var p = base
+        while p <= last {
+            if p.pointee == first {
+                var ok = true
+                var k = 1
+                while k < n {
+                    if p[k] != needle.utf8Start[k] { ok = false; break }
+                    k += 1
+                }
+                if ok { return true }
+            }
+            p += 1
+        }
+        return false
+    }
 
     public static func object(_ line: String) -> [String: Any]? {
         guard let data = line.data(using: .utf8) else { return nil }

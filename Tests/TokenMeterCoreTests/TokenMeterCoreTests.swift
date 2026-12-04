@@ -428,6 +428,46 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(s.cost, 0, "免费模型费用应为 0")
     }
 
+    /// WorkBuddy 新版会话日志（projects/<工作区>/<会话>.jsonl）解析
+    func testWorkBuddySessionLog() {
+        let dir = tmp + "/wb/projects/Users-x-Documents-GEO"
+        try! FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        // inputTokens 已含 cached_tokens（实测 rawUsage.prompt_tokens == inputTokens）
+        let line = #"{"type":"function_call","timestamp":1796379179274,"cwd":"/Users/x/Documents/GEO","providerData":{"model":"deepseek-v4.1-flash","requestModelName":"Deepseek-V4.1-Flash","usage":{"requests":1,"inputTokens":40732,"outputTokens":282,"totalTokens":41014,"inputTokensDetails":[{"cached_tokens":8192}],"outputTokensDetails":[{"reasoning_tokens":127}]}}}"#
+        // 没有用量的行必须被跳过
+        let noise = #"{"type":"function_call_result","timestamp":1796379154287,"output":{"type":"text","text":"ok"}}"#
+        try! (line + "\n" + noise + "\n").write(toFile: dir + "/sess.jsonl", atomically: true, encoding: .utf8)
+
+        let b = WorkBuddySource().parseFile(path: dir + "/sess.jsonl")
+        XCTAssertEqual(b.count, 1, "只应有一条带用量的记录")
+        XCTAssertEqual(b[0].tool, "WorkBuddy")
+        XCTAssertEqual(b[0].model, "deepseek-v4.1-flash")
+        XCTAssertEqual(b[0].project, "GEO", "工作区目录名应还原成项目名")
+        XCTAssertEqual(b[0].counts.input, 40732 - 8192, "inputTokens 含 cached，必须减去")
+        XCTAssertEqual(b[0].counts.output, 282)
+        XCTAssertEqual(b[0].counts.cacheRead, 8192)
+        XCTAssertEqual(b[0].counts.cacheWrite, 0)
+        XCTAssertEqual(b[0].day, DayKey.key(for: Date(timeIntervalSince1970: 1796379179.274)))
+    }
+
+    /// 会话日志的 counts 归一：cached 超过 input 时不能算出负数
+    func testWorkBuddySessionCountsClamp() {
+        let usage: [String: Any] = ["inputTokens": 1000, "outputTokens": 0,
+                                    "inputTokensDetails": [["cached_tokens": 5000]]]
+        let c = WorkBuddySource.sessionCounts(from: usage)
+        XCTAssertEqual(c?.input, 0, "cached 大于 input 时输入应钳到 0")
+        XCTAssertEqual(c?.cacheRead, 1000, "cacheRead 不得超过 inputTokens")
+        // 全 0 用量应返回 nil
+        XCTAssertNil(WorkBuddySource.sessionCounts(from: ["inputTokens": 0, "outputTokens": 0]))
+    }
+
+    /// 工作区目录名 → 项目名
+    func testWorkBuddyWorkspaceName() {
+        XCTAssertEqual(WorkBuddySource.projectName(fromWorkspaceDir: "Users-\(NSHomeDirectory().components(separatedBy: "/").last!)-Documents-GEO"), "GEO")
+        XCTAssertEqual(WorkBuddySource.projectName(fromWorkspaceDir: "Users-x-Documents-Projects-kzhw的AI助理"), "Projects-kzhw的AI助理")
+        XCTAssertEqual(WorkBuddySource.projectName(fromWorkspaceDir: ""), "-")
+    }
+
     // MARK: - 版本比较
 
     /// 版本比较要正确处理多位数字段（0.9.10 > 0.9.9，字符串比较会得出相反结果）
@@ -725,7 +765,7 @@ final class TokenMeterCoreTests: XCTestCase {
         ]
         let s = Aggregator.summarize(buckets: buckets, range: .today, pricing: PricingTable(prices: []), statuses: [])
         XCTAssertEqual(s.counts.input, 5, "today 应过滤掉旧桶")
-        XCTAssertEqual(s.trendDays.count, 30)
+        XCTAssertEqual(s.trendDays?.count, 30)
         XCTAssertEqual(s.hours.count, 24)
     }
 
@@ -1002,5 +1042,122 @@ final class TokenMeterCoreTests: XCTestCase {
         // short (2+10+0.1=12.1) + long (4+15+0.2=19.2) + sat deepseek (0.75) = 32.05
         XCTAssertEqual(summary.cost, 32.05, accuracy: 1e-6)
         XCTAssertEqual(csvTotal, summary.cost, accuracy: 1e-3)
+    }
+}
+
+// MARK: - LineReader 字节谓词与缓冲压缩的回归测试
+final class LineReaderTests: XCTestCase {
+    var tmp: String!
+
+    override func setUp() {
+        tmp = NSTemporaryDirectory() + "lrtest-\(UUID().uuidString)"
+        try? FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(atPath: tmp)
+    }
+
+    private func write(_ s: String, _ name: String) -> String {
+        let p = tmp + "/" + name
+        try? Data(s.utf8).write(to: URL(fileURLWithPath: p))
+        return p
+    }
+
+    /// 末行无换行符时仍要吐出来
+    func testNoTrailingNewline() {
+        let p = write("l1\nl2\nl3", "a.txt")
+        var got: [String] = []
+        LineReader(path: p)!.forEachLine { got.append($0) }
+        XCTAssertEqual(got, ["l1", "l2", "l3"])
+    }
+
+    /// 空行不产生回调
+    func testEmptyLinesSkipped() {
+        let p = write("a\n\nb\n\n", "b.txt")
+        var got: [String] = []
+        LineReader(path: p)!.forEachLine { got.append($0) }
+        XCTAssertEqual(got, ["a", "b"])
+    }
+
+    /// 谓词过滤：目标行被跨 1MB 块边界的前后内容夹住，仍要准确命中
+    func testPredicateAcrossChunkBoundary() {
+        var s = ""
+        // 填充行里绝不能出现 "needle"（否则它们本来就该被保留）
+        for i in 0..<5000 { s += "filler line \(i) plain padding padding padding padding\n" }
+        s += "TARGET line with needle\n"
+        for i in 0..<5000 { s += "more filler \(i) plain padding padding padding\n" }
+        let p = write(s, "c.txt")
+        var got: [String] = []
+        LineReader(path: p)!.forEachLine(where: { JSONUtil.bytesContain($0, "needle") }) { got.append($0) }
+        XCTAssertEqual(got, ["TARGET line with needle"])
+    }
+
+    /// 谓词不得跨行拼接匹配（"nee" + 换行 + "dle" 不算 "needle"）
+    func testPredicateNoCrossLineMatch() {
+        let p = write("nee\ndle\nneedle\n", "d.txt")
+        var got: [String] = []
+        LineReader(path: p)!.forEachLine(where: { JSONUtil.bytesContain($0, "needle") }) { got.append($0) }
+        XCTAssertEqual(got, ["needle"])
+    }
+
+    /// 增量区间读取：只吐 [offset, endOffset) 内的完整行
+    func testOffsetEndOffset() {
+        let p = write("head\nmid\ntail\n", "e.txt")
+        var got: [String] = []
+        LineReader(path: p, offset: 5, endOffset: 9)!.forEachLine { got.append($0) }
+        XCTAssertEqual(got, ["mid"])
+    }
+
+    /// 超长行整体跳过，且不污染前后两行
+    func testOversizedLineSkipped() {
+        let s = "ok1\n" + String(repeating: "A", count: 3_000_000) + "\nok2\n"
+        let p = write(s, "f.txt")
+        var got: [String] = []
+        let r = LineReader(path: p)!
+        r.maxLineBytes = 1024
+        r.forEachLine { got.append($0) }
+        XCTAssertEqual(got, ["ok1", "ok2"])
+    }
+
+    /// 多字节 UTF-8 不被截断
+    func testMultibytePreserved() {
+        let p = write("中文行一\n中文行二\n", "g.txt")
+        var got: [String] = []
+        LineReader(path: p)!.forEachLine { got.append($0) }
+        XCTAssertEqual(got, ["中文行一", "中文行二"])
+    }
+
+    /// ASCII 关键字不会与 UTF-8 多字节序列误匹配
+    func testPredicateNoMultibyteFalseMatch() {
+        let p = write("中文字符\n\"usage\"\n", "h.txt")
+        var got: [String] = []
+        LineReader(path: p)!.forEachLine(where: { JSONUtil.bytesContain($0, "\"usage\"") }) { got.append($0) }
+        XCTAssertEqual(got, ["\"usage\""])
+    }
+
+    /// 缓冲压缩后内容顺序与内容不变（模拟多块大文件）
+    func testLargeMultiChunkIntegrity() {
+        var lines: [String] = []
+        var s = ""
+        for i in 0..<60_000 { lines.append("line-\(i)-" + String(repeating: "x", count: 40)); s += lines[i] + "\n" }
+        let p = write(s, "i.txt")
+        var got: [String] = []
+        LineReader(path: p)!.forEachLine { got.append($0) }
+        XCTAssertEqual(got.count, lines.count)
+        XCTAssertEqual(got, lines)
+    }
+
+    /// SQLite 指纹：-wal 变化必须让缓存失效（否则 WAL 未 checkpoint 时数字不更新）
+    func testDBFingerprintIncludesWAL() {
+        let db = tmp + "/t.db"
+        try? Data("dbdata".utf8).write(to: URL(fileURLWithPath: db))
+        var cache = ScanCache()
+        cache.store(dbPath: db, buckets: [UsageBucket(day: "2026-01-01", tool: "T", model: "m",
+                                                      counts: TokenCounts(input: 1), requests: 1)])
+        XCTAssertNotNil(cache.cachedBuckets(dbPath: db), "无 WAL 时应命中")
+        // 只增长 -wal：db 的 size/mtime 不变，旧逻辑会一直返回旧桶
+        try? Data("waldata-more".utf8).write(to: URL(fileURLWithPath: db + "-wal"))
+        XCTAssertNil(cache.cachedBuckets(dbPath: db), "-wal 变化后必须失效")
     }
 }

@@ -55,11 +55,11 @@ struct SqlUsageSource: UsageSource {
         for raw in dbPaths {
             let dbPath = SourcePaths.expand(raw)
             guard FileManager.default.fileExists(atPath: dbPath) else { continue }
-            if let c = cache.cachedBuckets(path: dbPath) {
+            if let c = cache.cachedBuckets(dbPath: dbPath) {
                 return ScanResult(buckets: c, files: 1)
             }
             let buckets = parse(dbPath: dbPath)
-            cache.store(path: dbPath, buckets: buckets)
+            cache.store(dbPath: dbPath, buckets: buckets)
             return ScanResult(buckets: buckets, files: 1)
         }
         return ScanResult()

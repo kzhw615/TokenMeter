@@ -335,7 +335,7 @@ public struct Summary: Codable, Sendable {
     public var tools: [ToolStat]
     public var models: [ModelStat]
     public var days: [DayStat]             // 升序（按所选范围）
-    public var trendDays: [DayStat]        // 近 30 天（含补零），与范围无关
+    public var trendDays: [DayStat]?       // 近 30 天（含补零），与范围无关；series=false 时为 nil
     public var projects: [ProjectStat]     // 按项目降序
     public var hours: [HourStat]           // 逐小时（单日为当日 24 桶；多日为范围内按钟点汇总）
     public var hoursMode: String           // 逐小时图的标题说明
