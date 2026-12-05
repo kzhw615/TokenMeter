@@ -413,7 +413,7 @@ final class TokenMeterCoreTests: XCTestCase {
     /// 免费模型（kado / hy4flash）要有 0 价条目，不应出现在「未定价模型」里
     func testFreeModelsPricedAtZero() {
         let table = PricingTable(prices: PricingTable.builtin)
-        for name in ["kado", "hy4flash", "hy4flash-free"] {
+        for name in ["kado", "hy4flash", "hy4flash-free", "hy4-flash", "hy4-flash-free", "agnes-2.5-flash"] {
             let p = table.price(for: name)
             XCTAssertNotNil(p, "\(name) 缺少价目条目")
             XCTAssertEqual(p?.input, 0, "\(name) 应为 0 价")

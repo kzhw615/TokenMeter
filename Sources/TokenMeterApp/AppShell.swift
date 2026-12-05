@@ -65,6 +65,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NotificationCenter.default.post(name: .tokenMeterOpenReceipt, object: nil)
             }
         }
+        // 自测用：TOKENMETER_UNPRICED_OUT=<路径> 时把各范围的未定价模型列表写成文本
+        if let out = ProcessInfo.processInfo.environment["TOKENMETER_UNPRICED_OUT"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                guard let model = self?.model else { return }
+                var lines: [String] = []
+                for r in RangeKind.allCases {
+                    let u = model.summariesByRange[r]?.unpricedModels ?? []
+                    lines.append("\(r.rawValue): \(u.isEmpty ? "无" : u.joined(separator: ", "))")
+                }
+                let text = lines.joined(separator: "\n") + "\n"
+                try? text.write(toFile: out, atomically: true, encoding: .utf8)
+                FileHandle.standardError.write(Data("DBG unpriced wrote \(out)\n".utf8))
+            }
+        }
         // 自测用：TOKENMETER_RECEIPT_OUT=<路径> 时直接把小票渲染成 PNG
         if let out = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_OUT"] {
             let rangeName = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_RANGE"] ?? ""
