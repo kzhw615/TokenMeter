@@ -127,7 +127,7 @@ public struct PricingTable: Codable {
 
     /// 内置默认表 + 用户覆盖（~/Library/Application Support/TokenMeter/pricing.json）
     /// 内置价目版本号：更新内置表时递增，用于把旧的自动生成模板升级到新价目
-    public static let builtinVersion = 10   // v10: agnes-2.5-flash / hy4-flash-free 记为免费模型
+    public static let builtinVersion = 11   // v11: 补 gpt-6.3-astra 官方价（input 8 / output 40 / cacheRead 0.4）
 
     private static let legacyPatterns: Set<String> = ["auto-gpt-6-1-sol"]
 
@@ -213,6 +213,8 @@ public struct PricingTable: Codable {
 
         // ── OpenAI ────────────────────────────────────────────────
         // GPT-6.2/6.1 系列（短上下文 ≤272K 为 5% cacheRead；>272K 自动按 2x/1.5x 长上下文阶梯计费）
+        // OpenAI 官方价：input $8 / output $40 / cached $0.40 / 30m 缓存写入 $10（与 6.2-astra 同价）
+        .init(pattern: "gpt-6.3-astra", input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10),
         .init(pattern: "gpt-6.2-astra", input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10),
         .init(pattern: "gpt-6.2-sol", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5),
         .init(pattern: "gpt-6-astra", input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5),

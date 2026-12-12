@@ -468,6 +468,25 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(WorkBuddySource.projectName(fromWorkspaceDir: ""), "-")
     }
 
+    /// gpt-6.3-astra 必须有官方价目，且不能被别的 astra 条目抢走
+    func testGPT63AstraPricing() {
+        let table = PricingTable(prices: PricingTable.builtin)
+        let p = table.price(for: "gpt-6.3-astra")
+        XCTAssertNotNil(p, "gpt-6.3-astra 缺少价目")
+        XCTAssertEqual(p?.input, 8)
+        XCTAssertEqual(p?.output, 40)
+        XCTAssertEqual(p?.cacheRead, 0.4)
+        XCTAssertEqual(p?.cacheWrite, 10)
+        // 同代 6.2 保持同价（官方文档：6.3 沿用 6.2 价格）
+        let p62 = table.price(for: "gpt-6.2-astra")
+        XCTAssertEqual(p62?.input, p?.input)
+        XCTAssertEqual(p62?.output, p?.output)
+        // 不能被更宽的 gpt-6-astra 规则命中（那是 $10/$50）
+        XCTAssertNotEqual(p?.input, table.price(for: "gpt-6-astra")?.input)
+        // 长上下文阶梯对 6.3 同样生效
+        XCTAssertTrue(PricingTable.supportsOpenAILongContextTier("gpt-6.3-astra"))
+    }
+
     // MARK: - 版本比较
 
     /// 版本比较要正确处理多位数字段（0.9.10 > 0.9.9，字符串比较会得出相反结果）
