@@ -19,6 +19,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        // 常驻菜单栏应用必须显式关闭 macOS 的自动终止/突然终止。
+        //
+        // 不关闭会出现「明明没退出，图标自己消失了」：LSUIElement 应用在
+        // macOS 10.7+ SDK 下**默认支持自动终止**，规则是「没有可见窗口 + 空闲 → 系统可回收」。
+        // TokenMeter 的窗口全是临时面板（悬浮坞收起、主面板关掉后都不算可见窗口），
+        // 所以很容易被判定为可回收。
+        //
+        // 实测证据（2026-12-12 22:51~22:52）：
+        //   22:51:58  _kLSApplicationWouldBeTerminatedByTALKey = 1
+        //   22:52:04  launchservicesd 撤销断言
+        //   22:52:05  进程退出，RBSProcessExitContext = unknown（不是崩溃，是系统回收）
+        // 近 24 小时该标记触发 14 次，只是之前系统没真动手。
+        ProcessInfo.processInfo.disableAutomaticTermination("TokenMeter 是常驻菜单栏应用")
+        ProcessInfo.processInfo.disableSuddenTermination()
         // 调试：启动即展开面板，避免自动化点击菜单栏图标带来的不稳定
         if ProcessInfo.processInfo.environment["TOKENMETER_SHOW_PANEL"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
