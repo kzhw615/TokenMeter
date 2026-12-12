@@ -127,7 +127,7 @@ public struct PricingTable: Codable {
 
     /// 内置默认表 + 用户覆盖（~/Library/Application Support/TokenMeter/pricing.json）
     /// 内置价目版本号：更新内置表时递增，用于把旧的自动生成模板升级到新价目
-    public static let builtinVersion = 11   // v11: 补 gpt-6.3-astra 官方价（input 8 / output 40 / cacheRead 0.4）
+    public static let builtinVersion = 12   // v12: subq-savant-1.4-free 记为免费模型；v11 补 gpt-6.3-astra 官方价
 
     private static let legacyPatterns: Set<String> = ["auto-gpt-6-1-sol"]
 
@@ -251,6 +251,8 @@ public struct PricingTable: Codable {
         .init(pattern: "hy4-flash", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, note: "免费模型"),
         .init(pattern: "agnes-2.5-flash", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, note: "免费模型"),
         .init(pattern: "kado", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, note: "免费模型"),
+        .init(pattern: "subq-savant-1.4-free", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, note: "免费模型"),
+        .init(pattern: "subq-savant", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, note: "免费模型"),
         .init(pattern: "o4-mini", input: 1.1, output: 4.4, cacheRead: 0.275),
         .init(pattern: "o3", input: 2, output: 8, cacheRead: 0.5),
 
