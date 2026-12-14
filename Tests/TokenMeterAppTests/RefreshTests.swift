@@ -46,6 +46,8 @@ final class RefreshTests: XCTestCase {
         }
 
         try price(2)
+        // 部分 Swift 工具链会先跑 App 测试，后续核心测试仍共用这个临时主目录。
+        defer { XCTAssertNoThrow(try fm.removeItem(at: PricingTable.overrideURL)) }
         try codex("one", "A", 100, cached: 35, at: now)
         try codex("two", "B", 200, at: now)
         try codex("old", "B", 700, at: older)

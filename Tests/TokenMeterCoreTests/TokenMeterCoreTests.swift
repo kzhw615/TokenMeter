@@ -226,14 +226,15 @@ final class TokenMeterCoreTests: XCTestCase {
         let t0 = UsageBucket(day: today, hour: 0, tool: "T", model: "m",
                              counts: TokenCounts(input: 400), requests: 1)
 
+        let pricing = PricingTable(prices: PricingTable.builtin)
         let midnight = Aggregator.summarize(buckets: [yFull, yLater, t0], range: .today,
-                                       pricing: PricingTable.load(), statuses: [], now: now)
+                                            pricing: pricing, statuses: [], now: now)
         XCTAssertEqual(midnight.counts.total, 400)
         XCTAssertNil(midnight.previousCounts)
         XCTAssertNil(midnight.comparableCost)
         XCTAssertEqual(midnight.previousLabel, "暂无完整小时")
         let sum = Aggregator.summarize(buckets: [yFull, yLater, t0], range: .today,
-                                       pricing: PricingTable.load(), statuses: [], now: now.addingTimeInterval(3600))
+                                       pricing: pricing, statuses: [], now: now.addingTimeInterval(3600))
         // 只应比昨天 0 点这一小时（1000），不能把昨天 10 点的 50000 也算进来
         XCTAssertEqual(sum.previousCounts?.total, 1000)
         XCTAssertEqual(sum.comparableCounts?.total, 400)
@@ -250,10 +251,11 @@ final class TokenMeterCoreTests: XCTestCase {
         let b3 = UsageBucket(day: "2026-11-17", hour: 14, tool: "T2", model: "m-a",
                              project: "proj-y", counts: TokenCounts(input: 3000), requests: 1)
         // 习惯矩阵统计全部历史：即使只看今天，也应该包含之前的数据
+        let pricing = PricingTable(prices: PricingTable.builtin)
         let todayOnly = Aggregator.summarize(buckets: [b1, b2, b3], range: .today,
-                                             pricing: PricingTable.load(), statuses: [])
+                                             pricing: pricing, statuses: [])
         let summary = Aggregator.summarize(buckets: [b1, b2, b3], range: .all,
-                                           pricing: PricingTable.load(), statuses: [])
+                                           pricing: pricing, statuses: [])
         XCTAssertEqual((todayOnly.habitGrid ?? []).reduce(0, +), 1000 + 2000 + 3000,
                        "习惯矩阵与所选范围无关，应覆盖全部历史")
 
@@ -726,7 +728,7 @@ final class TokenMeterCoreTests: XCTestCase {
 
     /// 数据体检必须用归一后的模型名，否则「有价格的中转别名」会被误报成缺价格
     func testDataCheckUsesNormalizedModelNames() {
-        let pricing = PricingTable.load()
+        let pricing = PricingTable(prices: PricingTable.builtin)
         let known = UsageBucket(day: "2026-11-09", hour: 1, tool: "Codex",
                                 model: "auto-gpt-6-1-terra", project: "-",
                                 counts: TokenCounts(input: 1000), requests: 1)
