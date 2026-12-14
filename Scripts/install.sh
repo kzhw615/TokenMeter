@@ -1,11 +1,9 @@
 #!/bin/bash
 # 构建 → 安装到 /Applications（无权限时退到 ~/Applications）→ 重启，一步到位
-# 用法: ./Scripts/install.sh [版本号]   （默认 0.1.0）
+# 用法: ./Scripts/install.sh [版本号]   （默认由构建脚本读取 VERSION）
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="${1:-0.1.0}"
-
-./Scripts/build_app.sh "$VERSION"
+./Scripts/build_app.sh "$@"
 
 # 退出旧实例（含 /Applications 里可能残留的老版本）
 pkill -x TokenMeter >/dev/null 2>&1 || true

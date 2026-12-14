@@ -602,6 +602,8 @@ struct SideDockView: View {
     private var harnessRows: some View {
         VStack(spacing: controller.isGlassStyle ? 11 : 6) {
             ForEach(model.visibleDockSources, id: \.0) { name, state in
+                let detail = (model.sourceSignals[name] ?? .timestamp).description(
+                    name: name, state: state, lastActive: model.sourceLastActive[name])
                 HStack(spacing: 0) {
                     if state == 0 {
                         PulseDot()
@@ -635,6 +637,10 @@ struct SideDockView: View {
                 .opacity(isGlassDock ? 1 : (state == 2 ? 0.45 : 1))
                 .frame(width: 44)
                 .frame(width: 56)
+                .contentShape(Rectangle())
+                .help(detail)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(detail))
                 .contextMenu { rowMenu(name) }
             }
         }

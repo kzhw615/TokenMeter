@@ -12,8 +12,24 @@ final class AppModel: ObservableObject {
     /// 最近一次扫描的原始分桶与价目表：导出 CSV 用（不参与 UI 渲染）
     private(set) var lastBuckets: [UsageBucket] = []
     private(set) var lastPricing: PricingTable = .load()
-    /// 上次把汇总结果写入缓存的时间（落盘节流用）
-    private var lastSummarySaveAt: Date?
+    private(set) var lastSessions = SessionIndex()
+    private var refreshKey: RefreshKey?
+    private var refreshRequested = false
+    private var pollingActivity = false
+    var hasCompleteSnapshot: Bool { canReport(tool: nil) }
+    func canReport(tool: String?) -> Bool {
+        guard lastFullScanAt != nil, let summary else { return false }
+        return !summary.sourceStatuses.contains { $0.hasReadFailure && (tool == nil || tool == $0.name) }
+    }
+    private struct RefreshKey: Equatable {
+        var cacheID: ScanCache.Revision
+        var usage: Int
+        var prices: [ModelPrice]
+        var statuses: [SourceStatus]
+        var hour: Date?
+        var zone: String
+        var english: Bool
+    }
     /// 上一次运行结束的时间（启动时读取并冻结）。
     /// 用途：重启电脑/重开 App 时，关机前就已完成的任务不该再亮「待阅读」——
     /// 那些完成时间比上次退出还早，我们根本没机会「读」到它。
@@ -24,7 +40,6 @@ final class AppModel: ObservableObject {
     var summary: Summary? { summariesByRange[range] }
 
     @Published var range: RangeKind = .today
-    private var hasPublishedData = false
     private var lastFullScanAt: Date?
     @Published var lastScan: Date?
     @Published var scanning = false {
@@ -53,7 +68,17 @@ final class AppModel: ObservableObject {
     var lastCheckError: String?
     /// 面板是否展开（用于降低后台轮询频率省电）
     @Published var panelOpen = false {
-        didSet { if scanning { updateScanProgressTimer() } }
+        didSet {
+            guard panelOpen != oldValue else { return }
+            if scanning { updateScanProgressTimer() }
+            if panelOpen {
+                panelOpenedAt = Date()
+                if debouncedRefresh != nil || (!scanning && Date().timeIntervalSince(lastRefreshAt) >= refreshInterval) {
+                    refresh()
+                }
+                if Date().timeIntervalSince(lastPollAt) >= 5 { pollActivity() }
+            }
+        }
     }
     /// 统计口径：true = 含缓存（input+output+cacheRead+cacheWrite），false = 不含缓存（input+output）
     @Published var includeCache: Bool = UserDefaults.standard.object(forKey: "includeCache") as? Bool ?? true {
@@ -158,7 +183,40 @@ final class AppModel: ObservableObject {
     @Published var sourceStates: [(String, Int)] = []
     /// 各源最后写入时间（供设置页「数据来源」读取，避免主线程同步扫盘）
     @Published var sourceLastActive: [String: Date] = [:]
+    @Published private(set) var sourceSignals: [String: DockSignal] = [:]
     @Published var dataIssues: [DataIssue] = []
+    @Published private(set) var burstLimit = Int64(UserDefaults.standard.integer(forKey: "burstLimit"))
+    @Published var notificationNotice: String?
+    let notificationSender = NotificationSender()
+    var burstMonitor = UsageBurstMonitor()
+    private var burstTimer: Timer?
+
+    func setBurstLimit(_ value: Int64) {
+        notificationSender.cancel(prefix: "burstAlert-")
+        burstLimit = max(0, value)
+        UserDefaults.standard.set(burstLimit, forKey: "burstLimit")
+        burstMonitor = UsageBurstMonitor()
+        notificationNotice = nil
+        updateBurstTimer()
+        if burstLimit > 0 && startServices {
+            requestNotificationAuth()
+            refresh()
+        }
+    }
+
+    private func updateBurstTimer() {
+        burstTimer?.invalidate()
+        burstTimer = nil
+        guard startServices, burstLimit > 0 else { return }
+        // 用户主动打开提醒时才维持观察窗口。已有事件触发过扫描则跳过。
+        burstTimer = Timer.scheduledTimer(withTimeInterval: 240, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.scanning, Date().timeIntervalSince(self.lastRefreshAt) >= 240 else { return }
+                self.refresh()
+            }
+        }
+        burstTimer?.tolerance = 30
+    }
 
     /// 订阅制工具配置（仅按订阅月费计，不计入按量现金预算告警）
     @Published var subscriptionTools: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "subscriptionTools") ?? []) {
@@ -219,18 +277,15 @@ final class AppModel: ObservableObject {
 
     func filteredSummary(tool: String?, project: String?) -> Summary? {
         guard tool != nil || project != nil else { return summary }
-        guard !lastBuckets.isEmpty else { return summary }
+        guard lastFullScanAt != nil else { return nil }
         // 记忆化：body 每次求值都会调这里（hover 是 60–120Hz），不缓存的话
         // 鼠标在面板上移动的每一帧都要重跑一遍 1.5 万桶过滤 + 完整聚合。
-        let key = FilterKey(tool: tool, project: project, range: range, scanAt: lastScan)
+        let key = FilterKey(tool: tool, project: project, range: range, scanAt: lastFullScanAt)
         if let hit = filteredCache, hit.key == key { return hit.value }
-        let filtered = lastBuckets.filter { b in
-            if let tool, b.tool != tool { return false }
-            if let project, b.project != project { return false }
-            return true
-        }
+        let filtered = UsageScope(tool: tool, project: project).filter(lastBuckets)
         let statuses = summary?.sourceStatuses ?? []
-        let value = Aggregator.summarize(buckets: filtered, range: range, pricing: lastPricing, statuses: statuses)
+        let value = Aggregator.summarize(buckets: filtered, range: range, pricing: lastPricing, statuses: statuses,
+                                         now: summary?.generatedAt ?? Date())
         filteredCache = (key, value)
         return value
     }
@@ -568,19 +623,24 @@ final class AppModel: ObservableObject {
     private var debouncedRefresh: DispatchWorkItem?
     /// 上次统计刷新时刻（节流用）
     private var lastRefreshAt: Date = .distantPast
+    private var panelOpenedAt: Date = .distantPast
     private var lastPollAt: Date = .distantPast
     private var lastRunEndSaveAt: Date = .distantPast
     private var lastPruneAt: Date = .distantPast
     private var dayChangeObserver: NSObjectProtocol?
+    private var zoneChangeObserver: NSObjectProtocol?
     /// 上次扫描的文件总数（用作下次进度条分母）
     private var lastFileTotal: Int = 0
 
-    init() {
+    let startServices: Bool
+
+    init(startServices: Bool = true) {
+        self.startServices = startServices
+        guard startServices else { return }
         loadHarnessIcons()   // 图标随包内置/系统图标，启动即可用，避免坞上出现字母占位
         // 先把上次的汇总结果贴上去：面板立刻有数据，不必等本次扫描
-        if let cached = SummaryCache.load() {
+        if let cached = SummaryCache.load(pricing: lastPricing) {
             summariesByRange = cached.summaries
-            hasPublishedData = true
             lastScan = cached.savedAt
         }
         refresh()
@@ -589,19 +649,23 @@ final class AppModel: ObservableObject {
         pollActivity()
         Self.cleanupOldBackups()
         startWatcher()
+        updateBurstTimer()
         startDebugMeter()
         dockController.apply(mode: sideDock, model: self, useSaved: true)
-        dayChangeObserver = NotificationCenter.default.addObserver(
-            forName: NSNotification.Name.NSCalendarDayChanged,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
+        let resetDates: @Sendable (Notification) -> Void = { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.lastFullScanAt = nil
+                self.refreshKey = nil
+                self.summariesByRange = [:]
+                self.clearRate()
                 self.refresh()
             }
         }
+        dayChangeObserver = NotificationCenter.default.addObserver(
+            forName: .NSCalendarDayChanged, object: nil, queue: .main, using: resetDates)
+        zoneChangeObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main, using: resetDates)
         updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.maybeDailyUpdateCheck() }
         }
@@ -611,12 +675,11 @@ final class AppModel: ObservableObject {
         activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                // 面板打开时才需要 5s 级的新鲜度；收起时（含燃烧中）放宽到 10~15s。
+                // 面板展开时 5 秒一次，收起活跃时 20 秒，空闲时 45 秒。
                 // 单次活动检测约 0.11s CPU，5s 一次等于白白吃掉 2%+ 单核。
                 let now = Date()
                 let minGap: TimeInterval = self.panelOpen ? 0 : (self.isBurning ? 20 : 45)
                 if now.timeIntervalSince(self.lastPollAt) < minGap { return }
-                self.lastPollAt = now
                 self.pollActivity()
             }
         }
@@ -660,6 +723,7 @@ final class AppModel: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, let p = self.scanProgress else { return }
                 let next = ScanProgressSnapshot(fraction: p.fraction, done: p.done, total: p.total)
+                if self.scanLabel != p.label { self.scanLabel = p.label }
                 // 值没变就不发布，避免无谓的整树重绘
                 if self.scanSnapshot != next { self.scanSnapshot = next }
             }
@@ -669,7 +733,6 @@ final class AppModel: ObservableObject {
         scanProgressTimer = t
     }
 
-    /// 监听各 harness 日志目录：有写入 → 防抖 8 秒后刷新（日志静止即扫，比固定轮询更及时且省电）
     private func startDebugMeter() {
         guard ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil else { return }
         dbgTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
@@ -689,15 +752,15 @@ final class AppModel: ObservableObject {
     private func startWatcher() {
         if ProcessInfo.processInfo.environment["TOKENMETER_NO_WATCH"] != nil { return }
         let hermes = SourcePaths.expand("~/.hermes")
-        let roots = [
+        let roots = (WorkBuddySource.logDirectories + [
             "~/.claude/projects", "~/.codex/sessions", "~/.codex/archived_sessions",
-            "~/.dsh/sessions", "~/.workbuddy/traces", "~/.local/share/opencode",
+            "~/.dsh/sessions", "~/.local/share/opencode",
             "~/.hermes", "~/.zcode/cli/db",
             "~/.openmausbot/usage", "~/.reasonix", "~/.factory/sessions",
             "~/Library/Application Support/KiroUser/globalStorage/kiro.kiroagent/dev_data",
             "~/.copilot", "~/.minimax",
             "~/.gemini/antigravity/brain", "~/.gemini/antigravity-ide/brain", "~/.gemini/antigravity-cli/brain",
-        ].map { SourcePaths.expand($0) }
+        ]).map { SourcePaths.expand($0) }
         watcher = FolderWatcher(paths: roots, hermesRoot: hermes) { [weak self] in
             self?.dbgWatcherEvents += 1
             self?.scheduleDebouncedRefresh()
@@ -705,10 +768,21 @@ final class AppModel: ObservableObject {
         watcher?.start()
     }
 
-    /// 刷新最小间隔：面板打开 20s（看数据要新）；面板关闭 45s；完全空闲（无燃烧）120s
+    /// 有新事件时的扫描间隔。打开面板时待执行的请求会提前。
     private var refreshInterval: TimeInterval {
         if panelOpen { return 20 }          // 面板打开：数据要新
-        return isBurning ? 60 : 180         // 收起时放宽：一次扫描 1.2s，45s 一次太密
+        return isBurning ? 60 : 180
+    }
+
+    /// macOS 可能到写入方关闭文件才发送 FSEvents。复用活动探测读到的 mtime，不额外遍历目录。
+    func observeLogWrites(_ activities: [ActivityDetector.SourceActivity], now: Date) {
+        guard let newest = activities.compactMap(\.lastLogWrite).filter({ $0 <= now }).max(),
+              newest > lastRefreshAt else { return }
+        if panelOpen && lastRefreshAt < panelOpenedAt {
+            refresh()
+        } else {
+            scheduleDebouncedRefresh()
+        }
     }
 
     /// 节流式刷新：持续写入时也保证按间隔最多扫一次（旧防抖会无限推迟直到日志静止）
@@ -775,8 +849,10 @@ final class AppModel: ObservableObject {
     }
 
     func pollActivity() {
-        if ProcessInfo.processInfo.environment["TOKENMETER_NO_POLL"] != nil { return }
+        guard startServices, !pollingActivity, ProcessInfo.processInfo.environment["TOKENMETER_NO_POLL"] == nil else { return }
+        pollingActivity = true
         let pollWall = Date()
+        lastPollAt = pollWall
         // 持续刷新「本次运行到过的时间」，供下次启动判断「关机前就已完成」的任务（最多每 60 秒落盘一次）
         if pollWall.timeIntervalSince(lastRunEndSaveAt) >= 60 {
             lastRunEndSaveAt = pollWall
@@ -794,11 +870,12 @@ final class AppModel: ObservableObject {
             let codexTurn = details.codexTurn
             let now = Date()
             // 精确状态信号（放在后台线程，避免阻塞 UI）
-            let dshRunning = DshSource.isTaskRunning()
+            let dshRunning = snapshot.first(where: { $0.name == "DSH" })?.taskRunning(now: now)
             let wbState = ActivityDetector.workBuddyState(now: now)
             let ombState = ActivityDetector.openMausBotState(now: now)
             let claudeHook = ActivityDetector.claudeHookState(now: now)
-            let claudeRunning = ActivityDetector.claudeTaskRunning(now: now)
+            let claudeRunning = claudeHook == nil
+                ? snapshot.first(where: { $0.name == "Claude Code" })?.taskRunning(now: now) : nil
             let frontSource = ActivityDetector.sourceName(matching: frontName, bundleID: frontBundle)
             let claudeInObsidian = ActivityDetector.claudeViewedInObsidian(
                 frontName: frontName, frontBundle: frontBundle)
@@ -809,7 +886,7 @@ final class AppModel: ObservableObject {
 
             let dbgElapsed = Date().timeIntervalSince(dbgT0)
             await MainActor.run { [weak self] in self?.dbgPollSeconds += dbgElapsed }
-            let states: [(name: String, st: Int, done: Date?)] = snapshot.compactMap { item in
+            let states: [(name: String, st: Int, done: Date?, signal: DockSignal)] = snapshot.compactMap { item in
                 guard let last = item.lastActive else { return nil }   // 无日志 = 未安装
                 let top = item.topLevel ?? last
                 let age = now.timeIntervalSince(top)
@@ -819,19 +896,27 @@ final class AppModel: ObservableObject {
                 let readWindow: TimeInterval = ActivityDetector.hasHostAppSignal(for: item.name) ? 180 : 90
                 var st = fresh ? 0 : (age < readWindow ? 1 : 2)
                 var done: Date? = top
+                var signal = DockSignal.timestamp
 
                 switch item.name {
                 case "DSH":
                     // 长工具执行时日志可能几分钟不 flush：看日志尾部事件是否仍在推进
-                    if st != 0, dshRunning == true { st = 0 }
+                    if let running = dshRunning {
+                        signal = .sessionLock
+                        st = running ? 0 : (age < readWindow ? 1 : 2)
+                    }
                 case "Codex":
                     // 以 thread_history sqlite 的 turn 状态为准（被继续的会话写在旧日期目录里）
                     if let cs = codexTurn {
                         if cs.running {
+                            signal = .turnDatabase
                             st = 0
                         } else if let cdone = cs.lastCompleted {
                             done = cdone
-                            if now.timeIntervalSince(cdone) < 180 { st = max(st, 1) }
+                            if now.timeIntervalSince(cdone) < 180 {
+                                signal = .turnDatabase
+                                st = max(st, 1)
+                            }
                         }
                     }
                 case "Claude Code":
@@ -839,19 +924,21 @@ final class AppModel: ObservableObject {
                     // ② 否则回退日志尾部 stop_reason：
                     //    end_turn ⇒ 立刻熄灭；tool_use ⇒ 长工具期间保持亮灯
                     if let hook = claudeHook {
+                        signal = .hook
                         if hook.running { st = 0 } else if st == 0 { st = 1 }
                     } else if let running = claudeRunning {
+                        signal = .sessionEvent
                         if running { st = 0 } else if st == 0 { st = 1 }
                     }
                 case "WorkBuddy":
-                    if let wb = wbState { st = wb }
+                    if let wb = wbState { st = wb; signal = .workBuddy }
                 case "OpenMausBot":
                     // 有真实已读回执，别用 mtime 推断（否则读完还要绿 3 分钟）
-                    if let omb = ombState { st = omb }
+                    if let omb = ombState { st = omb; signal = .bot }
                 default:
                     break
                 }
-                return (item.name, st, done)
+                return (item.name, st, done, signal)
             }
 
             // 「燃烧中」直接由三态推导：状态准确，菜单栏火苗就不会在大任务中途熄灭
@@ -860,6 +947,9 @@ final class AppModel: ObservableObject {
             let finalLastActive = lastActiveMap
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                self.pollingActivity = false
+                let signals = Dictionary(uniqueKeysWithValues: states.map { ($0.name, $0.signal) })
+                if self.sourceSignals != signals { self.sourceSignals = signals }
                 if self.sourceLastActive != finalLastActive {
                     self.sourceLastActive = finalLastActive
                 }
@@ -867,6 +957,7 @@ final class AppModel: ObservableObject {
                     self.burningSources = active
                     if active.isEmpty { self.clearRate() }
                 }
+                self.observeLogWrites(snapshot, now: now)
                 // 用轮询节奏（约 10–30s）采样一次，而不是只等统计刷新（60s/180s）。
                 // 这样 agent 一开跑，火苗档位和速率能在半分钟内动起来。
                 if !active.isEmpty {
@@ -947,172 +1038,121 @@ final class AppModel: ObservableObject {
 
     func refresh() {
         if ProcessInfo.processInfo.environment["TOKENMETER_NO_SCAN"] != nil { return }
-        guard !scanning else { return }
+        debouncedRefresh?.cancel()
+        debouncedRefresh = nil
+        guard !scanning else {
+            // 手动刷新、改价或跨日恰好发生在扫描中，待本轮结束后合并补扫一次。
+            refreshRequested = true
+            return
+        }
         dbgRefreshCount += 1
         scanning = true
         scanStartedAt = Date()
         scanSnapshot = ScanProgressSnapshot()
+        scanLabel = ""
         let progress = ScanProgress()
-        // 用上一次扫描的文件总数作为进度分母：省掉一次全量目录遍历
         progress.start(total: lastFileTotal)
         scanProgress = progress
         lastRefreshAt = Date()
-        Task.detached(priority: .utility) {
+        let previous = refreshKey
+        let needsPreview = summariesByRange.isEmpty
+        let shouldPrune = lastRefreshAt.timeIntervalSince(lastPruneAt) > 3600
+        let english = L10n.isEnglish
+        Task.detached(priority: panelOpen ? .userInitiated : .utility) { [weak self] in
+            guard let self else { return }
+            let zone = TimeZone.current.identifier
             let pricing = PricingTable.load()
-            // 取走全局引用再改：ScanCache 是结构体（写时复制），
-            // 如果 CacheStore 里还留着同一份，扫描过程中任何一次写都会整份复制，
-            // 一次扫描的内存峰值直接翻倍（实测 RSS 从 ~110MB 冲到 200MB+）。
-            var cache = CacheStore.lock.withLock { () -> ScanCache? in
-                let c = CacheStore.cache
-                CacheStore.cache = nil
-                return c
-            } ?? ScanCache.load()
+            var cache = CacheStore.take()
             let t0 = Date()
-
-            /// 把一份 buckets 汇总成七个范围并推到 UI
-            func publish(_ buckets: [UsageBucket], statuses: [SourceStatus], partial: Bool) {
-                // 阶段一只有最近两天的数据，趋势/日历一律沿用上一轮 → 不必构建全历史序列
-                let all = Aggregator.summarizeAll(buckets: buckets, pricing: pricing, statuses: statuses,
-                                                  series: !partial)
-                let todayTotal = all[.today]?.counts.total ?? 0
-                let fileTotal = statuses.reduce(0) { $0 + $1.files }
-                Task { @MainActor in
-                    var next = all
-                    if partial {
-                        // 阶段一只扫了近两天：趋势/逐小时这类「跨天」图表拿到的数据不完整，
-                        // 直接推上去会闪一下（30 天柱状图只剩几天、且只剩一个模型的颜色）。
-                        // 这里沿用上一轮的完整系列数据，等阶段二算完再整体替换。
-                        for (r, var summary) in next {
-                            if let prev = self.summariesByRange[r] {
-                                // 有上一轮：沿用完整系列数据，避免闪成"只剩一个颜色"
-                                summary.trendDays = prev.trendDays
-                                summary.trendByTool = prev.trendByTool
-                                summary.trendByModel = prev.trendByModel
-                                summary.hoursByModel = prev.hoursByModel
-                                // 日历热力图用的是「全部历史」序列，阶段一同样不完整，
-                                // 不沿用上一轮就会闪成「只有最近几十天有记录」
-                                summary.calendarDays = prev.calendarDays
-                                summary.calendarByTool = prev.calendarByTool
-                                summary.calendarByModel = prev.calendarByModel
-                                summary.habitGrid = prev.habitGrid
-                            } else {
-                                // 首启无上一轮：宁可空着（显示"暂无数据"）也不要画错的图
-                                summary.trendDays = nil
-                                summary.trendByTool = nil
-                                summary.trendByModel = nil
-                                summary.hoursByModel = nil
-                                summary.calendarDays = nil
-                                summary.calendarByTool = nil
-                                summary.calendarByModel = nil
-                                summary.habitGrid = nil
-                            }
-                            next[r] = summary
+            // 仅首次冷启动预览近期用量。预览没有历史范围、不可分享、不参与提醒或持久化。
+            if needsPreview, cache.entries.isEmpty {
+                let cutoff = Calendar.current.date(byAdding: .day, value: -2, to: t0)
+                let quick = Aggregator.scan(cache: &cache, recentOnlySince: cutoff)
+                if !quick.buckets.isEmpty {
+                    let preview = Aggregator.summarizeAll(buckets: quick.buckets, ranges: [.today, .yesterday],
+                                                          pricing: pricing, statuses: quick.statuses, now: t0, series: false)
+                    await MainActor.run {
+                        if Calendar.current.isDateInToday(t0), zone == TimeZone.current.identifier {
+                            self.summariesByRange = preview
                         }
-                    }
-                    self.summariesByRange = next
-                    self.loadHarnessIcons()
-                    self.lastScan = Date()
-                    // 只要这一轮数据是完整的就落盘：
-                    // 「数据无变化」走的是 partial 分支（跳过了阶段二），但内容其实完整，
-                    // 只在 !partial 时保存会导致缓存长期写不进去。
-                    // 落盘节流：完整结果体积约 1.3MB，每 60 秒刷一次没必要；
-                    // 首次（启动后第一轮）立即写，之后最多每 3 分钟写一次。
-                    let nowTs = Date()
-                    let dueForSave = self.lastSummarySaveAt.map { nowTs.timeIntervalSince($0) > 180 } ?? true
-                    if dueForSave, !partial || next.values.allSatisfy({ $0.calendarDays != nil }) {
-                        SummaryCache.save(next, at: nowTs)
-                        self.lastSummarySaveAt = nowTs
-                    }
-                    if !partial {
-                        self.lastFileTotal = fileTotal
-                        self.updateRate(todayTotal: todayTotal, at: Date())
                     }
                 }
             }
 
-            // ── 阶段一：先扫最近 2 天改动过的文件，几秒内出「今天/昨天」────────────────
-            // cache.dirty 只在「真的解析/更新了某个文件」时被置位，
-            // 因此可以用它判断本次是否完全没有变化。
-            cache.dirty = false
-            let recentCutoff = Calendar.current.date(byAdding: .day, value: -2, to: Date())
-            let quick = Aggregator.scan(cache: &cache, progress: nil, recentOnlySince: recentCutoff)
-            let nothingChanged = !cache.dirty
-
-            // 没有任何文件变化 + 已经发布过数据 + 上次全量扫描在 10 分钟内 + 未跨天
-            // → 直接沿用现有结果，跳过阶段二（每次省约 0.7s CPU，且不触发整树重绘）
-            let sameDayAsLastFull = await MainActor.run(body: {
-                self.lastFullScanAt.map {
-                    Date().timeIntervalSince($0) < 600 && Calendar.current.isDate($0, inSameDayAs: Date())
-                } ?? false
-            })
-            if nothingChanged, await MainActor.run(body: { self.hasPublishedData }), sameDayAsLastFull {
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    self.scanning = false
-                    self.scanStartedAt = nil
-                    self.scanProgress = nil
-                    self.lastScan = Date()
-                }
-                if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
-                    FileHandle.standardError.write(Data("DBG skip: nothing changed\n".utf8))
+            let scanned = Aggregator.scan(cache: &cache, progress: progress)
+            if shouldPrune { cache.pruneMissingEntries() }
+            let now = Date()
+            let beforeSave = cache.snapshotID
+            var key = RefreshKey(cacheID: cache.revision, usage: cache.usageSignature(scanned.buckets),
+                                 prices: pricing.prices, statuses: scanned.statuses,
+                                 hour: Calendar.current.dateInterval(of: .hour, for: now)?.start,
+                                 zone: zone, english: english)
+            let complete = !scanned.statuses.contains(where: \.hasReadFailure)
+            let unchanged = complete && !cache.dirty && key == previous
+            let sessions = unchanged ? nil : SessionIndex(cache: cache)
+            // 保存走后台任务，文件级变化与内存结果是否需要更新分开处理。
+            if cache.dirty { cache.save() }
+            let concurrentWrite = cache.snapshotID != beforeSave
+            key.cacheID = cache.revision
+            let savedKey = key
+            CacheStore.store(cache)
+            cache = ScanCache()
+            if shouldPrune { malloc_zone_pressure_relief(nil, 0) }
+            if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
+                FileHandle.standardError.write(Data(String(format: "DBG scan %.3fs unchanged=%d\n",
+                    Date().timeIntervalSince(t0), unchanged ? 1 : 0).utf8))
+            }
+            if unchanged {
+                await MainActor.run {
+                    self.updateRate(todayTotal: self.summariesByRange[.today]?.counts.total ?? 0, at: now)
+                    self.finishRefresh(now, pruned: shouldPrune)
                 }
                 return
             }
-
-            if !quick.buckets.isEmpty {
-                publish(quick.buckets, statuses: quick.statuses, partial: true)
-            }
-
-            // ── 阶段二：全量补齐历史（阶段一已解析的文件命中缓存，几乎零开销）──────────
-            if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
-                FileHandle.standardError.write(Data(String(format: "DBG phase1 %.1fs buckets=%d\n",
-                    Date().timeIntervalSince(t0), quick.buckets.count).utf8))
-            }
-            let scanned = Aggregator.scan(cache: &cache, progress: progress)
-            let shouldPrune = await MainActor.run(body: { Date().timeIntervalSince(self.lastPruneAt) > 3600 })
-            if shouldPrune {
-                cache.pruneMissingEntries()
-                await MainActor.run { [weak self] in self?.lastPruneAt = Date() }
-            }
-            if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
-                FileHandle.standardError.write(Data(String(format: "DBG phase2 %.1fs files=%d\n",
-                    Date().timeIntervalSince(t0), scanned.statuses.reduce(0) { $0 + $1.files }).utf8))
-            }
-            let all = Aggregator.summarizeAll(buckets: scanned.buckets, pricing: pricing, statuses: scanned.statuses)
-            // 落盘后释放内存中的全量分桶缓存（约 150-200MB），下次从磁盘按需加载
-            if cache.dirty {
-                var mutable = cache
-                mutable.dirty = false
-                let snapshot = mutable
-                Config.saveQueue.async { snapshot.save() }
-            }
-            CacheStore.lock.withLock { CacheStore.cache = nil }
-            // 扫描会把分桶缓存撑到上百 MB；释放后主动把空闲页还给系统，
-            // 否则 malloc 会留着一大块不交回（RSS 长期偏高）。
-            malloc_zone_pressure_relief(nil, 0)
-            let todayTotal = all[.today]?.counts.total ?? 0
-            let fileTotal = scanned.statuses.reduce(0) { $0 + $1.files }
-            // 体检要遍历 1.5 万桶约 6 遍，放在后台算，别卡主线程
-            let issues = DataCheck.run(buckets: scanned.buckets, statuses: scanned.statuses)
+            let all = Aggregator.summarizeAll(buckets: scanned.buckets, pricing: pricing,
+                                              statuses: scanned.statuses, now: now)
+            let issues = DataCheck.run(buckets: scanned.buckets, statuses: scanned.statuses, now: now)
                 + DataCheck.pricingIssues(buckets: scanned.buckets, pricing: pricing)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.summariesByRange = all
+            await MainActor.run {
+                guard !concurrentWrite, L10n.isEnglish == english, Calendar.current.isDateInToday(now),
+                      zone == TimeZone.current.identifier else {
+                    self.refreshRequested = true
+                    self.finishRefresh(now, pruned: shouldPrune)
+                    return
+                }
                 self.lastBuckets = scanned.buckets
                 self.lastPricing = pricing
-                self.loadHarnessIcons()
-                self.lastScan = Date()
-                self.scanning = false
-                self.scanStartedAt = nil
-                self.scanProgress = nil
-                self.lastFileTotal = fileTotal
-                self.updateRate(todayTotal: todayTotal, at: Date())
-                self.evaluateBudget()
-                self.hasPublishedData = true
-                self.lastFullScanAt = Date()
-                // 值没变就不重新赋值：@Published 每次赋值都会让坞和设置页整树重绘
+                self.lastSessions = sessions ?? SessionIndex()
+                self.lastFullScanAt = now
+                self.lastFileTotal = scanned.statuses.reduce(0) { $0 + $1.files }
+                self.refreshKey = complete ? savedKey : nil
+                self.filteredCache = nil
+                self.summariesByRange = all
+                self.updateRate(todayTotal: all[.today]?.counts.total ?? 0, at: now)
                 if self.dataIssues != issues { self.dataIssues = issues }
+                if complete {
+                    SummaryCache.save(all, at: now, pricing: pricing)
+                } else {
+                    self.burstMonitor = UsageBurstMonitor()
+                }
+                self.finishRefresh(now, pruned: shouldPrune)
             }
+        }
+    }
+
+    private func finishRefresh(_ now: Date, pruned: Bool) {
+        if pruned { lastPruneAt = now }
+        if startServices, !refreshRequested, hasCompleteSnapshot {
+            evaluateBudget()
+            evaluateBurst(at: now)
+        }
+        lastScan = now
+        scanning = false
+        scanStartedAt = nil
+        scanProgress = nil
+        if refreshRequested {
+            refreshRequested = false
+            refresh()
         }
     }
 }

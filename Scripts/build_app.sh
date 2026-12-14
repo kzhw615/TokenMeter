@@ -1,9 +1,13 @@
 #!/bin/bash
 # 构建 TokenMeter.app（菜单栏应用）与 tokenmeter CLI
-# 用法: ./Scripts/build_app.sh [版本号]   （默认 0.1.0）
+# 用法: ./Scripts/build_app.sh [版本号]   （默认读取仓库根目录的 VERSION）
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="${1:-0.1.0}"
+VERSION="${1:-$(<VERSION)}"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "版本号应为三段数字，例如 0.21.8" >&2
+    exit 1
+fi
 
 echo "==> swift build -c release"
 swift build -c release

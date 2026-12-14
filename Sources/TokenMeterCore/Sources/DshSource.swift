@@ -7,94 +7,82 @@ public struct DshSource: UsageSource {
     public var displayName: String { "DSH" }
     public var enabledByDefault: Bool { true }
 
-    public init() {}
+    private let directory: String
+    private static let revision = 1
+
+    public init(baseDir: String? = nil) { directory = baseDir ?? "~/.dsh/sessions" }
 
     public func logFiles() -> [String] {
-        SourcePaths.files(under: ["~/.dsh/sessions"], suffixes: [".zstd", ".jsonl"])
+        SourcePaths.files(under: [directory], suffixes: [".zstd", ".jsonl"])
     }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
         let files = logFiles()
-        let hasZstd = Zstd.zstdPath() != nil
-        let builder = BucketBuilder(tool: "DSH")
-        var note: String?
-        var toFullParse: [String] = []
+        let builder = BucketBuilder(tool: displayName)
         let prints = SourcePaths.parallelFingerprints(files)
-
+        var jobs: [(path: String, size: Int64, mtime: Double, old: ScanCache.Entry?)] = []
+        var failed = 0
         for (i, path) in files.enumerated() {
-            if !hasZstd && path.hasSuffix(".zstd") {
-                note = "未找到 zstd 可执行文件，压缩会话日志已跳过"
+            let old = cache.entries[path].flatMap { $0.parserRevision == Self.revision ? $0 : nil }
+            guard let fp = prints[i] else {
+                failed += 1
+                if let saved = cache.entries[path] { builder.merge(saved.buckets) }
                 ScanProgressReporter.current?.bump()
                 continue
             }
-            // 压缩日志：按 zstd 帧边界增量解析，避免每次解压整个文件（活跃会话可达数 MB）
-            // 活跃文件一直在增长：不能要求指纹完全一致，只要求「比上次更大」（append-only）。
-            // 注意必须是严格大于：等于时文件没变，下面的指纹命中分支就能直接返回。
-            // 写成 >= 会让每个未变化的 .zstd 都先走一次 lastFrameStart（读尾部 4MB +
-            // 复制成 [UInt8]），实测 99 个全部命中缓存的文件白花 126ms / 130MB IO。
-            if path.hasSuffix(".zstd"),
-               let entry = cache.cachedEntry(path: path),
-               entry.offset > 0,
-               let cur = prints[i],
-               cur.size > entry.size,
-               let boundary = Zstd.lastFrameStart(path: path),
-               boundary > entry.offset {
-                let dbg = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
-                if dbg { FileHandle.standardError.write(Data("    [dsh] incremental offset=\(entry.offset) boundary=\(boundary) gap=\(boundary-entry.offset)\n".utf8)) }
-                if let tail = Zstd.decompressRange(path: path, from: entry.offset, to: boundary) {
-                    let parsed = parseWithModel(data: tail, path: path, initialModel: entry.lastModel)
-                    let merged = mergeBuckets(entry.buckets, parsed.buckets)
-                    cache.update(path: path, buckets: merged, offset: boundary, lastModel: parsed.model)
-                    builder.merge(merged)
-                    ScanProgressReporter.current?.bump()
-                    continue
-                }
-            }
-            if let fp = prints[i], let cached = cache.cachedBuckets(path: path, size: fp.size, mtime: fp.mtime) {
+            if let old, old.size == fp.size, old.mtime == fp.mtime {
+                builder.merge(old.buckets)
                 ScanProgressReporter.current?.bump()
-                builder.merge(cached)
                 continue
             }
-            toFullParse.append(path)
+            jobs.append((path, fp.size, fp.mtime, old))
         }
 
-        let dbg = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
-        BoundedParallel.chunkedMap(toFullParse, chunkSize: 8, transform: { path -> (buckets: [UsageBucket], offset: Int64, model: String?)? in
-            if dbg {
-                FileHandle.standardError.write(Data("    [dsh] FULL \(path.split(separator: "/").last ?? "")\n".utf8))
-            }
+        BoundedParallel.chunkedMap(jobs, chunkSize: 8, transform: { job in
             defer { ScanProgressReporter.current?.bump() }
-            if path.hasSuffix(".zstd") {
-                let size = ScanCache.fingerprint(path: path)?.size ?? 0
-                let parsed: (buckets: [UsageBucket], model: String?)
-                if size > 16 * 1024 * 1024 {
-                    parsed = self.parseZstdStreaming(path: path)
-                } else {
-                    guard let data = Zstd.decompress(path: path) else { return nil }
-                    parsed = self.parseWithModel(data: data, path: path, initialModel: nil)
-                }
-                let offset = Zstd.lastFrameStart(path: path) ?? 0
-                return (parsed.buckets, offset, parsed.model)
+            return read(path: job.path, size: job.size, mtime: job.mtime, old: job.old)
+        }, handle: { job, result in
+            if let result {
+                cache.put(result, for: job.path)
+                builder.merge(result.buckets)
             } else {
-                let local = self.parseFile(path: path)
-                return (local, 0, nil)
+                // 解压失败时不提交已输出的半份内容，也不缓存空结果。下次仍会重试。
+                if let saved = cache.entries[job.path] { builder.merge(saved.buckets) }
+                failed += 1
             }
-        }, handle: { path, result in
-            guard let result else { return }
-            cache.store(path: path, buckets: result.buckets, offset: result.offset, lastModel: result.model)
-            builder.merge(result.buckets)
         })
-        return ScanResult(buckets: builder.buckets, files: files.count, note: note)
+        let note = failed == 0 ? nil : (Zstd.zstdPath() == nil
+            ? "未找到 zstd，压缩会话暂未更新" : "\(failed) 份 DSH 日志未能更新，将重试")
+        return ScanResult(buckets: builder.buckets, files: files.count, note: note,
+                          failedFiles: failed, sessionPaths: files)
     }
 
-    /// 合并两组桶（增量解析：旧桶 + 新增桶）
-    private func mergeBuckets(_ old: [UsageBucket], _ new: [UsageBucket]) -> [UsageBucket] {
-        guard !old.isEmpty else { return new }
-        guard !new.isEmpty else { return old }
-        let builder = BucketBuilder(tool: "DSH")
-        builder.merge(old)
-        builder.merge(new)
-        return builder.buckets
+    /// 已提交的桶只覆盖 [0, offset)。若帧尾有跨帧的半行，下一轮从头读，避免保存日志原文。
+    private func read(path: String, size: Int64, mtime: Double, old: ScanCache.Entry?) -> ScanCache.Entry? {
+        let builder = makeBuilder(path: path)
+        let state = ParseState(builder: builder)
+        var offset: Int64 = 0
+        if path.hasSuffix(".zstd") {
+            if let old, size > old.size, old.offset > 0, old.offset <= old.size,
+               let digest = old.tailDigest, ScanCache.tailDigest(path: path, at: old.offset) == digest {
+                offset = old.offset
+                builder.merge(old.buckets)
+                state.currentModel = old.lastModel ?? "unknown"
+            }
+            guard let end = Zstd.completeFrameEnd(path: path, from: offset, through: size) else { return nil }
+            if end > offset {
+                guard let endedOnNewline = Zstd.streamFrames(path: path, from: offset, to: end,
+                                                             where: Self.needsLine, state.consume) else { return nil }
+                offset = endedOnNewline ? end : 0
+            }
+        } else {
+            guard let reader = LineReader(path: path, offset: 0, endOffset: UInt64(size)) else { return nil }
+            reader.forEachLine(where: Self.needsLine, state.consume)
+            guard reader.readSucceeded else { return nil }
+        }
+        return ScanCache.Entry(size: size, mtime: mtime, buckets: builder.buckets,
+                               offset: offset, lastModel: state.currentModel, parserRevision: Self.revision,
+                               tailDigest: ScanCache.tailDigest(path: path, at: offset))
     }
 
     private func makeBuilder(path: String) -> BucketBuilder {
@@ -107,13 +95,12 @@ public struct DshSource: UsageSource {
     }
 
     public func parseFile(path: String) -> [UsageBucket] {
-        let builder = makeBuilder(path: path)
-        guard let reader = LineReader(path: path) else { return [] }
-        let state = ParseState(builder: builder)
-        state.currentModel = firstModel(path: path) ?? "unknown"
-        reader.forEachLine(where: { Self.needsLine($0) }) { state.consume($0) }
-        state.flush()
-        return builder.buckets
+        verifiedFile(path: path)?.buckets ?? []
+    }
+
+    func verifiedFile(path: String) -> ScanCache.Entry? {
+        guard let fp = ScanCache.currentFingerprint(path: path) else { return nil }
+        return read(path: path, size: fp.size, mtime: fp.mtime, old: nil)
     }
 
     /// 会话是否仍在推进：解析最新会话日志尾部最后一条生命周期事件。
@@ -185,6 +172,10 @@ public struct DshSource: UsageSource {
             }
         }
         guard let target = newest else { return nil }
+        return isTaskRunning(now: now, target: target)
+    }
+
+    static func isTaskRunning(now: Date, target: (path: String, mtime: Date)) -> Bool? {
         let silent = now.timeIntervalSince(target.mtime)
         let lockPath = (target.path as NSString).deletingLastPathComponent + "/session.lock"
         let lockHeld = isSessionLockHeld(lockPath: lockPath)
@@ -251,56 +242,6 @@ public struct DshSource: UsageSource {
         return try? fh.readToEnd()
     }
 
-    private func parseZstdStreaming(path: String) -> (buckets: [UsageBucket], model: String?) {
-        let builder = makeBuilder(path: path)
-        let state = ParseState(builder: builder)
-        let ok = Zstd.forEachDecompressedLine(path: path, where: { Self.needsLine($0) }) { line in
-            state.consume(line)
-        }
-        if !ok, let data = Zstd.decompress(path: path) {
-            return parseWithModel(data: data, path: path, initialModel: nil)
-        }
-        state.flush()
-        return (builder.buckets, state.currentModel)
-    }
-
-    private func parse(data: Data, path: String) -> [UsageBucket] {
-        parseWithModel(data: data, path: path, initialModel: nil).buckets
-    }
-
-    /// 解析并返回结束时生效的模型（增量解析时作为下文初始模型沿用）
-    private func parseWithModel(data: Data, path: String, initialModel: String?) -> (buckets: [UsageBucket], model: String?) {
-        let builder = makeBuilder(path: path)
-        let state = ParseState(builder: builder)
-        if let initialModel { state.currentModel = initialModel }
-        let lines = LineReader.split(data)
-        if initialModel == nil {
-            for line in lines where line.contains("\"model/selection\"") {
-                if let m = Self.modelFromSelection(line) { state.currentModel = m }
-                break
-            }
-        }
-        for line in lines { state.consume(line) }
-        state.flush()
-        return (builder.buckets, state.currentModel)
-    }
-
-    private func firstModel(path: String) -> String? {
-        guard let reader = LineReader(path: path) else { return nil }
-        var found: String?
-        reader.forEachLine(where: { JSONUtil.bytesContain($0, "\"model/selection\"") }) { line in
-            if found == nil, line.contains("\"model/selection\"") {
-                found = Self.modelFromSelection(line)
-            }
-        }
-        return found
-    }
-
-    private static func modelFromSelection(_ line: String) -> String? {
-        guard let o = JSONUtil.object(line), let data = JSONUtil.dict(o, "data") else { return nil }
-        return JSONUtil.string(data, "model")
-    }
-
     /// 字节层谓词：这行是否可能影响解析结果（跳过无关行的 UTF-8 解码）
     static func needsLine(_ buf: UnsafeRawBufferPointer) -> Bool {
         JSONUtil.bytesContain(buf, "\"usage\"") || JSONUtil.bytesContain(buf, "\"model/selection\"")
@@ -313,18 +254,13 @@ public struct DshSource: UsageSource {
         init(builder: BucketBuilder) { self.builder = builder }
 
         func consume(_ line: String) {
-            if line.contains("\"model/selection\"") {
-                if let o = JSONUtil.object(line), let data = JSONUtil.dict(o, "data"),
-                   let m = JSONUtil.string(data, "model") {
-                    currentModel = m
-                }
+            guard let o = JSONUtil.object(line), let type = JSONUtil.string(o, "type"),
+                  let data = JSONUtil.dict(o, "data") else { return }
+            if type == "model/selection" {
+                if let m = JSONUtil.string(data, "model") { currentModel = m }
                 return
             }
-            guard line.contains("\"usage\"") else { return }
-            guard let o = JSONUtil.object(line),
-                  JSONUtil.string(o, "type") == "assistant/message",
-                  let data = JSONUtil.dict(o, "data"),
-                  let usage = JSONUtil.dict(data, "usage") else { return }
+            guard type == "assistant/message", let usage = JSONUtil.dict(data, "usage") else { return }
             let counts = TokenCounts(
                 input: JSONUtil.int(usage, "inputTokens"),
                 output: JSONUtil.int(usage, "outputTokens"),
@@ -352,7 +288,6 @@ public struct DshSource: UsageSource {
             builder.add(date: date, model: model, counts: counts)
         }
 
-        func flush() {}
     }
 
     // MARK: 调试
@@ -398,7 +333,7 @@ public struct DshSource: UsageSource {
         }
         print("lines=\(lines) containsUsage=\(containsUsage) objOK=\(objOK) typeChunk=\(typeChunk) chunkTypeUsage=\(chunkTypeUsage)")
         if let l = firstUsageLine { print("sample: \(String(l.prefix(300)))") }
-        let buckets = parse(data: data, path: path)
+        let buckets = parseFile(path: path)
         print("buckets: \(buckets.count)")
         for b in buckets.prefix(5) { print("  \(b.day) \(b.model) total=\(b.counts.total)") }
     }

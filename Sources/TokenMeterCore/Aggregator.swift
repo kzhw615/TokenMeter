@@ -39,7 +39,7 @@ public enum Aggregator {
 
     /// 诊断开关：扫描时把每个数据源耗时打到 stderr
     public nonisolated(unsafe) static var timingEnabled = false
-    /// 由 day key + hour 还原本地时间（用于时段敏感计价）
+
 
     /// 归一化模型名：去掉工具自己加的 provider 前缀。
     /// 例：WorkBuddy 把本地 provider 写成 `custom-local:deepseek-flash`，
@@ -98,11 +98,6 @@ public enum Aggregator {
         return kept.joined(separator: "-")
     }
 
-    static func bucketDate(day: String, hour: Int, calendar: Calendar) -> Date? {
-        guard let base = DayKey.date(for: day) else { return nil }
-        return calendar.date(bySettingHour: hour, minute: 0, second: 0, of: base)
-    }
-
     public static func allSources() -> [UsageSource] {
         var list: [UsageSource] = [ClaudeCodeSource(), CodexSource(), DshSource(), WorkBuddySource()]
         #if os(macOS)
@@ -119,6 +114,7 @@ public enum Aggregator {
         SourcePaths.recentOnlyCutoff = recentOnlySince
         defer { SourcePaths.recentOnlyCutoff = nil }
         let sources = allSources()
+        cache.sessionPaths.removeAll(keepingCapacity: true)
         // 进度总数由调用方通过 progress.start(total:) 传入（上次扫描的文件数），
         // 避免为了拿总数而重复遍历一遍目录
         ScanProgressReporter.current = progress
@@ -135,13 +131,15 @@ public enum Aggregator {
             let t0 = Date()
             ScanProgressReporter.current?.setLabel(source.displayName)
             let r = source.scan(cache: &cache)
+            cache.sessionPaths.append(contentsOf: r.sessionPaths)
             if Self.timingEnabled {
                 let ms = Date().timeIntervalSince(t0) * 1000
                 FileHandle.standardError.write(Data(String(format: "    %-14s %7.1f ms  files=%d\n",
                     (source.id as NSString).utf8String!, ms, r.files).utf8))
             }
             buckets.append(contentsOf: r.buckets)
-            statuses.append(SourceStatus(id: source.id, name: source.displayName, enabled: true, files: r.files, note: r.note))
+            statuses.append(SourceStatus(id: source.id, name: source.displayName, enabled: true,
+                                         files: r.files, note: r.note, failedFiles: r.failedFiles > 0 ? r.failedFiles : nil))
         }
         return (buckets, statuses)
     }
@@ -204,6 +202,8 @@ public enum Aggregator {
             var prevCost = 0.0
             var comparableCounts = TokenCounts()
             var comparableCost = 0.0
+            var unpriced = Set<String>()
+            var comparisonMissingPrices = false
         }
 
         func md(_ key: String) -> String {
@@ -213,9 +213,11 @@ public enum Aggregator {
         }
 
         var accs: [RangeAccumulator] = ranges.map { range in
-            let prevRange = range.previousDayRange(now: now, calendar: cal0)
-            let sameTimeCutoff: Int? = (range == .today) ? max(1, nowHour) : nil
+            let noFullHour = range == .today && nowHour == 0
+            let prevRange = noFullHour ? nil : range.previousDayRange(now: now, calendar: cal0)
+            let sameTimeCutoff: Int? = range == .today && !noFullHour ? nowHour : nil
             var previousLabel: String?
+            if noFullHour { previousLabel = Fmt.english ? "No full hour yet" : "暂无完整小时" }
             if let pr = prevRange {
                 let cutoffText = String(format: "%02d", sameTimeCutoff ?? 0)
                 if sameTimeCutoff != nil {
@@ -242,70 +244,40 @@ public enum Aggregator {
         var dayToolMap: [String: [String: (TokenCounts, Double)]] = [:]
         var dayModelMap: [String: [String: (TokenCounts, Double)]] = [:]
         var habitGrid = [Int64](repeating: 0, count: 168)
-        var dayDateForHabit: [String: Date?] = [:]
-        var unpriced = Set<String>()
+        var weekdays: [String: Int] = [:]
+        var quotes = BucketPricing(pricing)
+        // 数据体检仍检查原始分桶。未来日期不能进入当前汇总、预算、日历或使用习惯。
+        for b in buckets where b.day <= todayKey {
+            let quote = quotes.quote(b)
+            let model = quote.model
+            let c = quote.cost
+            let missingPrice = !quote.priced
 
-        var modelCache: [String: String] = [:]
-        var priceCache: [String: ModelPrice?] = [:]
-        var bucketDateCache: [String: Date?] = [:]
-        func priceOf(_ m: String) -> ModelPrice? {
-            if let hit = priceCache[m] { return hit }
-            let v = pricing.price(for: m)
-            priceCache[m] = v
-            return v
-        }
-        func dateOf(_ day: String, _ hour: Int, baseDayDate: Date?) -> Date? {
-            let key = day + "|" + String(hour)
-            if let hit = bucketDateCache[key] { return hit }
-            guard let base = baseDayDate else {
-                bucketDateCache[key] = nil
-                return nil
-            }
-            let d = cal0.date(bySettingHour: hour, minute: 0, second: 0, of: base)
-            bucketDateCache[key] = d
-            return d
-        }
-        func costOf(_ b: UsageBucket, _ model: String, baseDayDate: Date?) -> Double {
-            guard let p = priceOf(model) else { return 0 }
-            let date = PricingTable.hasDeepSeekOffPeak(model) ? dateOf(b.day, b.hour, baseDayDate: baseDayDate) : nil
-            return pricing.cost(for: b.counts, price: p, model: model, at: date, longContext: b.longContext)
-        }
+            if series {
+                var da = dayMapAll[b.day] ?? (TokenCounts(), 0)
+                da.counts += b.counts; da.cost += c
+                dayMapAll[b.day] = da
+                var dt = dayToolMap[b.day]?[b.tool] ?? (TokenCounts(), 0)
+                dt.0 += b.counts; dt.1 += c
+                dayToolMap[b.day, default: [:]][b.tool] = dt
+                var dm = dayModelMap[b.day]?[model] ?? (TokenCounts(), 0)
+                dm.0 += b.counts; dm.1 += c
+                dayModelMap[b.day, default: [:]][model] = dm
 
-        for b in buckets {
-            let model: String
-            if let hit = modelCache[b.model] {
-                model = hit
-            } else {
-                let m = Self.normalizedModel(b.model)
-                modelCache[b.model] = m
-                model = m
-            }
-            let dayDate = dayDateForHabit[b.day] ?? {
-                let v = DayKey.date(for: b.day)
-                dayDateForHabit[b.day] = v
-                return v
-            }()
-            let c = costOf(b, model, baseDayDate: dayDate)
-            if priceOf(model) == nil { unpriced.insert(model) }
-
-            var da = dayMapAll[b.day] ?? (TokenCounts(), 0)
-            da.counts += b.counts; da.cost += c
-            dayMapAll[b.day] = da
-            var dt = dayToolMap[b.day]?[b.tool] ?? (TokenCounts(), 0)
-            dt.0 += b.counts; dt.1 += c
-            dayToolMap[b.day, default: [:]][b.tool] = dt
-            var dm = dayModelMap[b.day]?[model] ?? (TokenCounts(), 0)
-            dm.0 += b.counts; dm.1 += c
-            dayModelMap[b.day, default: [:]][model] = dm
-
-            if let date = dayDate {
-                let wd = (cal0.component(.weekday, from: date) - 1 + 7) % 7
-                habitGrid[wd * 24 + b.hour] += b.counts.total
+                if weekdays[b.day] == nil {
+                    weekdays[b.day] = quotes.date(for: b.day).map { cal0.component(.weekday, from: $0) - 1 } ?? -1
+                }
+                if let wd = weekdays[b.day], wd >= 0, (0..<24).contains(b.hour) {
+                    habitGrid[wd * 24 + b.hour] += b.counts.total
+                }
             }
 
             for idx in accs.indices {
                 // 上一周期累计（环比）
                 if let pr = accs[idx].prevRange, b.day >= pr.start && b.day <= pr.end {
+                    if missingPrice, b.hour < (accs[idx].sameTimeCutoff ?? 24) {
+                        accs[idx].comparisonMissingPrices = true
+                    }
                     if let cut = accs[idx].sameTimeCutoff {
                         if b.hour < cut {
                             accs[idx].prevCounts += b.counts
@@ -324,6 +296,10 @@ public enum Aggregator {
 
                 if let startKey = accs[idx].startKey, b.day < startKey { continue }
                 if let endKey = accs[idx].endKey, b.day > endKey { continue }
+                if missingPrice {
+                    accs[idx].unpriced.insert(model)
+                    if b.hour < (accs[idx].sameTimeCutoff ?? 24) { accs[idx].comparisonMissingPrices = true }
+                }
 
                 accs[idx].counts += b.counts
                 accs[idx].cost += c
@@ -364,8 +340,7 @@ public enum Aggregator {
         }
 
         // 全量历史序列（与范围无关，只计算一次）。
-        // series=false 时整段跳过：调用方若随后会用上一轮的完整序列覆盖这些字段
-        // （App 阶段一只出「今天/昨天」，趋势/日历一律沿用旧值），构建它们就是纯浪费。
+        // 冷启动预览和终端简报只需要所选范围，跳过全量历史序列。
         var trend: [DayStat] = []
         var trendByTool: [DayStack] = []
         var trendByModel: [DayStack] = []
@@ -413,7 +388,6 @@ public enum Aggregator {
             calendarByTool = calendarDays.map { stack(dayToolMap, day: $0.day) }
             calendarByModel = calendarDays.map { stack(dayModelMap, day: $0.day) }
         }
-        let unpricedList = Array(unpriced).sorted()
 
         var out: [RangeKind: Summary] = [:]
         out.reserveCapacity(accs.count)
@@ -508,10 +482,11 @@ public enum Aggregator {
                 projects: projects,
                 hours: hours,
                 hoursMode: hoursMode,
-                unpricedModels: unpricedList,
+                unpricedModels: acc.unpriced.sorted(),
                 sourceStatuses: statuses,
                 previousCounts: acc.prevRange == nil ? nil : acc.prevCounts,
                 previousCost: acc.prevRange == nil ? nil : acc.prevCost,
+                comparisonMissingPrices: acc.prevRange == nil ? nil : acc.comparisonMissingPrices,
                 previousLabel: acc.previousLabel,
                 comparableCounts: acc.sameTimeCutoff == nil ? nil : acc.comparableCounts,
                 comparableCost: acc.sameTimeCutoff == nil ? nil : acc.comparableCost,

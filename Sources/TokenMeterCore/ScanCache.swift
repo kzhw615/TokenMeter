@@ -13,26 +13,69 @@ public struct ScanCache: Codable, Sendable {
         public var lastModel: String?
         /// 增量解析时沿用的去重签名（Codex 相邻重复 total_token_usage 去重）
         public var lastTotalSig: String?
+        /// 分源迁移，避免新解析逻辑使无关的几千个缓存项失效。
+        public var parserRevision: Int?
+        public var threadID: String?
+        public var parentID: String?
+        public var project: String?
+        /// 对文件标识和已消费前缀的多处样本做摘要，检测常见轮换或重写。
+        public var tailDigest: UInt64?
         public init(size: Int64, mtime: Double, buckets: [UsageBucket], offset: Int64 = 0,
-                    lastModel: String? = nil, lastTotalSig: String? = nil) {
+                    lastModel: String? = nil, lastTotalSig: String? = nil,
+                    parserRevision: Int? = nil, threadID: String? = nil, parentID: String? = nil, project: String? = nil,
+                    tailDigest: UInt64? = nil) {
             self.size = size
             self.mtime = mtime
             self.buckets = buckets
             self.offset = offset
             self.lastModel = lastModel
             self.lastTotalSig = lastTotalSig
+            self.parserRevision = parserRevision
+            self.threadID = threadID
+            self.parentID = parentID
+            self.project = project
+            self.tailDigest = tailDigest
         }
     }
     public var version: Int = 9   // v9: 支持 Codex 重复 token_count 去重与 >272K 长上下文分桶标记，旧缓存需重建
+    /// 分桶只保存本地日期和小时，跨时区后需要从日志的原始时间戳重建。
+    var timeZone: String? = TimeZone.current.identifier
     public var entries: [String: Entry] = [:]
     /// 本次会话是否有新解析（决定是否值得写回磁盘），不持久化
     public var dirty: Bool = false
+    var changedPaths = Set<String>()
+    var diskState: CacheDiskState?
+    /// 仅在本轮检测保存时发生的并发合并。跨轮比较使用稳定的磁盘指纹。
+    public private(set) var snapshotID = UUID()
+    public struct Revision: Equatable, Sendable {
+        var base: CacheDiskState.Stamp?
+        var delta: CacheDiskState.Stamp?
+        var transient: UUID?
+    }
+    public var revision: Revision {
+        Revision(base: diskState?.base, delta: diskState?.delta, transient: diskState == nil ? snapshotID : nil)
+    }
+    var sessionPaths: [String] = []
+
+    /// 同进程的快速复用判断。即使文件总数未变，移出和恢复的文件也可能命中不同的旧缓存。
+    /// 分桶来自字典，遍历顺序不稳定。摘要不落盘，不用它判断是否需要重读某个文件。
+    public func usageSignature(_ buckets: [UsageBucket]) -> Int {
+        var value = buckets.reduce(0) { $0 &+ $1.hashValue }
+        for path in sessionPaths { value &+= path.hashValue }
+        return value
+    }
+
+    /// 大型缓存只在扫描时持有。正常大小的快照可复用，省去下一次反序列化。
+    public var canKeepInMemory: Bool {
+        guard let state = diskState, let base = state.base else { return false }
+        return base.size + (state.delta?.size ?? 0) <= 32 << 20
+    }
 
     /// 线程 id → 模型名。Codex 的子智能体会话文件不记录模型，
     /// 只能靠父线程继承；这里持久化映射，避免每次都重建。
     public var threadModels: [String: String]?
 
-    private enum CodingKeys: String, CodingKey { case version, entries, threadModels }
+    private enum CodingKeys: String, CodingKey { case version, entries, threadModels, timeZone }
 
     public init() {}
 
@@ -42,22 +85,27 @@ public struct ScanCache: Codable, Sendable {
     }()
     public static var url: URL { cacheDir.appendingPathComponent("scan-v1.json") }
 
-    public static func load() -> ScanCache {
-        guard let data = try? Data(contentsOf: url),
-              let c = try? JSONDecoder().decode(ScanCache.self, from: data),
-              // v5+ 兼容：会话维度是从缓存分桶现场派生的，不进缓存结构，
-              // 因此升级不会触发全量重建
-              c.version >= 9 else { return ScanCache() }
-        return c
+    static func tailDigest(path: String, at offset: Int64) -> UInt64? {
+        guard offset > 0, let file = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? file.close() }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        var hash = UInt64(14695981039346656037) ^ inode
+        // 小文件完整覆盖。大日志最多读 12 KiB，保留增量扫描的成本上界。
+        let length: Int64 = offset <= 12288 ? offset : 4096
+        let positions = length == offset ? [0] : [0, (offset - length) / 2, offset - length]
+        for position in positions {
+            guard (try? file.seek(toOffset: UInt64(position))) != nil,
+                  let data = try? file.read(upToCount: Int(length)), data.count == length else { return nil }
+            hash = data.reduce(hash) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        }
+        return hash
     }
 
-    public func save() {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: Self.cacheDir, withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        if let data = try? enc.encode(self) {
-            try? data.write(to: Self.url, options: .atomic)
-        }
+    mutating func put(_ entry: Entry, for path: String) {
+        entries[path] = entry
+        changedPaths.insert(path)
+        dirty = true
     }
 
     /// SQLite 库的指纹：db 本身 + 同名 `-wal`。
@@ -78,13 +126,17 @@ public struct ScanCache: Codable, Sendable {
 
     public mutating func store(dbPath: String, buckets: [UsageBucket]) {
         guard let fp = Self.dbFingerprint(path: dbPath) else { return }
-        entries[dbPath] = Entry(size: fp.size, mtime: fp.mtime, buckets: buckets)
-        dirty = true
+        put(Entry(size: fp.size, mtime: fp.mtime, buckets: buckets), for: dbPath)
     }
 
     public static func fingerprint(path: String) -> (size: Int64, mtime: Double)? {
         // 目录遍历时已经拿到属性就直接用，省掉一次 stat（7000 文件能省 20~40ms）
         if let cached = SourcePaths.cachedAttr(path) { return cached }
+        return currentFingerprint(path: path)
+    }
+
+    /// 不经过枚举缓存，用于独立重算和读前/读后核对。
+    static func currentFingerprint(path: String) -> (size: Int64, mtime: Double)? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
               let size = attrs[.size] as? Int64 ?? (attrs[.size] as? NSNumber)?.int64Value,
               let mtime = attrs[.modificationDate] as? Date else { return nil }
@@ -116,15 +168,15 @@ public struct ScanCache: Codable, Sendable {
         // （历史上曾因 App 与 CLI 并发写半成品缓存导致空桶被当有效缓存，现已用串行落盘 + 全量原子写修复）
 
         guard let fp = Self.fingerprint(path: path) else { return }
-        entries[path] = Entry(size: fp.size, mtime: fp.mtime, buckets: buckets,
-                              offset: offset, lastModel: lastModel, lastTotalSig: lastTotalSig)
-        dirty = true
+        put(Entry(size: fp.size, mtime: fp.mtime, buckets: buckets,
+                  offset: offset, lastModel: lastModel, lastTotalSig: lastTotalSig), for: path)
     }
 
     /// 丢掉某个文件的缓存条目，强制下次重新解析。
     /// 用于「解析逻辑升级了，但文件本身没变」的情况——否则会一直用旧结果。
     public mutating func dropEntry(path: String) {
         guard entries.removeValue(forKey: path) != nil else { return }
+        changedPaths.insert(path)
         dirty = true
     }
 
@@ -133,8 +185,7 @@ public struct ScanCache: Codable, Sendable {
         let fm = FileManager.default
         let missing = entries.keys.filter { !fm.fileExists(atPath: $0) }
         guard !missing.isEmpty else { return }
-        for k in missing { entries.removeValue(forKey: k) }
-        dirty = true
+        for k in missing { dropEntry(path: k) }
     }
 
     public func cachedEntry(path: String) -> Entry? {
@@ -151,9 +202,6 @@ public struct ScanCache: Codable, Sendable {
     /// 更新条目（保留增量 offset 与解析上下文）
     public mutating func update(path: String, buckets: [UsageBucket], offset: Int64,
                                 lastModel: String? = nil, lastTotalSig: String? = nil) {
-        guard let fp = Self.fingerprint(path: path) else { return }
-        entries[path] = Entry(size: fp.size, mtime: fp.mtime, buckets: buckets,
-                              offset: offset, lastModel: lastModel, lastTotalSig: lastTotalSig)
-        dirty = true
+        store(path: path, buckets: buckets, offset: offset, lastModel: lastModel, lastTotalSig: lastTotalSig)
     }
 }

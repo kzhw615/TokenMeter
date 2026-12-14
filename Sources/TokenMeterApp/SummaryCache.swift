@@ -9,8 +9,9 @@ import TokenMeterCore
 /// 两阶段刷新时还会闪成不完整的数据。把最终 Summary 也缓存之后：
 ///   启动 → 立刻用上次结果渲染 → 后台照常刷新 → 有变化再替换
 enum SummaryCache {
-    // 2：toolModels / projectModels 从「前 8 个」改为全量，旧缓存要重建
-    private static let schemaVersion = 2
+    // v2 可能是近期文件的部分结果，不能作为历史依据。文件级扫描缓存独立保留。
+    private static let schemaVersion = 3
+    static let queue = DispatchQueue(label: "local.tokenmeter.summary-save", qos: .utility)
     private static var url: URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
             .appendingPathComponent("TokenMeter", isDirectory: true)
@@ -24,19 +25,26 @@ enum SummaryCache {
     private struct Payload: Codable {
         var version: Int
         var savedAt: Date
+        var timeZone: String
+        var prices: [ModelPrice]
         var summaries: [String: Summary]
     }
 
     /// 超过这个时间的缓存不再用于首屏（避免显示太旧的数据）
     private static let maxAge: TimeInterval = 24 * 3600
 
-    static func save(_ summaries: [RangeKind: Summary], at date: Date = Date()) {
+    static func save(_ summaries: [RangeKind: Summary], at date: Date = Date(), pricing: PricingTable = .load()) {
+        guard RangeKind.allCases.allSatisfy({
+            guard let s = summaries[$0] else { return false }
+            return s.calendarDays != nil && !s.sourceStatuses.contains(where: \.hasReadFailure)
+        }) else { return }
         var map: [String: Summary] = [:]
         for (k, v) in summaries { map[k.rawValue] = v }
-        let payload = Payload(version: schemaVersion, savedAt: date, summaries: map)
+        let payload = Payload(version: schemaVersion, savedAt: date, timeZone: TimeZone.current.identifier,
+                              prices: pricing.prices, summaries: map)
         // 编码 + 写盘放到后台：1.3MB 的 JSON 编码在主线程会造成可感知的卡顿
         let target = url
-        DispatchQueue.global(qos: .utility).async {
+        queue.async {
             let enc = JSONEncoder()
             enc.dateEncodingStrategy = .iso8601
             guard let data = try? enc.encode(payload) else { return }
@@ -44,23 +52,28 @@ enum SummaryCache {
         }
     }
 
-    static func load(now: Date = Date()) -> (summaries: [RangeKind: Summary], savedAt: Date)? {
+    static func load(now: Date = Date(), pricing: PricingTable = .load()) -> (summaries: [RangeKind: Summary], savedAt: Date)? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         guard let payload = try? dec.decode(Payload.self, from: data),
               payload.version == schemaVersion,
+              payload.prices == pricing.prices,
+              payload.timeZone == TimeZone.current.identifier,
+              payload.savedAt <= now,
               Calendar.current.isDate(payload.savedAt, inSameDayAs: now),
               now.timeIntervalSince(payload.savedAt) < maxAge else { return nil }
         var out: [RangeKind: Summary] = [:]
         for (k, v) in payload.summaries {
             if let r = RangeKind(rawValue: k) { out[r] = v }
         }
-        return out.isEmpty ? nil : (out, payload.savedAt)
+        guard RangeKind.allCases.allSatisfy({ out[$0]?.calendarDays != nil }) else { return nil }
+        return (out, payload.savedAt)
     }
 
     static func clear() {
-        try? FileManager.default.removeItem(at: url)
+        let target = url
+        queue.sync { try? FileManager.default.removeItem(at: target) }
     }
 }
 #endif

@@ -1,0 +1,178 @@
+"""End-to-end CLI regression tests for macOS. Only synthetic files in a temporary HOME."""
+import argparse
+import csv
+from datetime import datetime, timedelta, timezone
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+def line(value):
+    return json.dumps(value, separators=(",", ":")) + "\n"
+
+
+def usage(at, amount, cached=0):
+    record = {"input_tokens": amount, "cached_input_tokens": cached, "output_tokens": 0}
+    return line({
+        "timestamp": at.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "type": "event_msg",
+        "payload": {"type": "token_count", "info": {"last_token_usage": record}},
+    })
+
+
+class CLITests(unittest.TestCase):
+    def call(self, *args, status=0):
+        p = subprocess.run([binary, *args], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, status, p.stderr)
+        return p.stdout
+
+    def result(self, *args):
+        return json.loads(self.call(*args, "--json"))
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="tokenmeter-cli-")
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name).resolve()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("TOKENMETER_")}
+        self.env.update(HOME=str(self.home), CFFIXED_USER_HOME=str(self.home),
+                        TOKENMETER_CODEX_DIR=str(self.home / ".codex"))
+        self.assertEqual(self.result("report", "-r", "all", "--no-cache")["requests"], 0)
+        self.cache = self.home / "Library/Caches/TokenMeter/scan-v1.json"
+        self.delta = self.cache.with_suffix(".json.changes")
+        pricing = self.home / "Library/Application Support/TokenMeter/pricing.json"
+        pricing.parent.mkdir(parents=True, exist_ok=True)
+        pricing.write_text(line({"prices": [
+            {"pattern": "qwen", "input": 0.4, "output": 0},
+            {"pattern": "qwen-new", "input": 9, "output": 0, "cacheRead": 1},
+        ]}))
+        self.now = datetime.now().astimezone()
+        self.quiet = time.time() - 300
+
+    def codex(self, name, project, amount, cached=0, days=0):
+        folder = self.home / ".codex/sessions"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"rollout-{name}.jsonl"
+        meta = {"model": "qwen-new", "id": f"test-secret-{name}", "cwd": f"/tmp/{project}"}
+        path.write_text(line({"type": "session_meta", "payload": meta}) +
+                        usage(self.now - timedelta(days=days), amount, cached))
+        t = self.quiet - days * 86400
+        os.utime(path, (t, t))
+        return path
+
+    def test_reports_and_filters(self):
+        self.codex("one", "alpha", 100, cached=35)
+        self.codex("two", "private-project", 200)
+        self.codex("history", "alpha", 700, days=8)
+        wb = self.home / ".workbuddy/projects/alpha/sample.jsonl"
+        wb.parent.mkdir(parents=True)
+        wb.write_text(line({"timestamp": int(self.now.timestamp() * 1000),
+                            "providerData": {"model": "qwen-new", "usage": {"inputTokens": 400}}}))
+        flags = ["-r", "7d", "--tool", "Codex", "--project", "alpha", "--exclude-cache"]
+        selected = self.result("report", *flags)
+        changes = self.result("insights", *flags, "-n", "1")
+        ranking = self.result("sessions", *flags, "--by-tokens", "-n", "1")
+        self.assertEqual(selected["counts"]["input"], 65)
+        self.assertAlmostEqual(selected["cost"], 0.000620)
+        self.assertAlmostEqual(changes["total"]["cost"], selected["cost"])
+        self.assertAlmostEqual(changes["cache"]["netSaving"], 0.000280)
+        self.assertAlmostEqual(changes["comparison"]["delta"], selected["cost"] - 0.006300)
+        self.assertEqual(changes["projects"][0]["name"], "alpha")
+        self.assertEqual(changes["total"]["tokens"], 65)
+        self.assertEqual(ranking["sessionCount"], 1)
+        self.assertFalse(ranking["byCost"])
+        self.assertEqual(ranking["sessions"][0]["usage"]["tokens"], 65)
+        self.assertEqual(ranking["attributedTokens"], ranking["totalTokens"])
+        self.assertEqual(self.result("sessions", "-r", "all")["totalTokens"], 1400)
+        for result in (selected, changes, ranking):
+            text = json.dumps(result)
+            for hidden in ("test-secret", str(self.home), "private-project"):
+                self.assertNotIn(hidden, text)
+        csv_data = self.call("export", *flags)
+        rows = list(csv.reader(io.StringIO(csv_data.lstrip("\ufeff"))))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][1:9], ["Codex", "qwen-new", "alpha", "65", "0", "35", "0", "65"])
+        self.assertAlmostEqual(float(rows[1][9]), selected["cost"])
+        self.assertNotIn("private-project", self.call("top", *flags))
+
+    def test_verify_detects_equal_total_different_components_without_writing(self):
+        path = self.codex("one", "alpha", 100)
+        self.assertEqual(self.result("report", "-r", "all")["requests"], 1)
+        with path.open("a") as output:
+            output.write(usage(self.now, 200))
+        os.utime(path, (self.quiet, self.quiet))
+        self.assertEqual(self.result("report", "-r", "all")["counts"]["input"], 300)
+        deep = ("verify", "--deep", "-n", "1")
+        self.assertEqual(self.result(*deep)["verification"]["checked"], 1)
+        patch = json.loads(self.delta.read_bytes())
+        counts = next(iter(patch["entries"].values()))["buckets"][0]["counts"]
+        counts["input"] -= 1
+        counts["output"] += 1
+        self.delta.write_text(json.dumps(patch))
+
+        def snapshot():
+            return [(p.read_bytes(), p.stat().st_mtime_ns) for p in (self.cache, self.delta)]
+
+        before = snapshot()
+        result = self.result(*deep)
+        diff = result["verification"]["differences"]
+        self.assertEqual(len(diff), 1)
+        self.assertEqual(diff[0]["cached"]["counts"]["input"], 299)
+        self.assertEqual(diff[0]["recomputed"]["counts"]["input"], 300)
+        self.assertNotIn(str(self.home), json.dumps(result))
+        self.assertEqual(before, snapshot())
+        self.call("verify", "--deep", "--no-cache", status=2)
+
+    def test_watch_keeps_old_files_between_iterations(self):
+        self.codex("recent", "alpha", 100)
+        self.codex("older", "alpha", 700, days=8)
+        with subprocess.Popen([binary, "watch", "-r", "all", "--interval", "0.15"],
+                              env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:
+            try:
+                p.communicate(timeout=1.5)
+                self.fail("watch exited early")
+            except subprocess.TimeoutExpired:
+                p.terminate()
+                out, _ = p.communicate(timeout=5)
+        totals = [s for s in out.splitlines() if "总用量" in s]
+        self.assertGreaterEqual(len(totals), 2)
+        self.assertTrue(all("800 tokens" in s for s in totals), totals)
+
+    def test_incomplete_export_does_not_overwrite_existing_file(self):
+        self.codex("first", "alpha", 100)
+        broken = self.home / ".dsh/sessions/example/one/session.jsonl.zstd"
+        broken.parent.mkdir(parents=True)
+        broken.write_bytes(b"invalid-frame")
+        target = self.home / "result.csv"
+        target.write_text("original")
+        self.call("export", "-r", "all", "--out", target, status=1)
+        self.assertEqual(target.read_text(), "original")
+        self.call("export", "-r", "all", "--tool", "Codex", "--out", target)
+        self.assertIn(",alpha,100,", target.read_text())
+
+    def test_invalid_filter_cannot_silently_expand_export(self):
+        self.codex("first", "alpha", 100)
+        output = self.home / "must-not-exist.csv"
+        for options in (["--projects", "alpha"], ["--project"], ["-r", "typo"], ["--tool", "-r", "7d"]):
+            self.call("export", "--out", output, *options, status=2)
+            self.assertFalse(output.exists())
+
+    def test_future_log_is_diagnosed_but_not_billed_today(self):
+        self.codex("today", "alpha", 100)
+        self.codex("later", "tomorrow", 700, days=-1)
+        self.assertEqual(self.result("report")["counts"]["input"], 100)
+        self.assertEqual(self.result("insights")["total"]["tokens"], 100)
+        self.assertEqual(self.result("sessions")["totalTokens"], 100)
+        self.assertNotIn("tomorrow", self.call("export"))
+        self.assertIn("未来日期", self.call("verify"))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=Path(__file__).resolve().parents[1] / ".build/release/tokenmeter")
+    binary = parser.parse_args().binary.resolve(strict=True)
+    unittest.main(argv=[__file__], verbosity=2)

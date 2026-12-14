@@ -619,6 +619,8 @@ final class StatusBarController: NSObject {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel?.isVisible == true else { return event }
+            // 让明细、小票、保存弹窗和设置窗口优先处理自己的按键。
+            guard event.window === self.panel else { return event }
             if event.keyCode == 53 {              // Esc
                 self.hidePanel()
                 return nil

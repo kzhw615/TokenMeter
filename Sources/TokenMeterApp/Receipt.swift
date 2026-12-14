@@ -28,6 +28,8 @@ struct ReceiptData {
     var output: Int64
     var cacheRead: Int64
     var total: Int64
+    var includeCache: Bool
+    var filtered: Bool
     var cacheHitRate: Double
     var streakDays: Int
     var activeDays: Int
@@ -130,7 +132,7 @@ struct ReceiptData {
     init(summary s: Summary, now: Date = Date(), calendar: Calendar = .current,
          startOverride: String? = nil, topModelsPerTool: Int = .max,
          customStart: String? = nil, customEnd: String? = nil,
-         presetRange: RangeKind? = nil) {
+         presetRange: RangeKind? = nil, scope: UsageScope = UsageScope()) {
         let historyDays = s.calendarDays ?? s.days
         let earliestKey = historyDays.first(where: { $0.counts.total > 0 })?.day
         let (start, end) = Self.dateRangeLabel(s.range, now: now, calendar: calendar, earliestDayKey: earliestKey)
@@ -161,9 +163,12 @@ struct ReceiptData {
         input = s.counts.input
         output = s.counts.output
         cacheRead = s.counts.cacheRead
-        total = s.counts.total
+        total = scope.total(s.counts)
+        includeCache = scope.includeCache
+        filtered = scope.tool != nil || scope.project != nil
         cacheHitRate = s.cacheHitRate
-        streakDays = Self.computeStreak(days: historyDays, now: now, calendar: calendar)
+        let streakEnd = customEnd.flatMap { DayKey.date(from: $0, calendar: calendar) } ?? now
+        streakDays = Self.computeStreak(days: s.days, now: streakEnd, calendar: calendar)
         activeDays = s.days.filter { $0.counts.total > 0 }.count
         avgPerActiveDay = activeDays > 0 ? s.cost / Double(activeDays) : 0
 
@@ -367,7 +372,8 @@ enum ReceiptRenderer {
                             indent: 0, icon: nil, rowHeight: 16))
         blocks.append(.dashed(thin: false))
 
-        blocks.append(.centered(L10n.t("API 总费用"), font: mono(10.5, weight: .medium), color: inkSecondary, kern: 0.4, bottomGap: 3))
+        let scopeLabel = d.filtered ? (L10n.isEnglish ? " · Filtered" : " · 已筛选") : ""
+        blocks.append(.centered(L10n.t("API 总费用") + scopeLabel, font: mono(10.5, weight: .medium), color: inkSecondary, kern: 0.4, bottomGap: 3))
         blocks.append(.centered(money(d.totalCost), font: heroFont(35), color: inkPrimary, kern: -0.6, bottomGap: 4))
         blocks.append(.dashed(thin: true))
 
@@ -414,7 +420,7 @@ enum ReceiptRenderer {
 
         blocks.append(.dashed(thin: false))
         let toks: [(String, String)] = [
-            (L10n.t("TOKEN 总量"), Fmt.tokens(d.total)),
+            (d.includeCache ? L10n.t("TOKEN 总量") : (L10n.isEnglish ? "TOKENS (EXCL. CACHE)" : "TOKEN 总量（不含缓存）"), Fmt.tokens(d.total)),
             (L10n.t("输入"), Fmt.tokens(d.input)),
             (L10n.t("输出"), Fmt.tokens(d.output)),
             (L10n.t("缓存读"), Fmt.tokens(d.cacheRead)),
@@ -667,38 +673,20 @@ enum ReceiptRenderer {
 
     /// 弹保存面板存 PNG
     @MainActor
-    static func presentSave(model: AppModel, summary: Summary, topModelsPerTool: Int = .max,
-                            startLabel: String? = nil, endLabel: String? = nil,
-                            presetRange: RangeKind? = nil) {
-        let data = ReceiptData(summary: summary, topModelsPerTool: topModelsPerTool,
-                               customStart: startLabel, customEnd: endLabel,
-                               presetRange: presetRange)
-        let img = render(data, icons: model.harnessIcons)
+    static func presentSave(model: AppModel, image: NSImage, label: String) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "TokenMeter-\(L10n.t("小票"))-\(DayKey.key(for: Date())).png"
         panel.canCreateDirectories = true
         panel.title = L10n.t("生成小票")
-        panel.message = L10n.t("当前范围：") + data.rangeLabel
+        panel.message = label
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            if let png = draw(img) { try png.write(to: url) }
+            guard let png = draw(image) else { throw CocoaError(.fileWriteUnknown) }
+            try png.write(to: url, options: .atomic)
             model.settingsMessage = L10n.t("已生成小票") + " \(url.lastPathComponent)"
         } catch {
             model.settingsMessage = L10n.t("导出失败：") + error.localizedDescription
         }
-    }
-
-    /// 复制到剪贴板（直接粘到聊天/文档里）
-    @MainActor
-    static func copyToPasteboard(summary: Summary, icons: [String: NSImage] = [:], topModelsPerTool: Int = .max,
-                                 startLabel: String? = nil, endLabel: String? = nil,
-                                 presetRange: RangeKind? = nil) {
-        let img = render(ReceiptData(summary: summary, topModelsPerTool: topModelsPerTool,
-                                     customStart: startLabel, customEnd: endLabel,
-                                     presetRange: presetRange), icons: icons)
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.writeObjects([img])
     }
 }
 
@@ -718,10 +706,13 @@ struct ReceiptPreview: View {
     @State private var hoveredPreset: RangeKind? = nil
     @State private var hoveredEdge: DateEdge? = nil
 
-    /// 自定义区间的汇总（改日期后重算）
-    @State private var custom: Summary?
+    @State private var renderedKey: String?
     @State private var computing = false
-    private let initialEarliestKey: String?
+    private let snapshot: ReportSnapshot
+    private var renderKey: String { "\(Self.dayKey(startDate))-\(Self.dayKey(endDate))-\(compactMode)" }
+    private var previewLabel: String {
+        "\(Self.dayKey(startDate)) – \(Self.dayKey(endDate)) · \(snapshot.label)"
+    }
 
     private static let presets: [RangeKind] = [.today, .d7, .thisMonth, .lastMonth, .all]
     private var topLimit: Int { compactMode ? 5 : .max }
@@ -748,10 +739,10 @@ struct ReceiptPreview: View {
         return (min(s, e), min(e, today))
     }
 
-    init(initialRange: RangeKind = .thisMonth, earliestDayKey: String? = nil) {
-        self.initialEarliestKey = earliestDayKey
-        let now = Date()
-        let (presetStart, presetEnd) = Self.presetDates(initialRange, now: now, earliestKey: earliestDayKey)
+    init(snapshot: ReportSnapshot) {
+        self.snapshot = snapshot
+        let now = snapshot.asOf
+        let (presetStart, presetEnd) = Self.presetDates(snapshot.range, now: now, earliestKey: snapshot.earliest)
         // 自测用：TOKENMETER_RECEIPT_FROM / _TO 可指定初始起止日（yyyy-MM-dd）
         let env = ProcessInfo.processInfo.environment
         let from = env["TOKENMETER_RECEIPT_FROM"].flatMap { DayKey.date(from: $0) } ?? presetStart
@@ -761,23 +752,13 @@ struct ReceiptPreview: View {
         _endDate = State(initialValue: clampedTo)
     }
 
-    private var resolvedEarliestKey: String? {
-        if let minBucketDay = model.lastBuckets.min(by: { $0.day < $1.day })?.day {
-            return minBucketDay
-        }
-        if let firstCal = model.summary?.calendarDays?.first(where: { $0.counts.total > 0 })?.day {
-            return firstCal
-        }
-        return initialEarliestKey
-    }
-
     /// 判断当前选中的起止日期是否正好命中某个快捷预设
     private var activePreset: RangeKind? {
         let curS = Self.dayKey(startDate)
         let curE = Self.dayKey(endDate)
-        let now = Date()
-        let earliest = resolvedEarliestKey
-        for p in Self.presets {
+        let now = snapshot.asOf
+        let earliest = snapshot.earliest
+        for p in [snapshot.range] + Self.presets {
             let (ps, pe) = Self.presetDates(p, now: now, earliestKey: earliest)
             if Self.dayKey(ps) == curS && Self.dayKey(pe) == curE {
                 return p
@@ -799,7 +780,7 @@ struct ReceiptPreview: View {
     }
 
     private func applyPreset(_ r: RangeKind) {
-        let (ps, pe) = Self.presetDates(r, now: Date(), earliestKey: resolvedEarliestKey)
+        let (ps, pe) = Self.presetDates(r, now: snapshot.asOf, earliestKey: snapshot.earliest)
         startDate = ps
         endDate = pe
         withAnimation(.easeInOut(duration: 0.16)) {
@@ -815,7 +796,7 @@ struct ReceiptPreview: View {
 
     private func bindingForEdge(_ edge: DateEdge) -> Binding<Date> {
         let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
+        let today = cal.startOfDay(for: snapshot.asOf)
         return Binding<Date>(
             get: { edge == .start ? startDate : endDate },
             set: { picked in
@@ -916,7 +897,7 @@ struct ReceiptPreview: View {
                         DatePicker(
                             "",
                             selection: bindingForEdge(edge),
-                            in: ...Date(),
+                            in: ...snapshot.asOf,
                             displayedComponents: .date
                         )
                         .datePickerStyle(.graphical)
@@ -966,29 +947,25 @@ struct ReceiptPreview: View {
                 .frame(width: 210)
                 Spacer()
                 Button(L10n.t("复制")) {
-                    guard let custom else { return }
-                    ReceiptRenderer.copyToPasteboard(summary: custom, icons: model.harnessIcons,
-                                                     topModelsPerTool: topLimit,
-                                                     startLabel: Self.dayKey(startDate),
-                                                     endLabel: Self.dayKey(endDate),
-                                                     presetRange: activePreset)
-                    model.settingsMessage = L10n.t("小票已复制到剪贴板")
+                    guard let image, renderedKey == renderKey else { return }
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    if pb.writeObjects([image]) { model.settingsMessage = L10n.t("小票已复制到剪贴板") }
                 }
-                .disabled(custom == nil)
+                .disabled(image == nil || renderedKey != renderKey)
+                .help(previewLabel)
                 Button(L10n.t("保存 PNG…")) {
-                    guard let custom else { return }
-                    ReceiptRenderer.presentSave(model: model, summary: custom, topModelsPerTool: topLimit,
-                                                startLabel: Self.dayKey(startDate),
-                                                endLabel: Self.dayKey(endDate),
-                                                presetRange: activePreset)
+                    guard let image, renderedKey == renderKey else { return }
+                    ReceiptRenderer.presentSave(model: model, image: image, label: previewLabel)
                 }
-                .disabled(custom == nil)
+                .disabled(image == nil || renderedKey != renderKey)
+                .help(previewLabel)
                 .keyboardShortcut("s", modifiers: .command)
             }
             .padding(12)
         }
         .frame(width: 430, height: 700)
-        .task(id: "\(Self.dayKey(startDate))-\(Self.dayKey(endDate))-\(compactMode)") {
+        .task(id: renderKey) {
             await recompute()
         }
     }
@@ -1044,28 +1021,24 @@ struct ReceiptPreview: View {
     /// 按手选区间重新汇总（复用内存里的 buckets，不再扫盘）
     private func recompute() async {
         computing = true
-        defer { computing = false }
+        renderedKey = nil
         image = nil
-        let start = Calendar.current.startOfDay(for: startDate)
-        let end = Calendar.current.startOfDay(for: endDate)
-        guard start <= end else { return }
-        let buckets = model.lastBuckets
-        let pricing = model.lastPricing
-        let statuses = model.summary?.sourceStatuses ?? []
-        let sKey = Self.dayKey(start)
-        let eKey = Self.dayKey(end)
+        let key = renderKey
+        let sKey = Self.dayKey(startDate)
+        let eKey = Self.dayKey(endDate)
         let preset = activePreset
-        let sum = await Task.detached(priority: .userInitiated) { () -> Summary in
-            Aggregator.summarizeCustom(buckets: buckets, startKey: sKey, endKey: eKey,
-                                       pricing: pricing, statuses: statuses)
+        let data = snapshot
+        let sum = await Task.detached(priority: .userInitiated) {
+            data.summary(start: sKey, end: eKey)
         }.value
-        custom = sum
+        guard !Task.isCancelled, key == renderKey else { return }
         image = ReceiptRenderer.render(
-            ReceiptData(summary: sum, topModelsPerTool: topLimit,
-                        customStart: sKey, customEnd: eKey,
-                        presetRange: preset),
+            ReceiptData(summary: sum, now: data.asOf, topModelsPerTool: topLimit, customStart: sKey, customEnd: eKey,
+                        presetRange: preset, scope: data.scope),
             icons: model.harnessIcons
         )
+        renderedKey = key
+        computing = false
     }
 }
 #endif

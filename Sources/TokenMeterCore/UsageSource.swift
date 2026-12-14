@@ -57,10 +57,16 @@ public struct ScanResult {
     public var buckets: [UsageBucket]
     public var files: Int
     public var note: String?
-    public init(buckets: [UsageBucket] = [], files: Int = 0, note: String? = nil) {
+    public var failedFiles: Int
+    /// 仅本轮实际纳入、且可以映射至单个会话的文件。不要将路径写入报表。
+    var sessionPaths: [String]
+    public init(buckets: [UsageBucket] = [], files: Int = 0, note: String? = nil,
+                failedFiles: Int = 0, sessionPaths: [String] = []) {
         self.buckets = buckets
         self.files = files
         self.note = note
+        self.failedFiles = failedFiles
+        self.sessionPaths = sessionPaths
     }
 }
 
@@ -125,7 +131,15 @@ public enum ProjectName {
 
 /// 把 (day, hour, model, project, session) 粒度的累加器转成 UsageBucket 列表
 public final class BucketBuilder {
-    private var map: [String: UsageBucket] = [:]
+    // 项目名可能包含分隔符或以 "|L" 结尾，不能把字段拼成字符串再判等。
+    private struct Key: Hashable {
+        let day: String
+        let hour: Int
+        let model: String
+        let project: String
+        let longContext: Bool
+    }
+    private var map: [Key: UsageBucket] = [:]
     private let tool: String
     public var project: String = "-"
     public init(tool: String) { self.tool = tool }
@@ -142,7 +156,7 @@ public final class BucketBuilder {
 
     public func add(day: String, hour: Int, model: String, counts: TokenCounts, longContext: Bool = false) {
         let model = Self.normalizeModel(model)
-        let key = day + "|" + String(hour) + "|" + model + "|" + project + (longContext ? "|L" : "")
+        let key = Key(day: day, hour: hour, model: model, project: project, longContext: longContext)
         if var b = map[key] {
             b.counts += counts
             b.requests += 1
@@ -164,7 +178,7 @@ public final class BucketBuilder {
 
     public func merge(_ buckets: [UsageBucket]) {
         for b in buckets {
-            let key = b.day + "|" + String(b.hour) + "|" + b.model + "|" + b.project + (b.longContext ? "|L" : "")
+            let key = Key(day: b.day, hour: b.hour, model: b.model, project: b.project, longContext: b.longContext)
             if var e = map[key] {
                 e.counts += b.counts
                 e.requests += b.requests

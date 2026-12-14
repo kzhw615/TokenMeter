@@ -7,14 +7,16 @@
 ```
 Package.swift                    SwiftPM：TokenMeterCore 库 + tokenmeter CLI + TokenMeterApp
 Sources/TokenMeterCore/          模型 / 聚合 / 价格 / 扫描缓存 / 行读取器
-Sources/TokenMeterCore/Sources/  13 个 harness 解析器（实现 UsageSource 协议）
+Sources/TokenMeterCore/Sources/  各工具解析器（实现 UsageSource 协议）
 Sources/tokenmeter/              CLI
 Sources/TokenMeterApp/           AppKit 菜单栏（NSStatusItem）+ SwiftUI 面板 / 悬浮坞 / 设置窗口
   ├── main.swift                 纯 AppKit 入口（避免 SwiftUI Scene 自建空窗口）
   ├── StatusBarController.swift  菜单栏图标、左键面板、右键菜单
   ├── SideDock.swift             侧边悬浮坞（拖拽 / 吸附 / 融合形态）
   ├── SettingsView.swift         独立设置窗口
-  └── Resources/harness/         13 个工具的图标 PNG
+  └── Resources/harness/         工具图标 PNG
+Scripts/test_isolated.py         使用临时用户目录跑 Swift 测试
+Scripts/test_cli.py              命令行端到端回归
 Scripts/build_app.sh             构建 + 组装 .app + ad-hoc 签名
 Scripts/install.sh               一步到位：构建 + 安装到 /Applications + 重启
 Scripts/release.sh               发版：打 tag + 打包 + 创建 GitHub Release
@@ -29,32 +31,42 @@ desktop/                         Tauri v2 实验性托盘应用（见下）
 ```bash
 ./Scripts/install.sh            # 构建 + 安装到 /Applications + 重启（推荐）
 # 或只构建不安装：
-./Scripts/build_app.sh 0.7.4    # 产出 build/TokenMeter.app 与 build/tokenmeter
+./Scripts/build_app.sh          # 产出 build/TokenMeter.app 与 build/tokenmeter
 open build/TokenMeter.app
 ```
 
-要求 macOS 14+ 与 Xcode Command Line Tools。
+要求 macOS 14+ 与 Xcode Command Line Tools。构建和安装脚本默认读取根目录的 [VERSION](../VERSION)。开始交付新版本前，先把该文件更新为新的版本号。显式传入版本号时，以传入值为准，便于按标签复现构建。
 
 火焰 PNG 已随仓库提交。修改火焰画稿时编辑 `Scripts/flame_frames.js`，用装有 Google Chrome 和 Python Playwright 的开发环境运行 `python3 Scripts/make_flames.py`。它会重新导出五档透明帧，保留原有的 App 图标。
 
 ## CLI
 
 ```bash
-swift build -c release --target tokenmeter
+swift build -c release --product tokenmeter
 .build/release/tokenmeter report --range 30d --timing   # --timing 输出各阶段耗时
 .build/release/tokenmeter sources                       # 数据源状态（文件数 / 禁用）
 .build/release/tokenmeter activity --json               # 当前是否有会话在跑
 .build/release/tokenmeter debug-activity                # 各源活动探测耗时 + 状态判定依据
 .build/release/tokenmeter verify                        # 数据体检（检查数字层面的隐患）
+.build/release/tokenmeter verify --deep -n 10 --json    # 核对静置的 Codex / DSH 文件
+.build/release/tokenmeter insights -r 7d --project demo --json
+.build/release/tokenmeter sessions --tool Codex -r month --by-tokens
 ```
 
 ## 测试
 
 ```bash
-swift test
+python3 Scripts/test_isolated.py
+python3 Scripts/test_isolated.py -c release
+swift build -c release
+python3 Scripts/test_cli.py
+# 可选。7,600 份合成 Codex 日志，每类 24 轮，校验数字及主缓存未被重写。
+python3 Scripts/test_isolated.py -c release -Xswiftc -DTOKENMETER_BENCHMARK --filter RefreshBenchmark
 ```
 
-CI（`.github/workflows/ci.yml`）在每次 push 时于 macOS 编译并跑单测。
+在 macOS 上安装 `zstd` 后运行压缩日志用例。Swift 测试脚本设置临时 `HOME`、`CFFIXED_USER_HOME`、`TM_TEST_HOME` 并清除继承的 `TOKENMETER_*` 配置，结束后删除临时目录。直接运行 `swift test` 会跳过依赖隔离目录的 App 刷新测试。CLI 脚本可用 `--binary 路径` 指定待测程序。
+
+CI 在推送 main 或创建 PR 时运行隔离测试和 CLI 回归。大样本计时只在显式启用时运行。计时从调用模型刷新起，到结果发布为止，先预热再分别报告无变化和追加日志的中位数与 P95。绝对耗时随机器变化，回归断言覆盖结果、快照复用和差量落盘。
 
 > Linux 不是支持目标，CI 也不再编译验证 Linux。如果新增了依赖 SQLite3 等 Apple 专属能力的数据源，
 > 注意不要在不带平台门控的共享代码（如 `ActivityDetector`）里直接引用它们。
@@ -79,10 +91,10 @@ gh release edit vX.Y.Z --notes-file /tmp/notes.md
 
 ## 数据与缓存
 
-- 扫描缓存：`~/Library/Caches/TokenMeter/scan-v1.json`
-  - 按「文件大小 + mtime」指纹复用；压缩日志（zstd）额外记录帧偏移做增量解析
-  - 缓存格式向后兼容（`version >= 5` 均可复用），升级不会强制重建
-  - 怀疑缓存有问题时可直接删除该文件，下次启动会重建
+- 文件缓存保存在 `~/Library/Caches/TokenMeter/`。主文件 `scan-v1.json` 使用 v9 格式，`scan-v1.json.changes` 保存与主文件指纹绑定的修改及删除记录。macOS 上 App 和 CLI 共用 `.lock` 文件锁。差量大于 512 KiB 与主文件大小的 20% 中的较大值时重写主文件。读缓存请用 `ScanCache.load()`，单独解析主文件会忽略近期更新。
+- Codex 增量偏移以已消费的记录为准，DSH 按 zstd 完整帧更新。旧 DSH 条目会单独迁移。大文件追加前抽样校验已消费内容的开头、中间和结尾，总计最多 12 KiB。这无法发现所有原地改写。若本地时区与缓存标记不同，要从日志时间戳重建本地日期和小时。旧 v9 无时区信息时先沿用本机时区。
+- 汇总启动快照 `summary-v1-{zh,en}.json` 使用内部格式 3，要求七个范围的完整结果、同一天、时区和价格表匹配。旧格式不再用于启动。预览或来源报告读取失败时不会覆盖最近的完整快照。
+- 排查差异时优先运行 `verify --deep --json`。它比较静置文件的四项计数和请求数，不写回汇总或扫描结果。另用 `report --no-cache` 对照全读。检查 `checked`、`skipped`、`unreadable` 和 `differences`，没有完成重算时无法判定缓存一致。
 - 自定义定价：`~/Library/Application Support/TokenMeter/pricing.json`
 
 ## 关闭自动更新检查

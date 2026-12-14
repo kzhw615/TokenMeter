@@ -26,6 +26,8 @@ extension AppActions {
     /// 菜单栏 / 悬浮坞共用的右键菜单
     func buildMenu(model: AppModel) -> NSMenu {
         let menu = NSMenu()
+        // 每次弹出时重建并自行判断可导出性，避免 AppKit 按 target 自动启用导出。
+        menu.autoenablesItems = false
 
         menu.addItem(item(L10n.t("打开面板"), #selector(MenuActionRouter.openPanel)))
 
@@ -79,7 +81,10 @@ extension AppActions {
         menu.addItem(.separator())
 
         menu.addItem(item(L10n.t("立即刷新统计"), #selector(MenuActionRouter.refresh)))
-        menu.addItem(item(L10n.t("导出 CSV…"), #selector(MenuActionRouter.exportCSV)))
+        let export = item(L10n.isEnglish ? "Export all of today’s usage…" : "导出今日全部用量 CSV…",
+                          #selector(MenuActionRouter.exportCSV))
+        export.isEnabled = model.hasCompleteSnapshot
+        menu.addItem(export)
         menu.addItem(item(L10n.t("检查更新…"), #selector(MenuActionRouter.checkUpdate)))
         menu.addItem(item(L10n.t("标记全部已读"), #selector(MenuActionRouter.markAllRead)))
 

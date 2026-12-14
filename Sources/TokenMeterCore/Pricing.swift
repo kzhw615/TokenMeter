@@ -1,13 +1,17 @@
 import Foundation
 
 /// 每百万 token 的美元单价
-public struct ModelPrice: Codable, Equatable {
+public struct ModelPrice: Codable, Equatable, Sendable {
     public var pattern: String     // 小写子串匹配
     public var input: Double
     public var output: Double
     public var cacheRead: Double?
     public var cacheWrite: Double?
     public var note: String?
+
+    var validRates: Bool {
+        [input, output, cacheRead, cacheWrite].compactMap { $0 }.allSatisfy { $0.isFinite && $0 >= 0 }
+    }
 
     public init(pattern: String, input: Double, output: Double, cacheRead: Double? = nil, cacheWrite: Double? = nil, note: String? = nil) {
         self.pattern = pattern
@@ -19,7 +23,7 @@ public struct ModelPrice: Codable, Equatable {
     }
 }
 
-public struct PricingTable: Codable {
+public struct PricingTable: Codable, Sendable {
     public var prices: [ModelPrice] {
         didSet { loweredPatterns = prices.map { $0.pattern.lowercased() } }
     }
@@ -45,13 +49,20 @@ public struct PricingTable: Codable {
         self.loweredPatterns = decodedPrices.map { $0.pattern.lowercased() }
     }
 
-    /// 大小写不敏感、按顺序子串匹配，第一个命中生效
+    /// 明细规则优先于包含它的家族兜底。互无包含关系的匹配仍按用户顺序取第一条。
     public func price(for model: String) -> ModelPrice? {
         let m = model.lowercased()
-        for (i, pat) in loweredPatterns.enumerated() where m.contains(pat) {
-            return prices[i]
+        var best: Int?
+        for (i, pattern) in loweredPatterns.enumerated() where !pattern.isEmpty && m.contains(pattern) {
+            if let best {
+                let previous = loweredPatterns[best]
+                guard pattern != previous, pattern.contains(previous) else { continue }
+            }
+            guard prices[i].validRates else { continue }
+            if pattern == m { return prices[i] }
+            best = i
         }
-        return nil
+        return best.map { prices[$0] }
     }
 
     /// OpenAI 长上下文阶梯阈值：单次总输入 > 272K 时 input/cache ×2、output ×1.5
@@ -185,8 +196,7 @@ public struct PricingTable: Codable {
     }
 
     /// 内置价格表（USD / 1M tokens，2026-11 更新）。
-    /// 明细价优先，行尾的「家族兜底」用于未单列的型号；按顺序子串匹配，先命中者生效，
-    /// 因此「具体型号」必须排在「型号前缀」「家族兜底」之前。
+    /// 明细规则优先，同级规则按顺序匹配。
     public static let builtin: [ModelPrice] = [
         // ── Anthropic ──────────────────────────────────────────────
         .init(pattern: "claude-opus-5.5", input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5),

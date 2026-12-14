@@ -14,11 +14,12 @@ public struct CodexSource: UsageSource {
     public var displayName: String { "Codex" }
     public var enabledByDefault: Bool { true }
 
-    public init() {}
+    private let base: String
+    public init(baseDir: String? = nil) {
+        base = baseDir ?? ProcessInfo.processInfo.environment["TOKENMETER_CODEX_DIR"] ?? "~/.codex"
+    }
 
     public func logFiles() -> [String] {
-        // 允许改目录：便于测试，也方便把 Codex 装在自定义位置
-        let base = ProcessInfo.processInfo.environment["TOKENMETER_CODEX_DIR"] ?? "~/.codex"
         // 一次遍历同时匹配两种后缀 × 两个目录（原来是 4 次全树遍历）
         return SourcePaths.files(under: ["\(base)/sessions", "\(base)/archived_sessions"],
                                  suffixes: [".jsonl", ".jsonl.zst"])
@@ -31,158 +32,116 @@ public struct CodexSource: UsageSource {
         var threadID: String?
         var parentID: String?
         var lastTotalSig: String?
+        var project = "-"
+        var offset: Int64 = 0
+        var readOK = true
     }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
         let files = logFiles()
-        let builder = BucketBuilder(tool: "Codex")
+        let builder = BucketBuilder(tool: displayName)
         var threadModels = cache.threadModels ?? [:]
-        var toParse: [String] = []
-        var toAppend: [(String, ScanCache.Entry, Int64)] = []
-
-        // 并行取指纹（数千个 stat 串行是主要耗时）
+        typealias Job = (path: String, size: Int64, mtime: Double, old: ScanCache.Entry?)
+        var jobs: [Job] = []
+        var waiting: [(path: String, entry: ScanCache.Entry)] = []
+        var failed = 0
         let prints = SourcePaths.parallelFingerprints(files)
         for (i, path) in files.enumerated() {
-            guard let fp = prints[i] else { toParse.append(path); continue }
-            if let cached = cache.cachedBuckets(path: path, size: fp.size, mtime: fp.mtime) {
-                // 迁移：旧缓存里带 unknown 的文件重解析一次（子会话可继承父线程模型）；
-                // 另外老版本没解析 project，缓存里是 "-"，也重解析一次补上项目归属。
-                // 用 marker 记住已尝试修复过的文件，避免本来就没写 cwd/model 的老日志每次刷新都被无限重解析。
-                let markKey = "__codexfix:\(path)"
-                let needsModelFix = cached.contains { $0.model == "unknown" && $0.counts.total > 0 }
-                let needsProjectFix = cached.contains { $0.project == "-" && $0.counts.total > 0 }
-                if (needsModelFix || needsProjectFix), threadModels[markKey] == nil {
-                    threadModels[markKey] = "1"
-                    cache.dirty = true
-                    toParse.append(path)
+            var old = cache.entries[path]
+            guard let fp = prints[i] else {
+                failed += 1
+                if let old { builder.merge(old.buckets) }
+                ScanProgressReporter.current?.bump()
+                continue
+            }
+            if let entry = old, entry.size == fp.size, entry.mtime == fp.mtime {
+                let mark = "__codexfix:\(path)"
+                // 旧缺失模型/项目的条目最多迁移一次。
+                if entry.parserRevision == nil,
+                   entry.buckets.contains(where: { ($0.model == "unknown" || ($0.project == "-" && threadModels[mark] == nil)) && $0.counts.total > 0 }) {
+                    // 修订号在成功提交后才写。失败则留待下次迁移。
+                    old = nil
+                } else {
+                    ScanProgressReporter.current?.bump()
+                    if entry.lastModel == "unknown", entry.parentID != nil {
+                        waiting.append((path, entry))
+                    } else { builder.merge(entry.buckets) }
                     continue
                 }
-                ScanProgressReporter.current?.bump()
-                builder.merge(cached)
-                continue
             }
-            // 追加型 .jsonl：只解析上次之后新增的尾部。
-            // 否则一个 1.4GB 的活跃会话文件每次刷新都要全量重解析（实测单次 60-90 秒）。
-            if !path.hasSuffix(".zst"),
-               let entry = cache.entries[path],
-               entry.offset > 0,
-               fp.size > entry.offset,
-               fp.size >= entry.size,
-               let boundary = LineReader.lastCompleteLineBoundary(path: path),
-               boundary > entry.offset {
-                toAppend.append((path, entry, boundary))
+            jobs.append((path, fp.size, fp.mtime, old))
+        }
+
+        BoundedParallel.chunkedMap(jobs, chunkSize: 16, transform: { job in
+            defer { ScanProgressReporter.current?.bump() }
+            return parseFileDetailed(path: job.path, size: job.size, old: job.old)
+        }, handle: { job, parsed in
+            guard parsed.readOK else {
+                failed += 1
+                if let old = cache.entries[job.path] { builder.merge(old.buckets) }
+                return
+            }
+            let entry = ScanCache.Entry(size: job.size, mtime: job.mtime, buckets: parsed.buckets,
+                                        offset: parsed.offset, lastModel: parsed.model, lastTotalSig: parsed.lastTotalSig,
+                                        parserRevision: 1, threadID: parsed.threadID, parentID: parsed.parentID,
+                                        project: parsed.project, tailDigest: ScanCache.tailDigest(path: job.path, at: parsed.offset))
+            cache.put(entry, for: job.path)
+            if parsed.model == "unknown", parsed.parentID != nil {
+                waiting.append((job.path, entry))
             } else {
-                toParse.append(path)
+                if let id = parsed.threadID, parsed.model != "unknown" { threadModels[id] = parsed.model }
+                builder.merge(entry.buckets)
             }
-        }
-
-        /// 记录模型解析结果；未知且能定位父线程时先挂起，等父线程解析出来再回填
-        var pending: [(path: String, buckets: [UsageBucket], parent: String, offset: Int64?, lastTotalSig: String?)] = []
-
-        func remap(_ buckets: [UsageBucket], to model: String) -> [UsageBucket] {
-            buckets.map { b in
-                guard b.model == "unknown" else { return b }
-                var c = b
-                c.model = model
-                return c
-            }
-        }
-
-        func commit(_ path: String, _ parsed: Parsed, offset: Int64?) {
-            var buckets = parsed.buckets
-            var model = parsed.model
-            if let t = parsed.threadID, model != "unknown" {
-                threadModels[t] = model
-            }
-            if model == "unknown", let parent = parsed.parentID {
-                if let inherited = threadModels[parent] {
-                    buckets = remap(buckets, to: inherited)
-                    model = inherited
-                } else {
-                    pending.append((path, buckets, parent, offset, parsed.lastTotalSig))
-                    return
-                }
-            }
-            cache.store(path: path, buckets: buckets, offset: offset ?? (ScanCache.fingerprint(path: path)?.size ?? 0),
-                        lastModel: model, lastTotalSig: parsed.lastTotalSig)
-            builder.merge(buckets)
-        }
-
-        // ── 增量尾部解析：通常只有 1~3 个活跃文件，串行即可 ─────────────
-        for (path, entry, boundary) in toAppend {
-            guard let reader = LineReader(path: path, offset: UInt64(entry.offset),
-                                          endOffset: UInt64(boundary)) else {
-                toParse.append(path)
-                continue
-            }
-            var seedModel = entry.lastModel
-            var seedThread: String?
-            var seedParent: String?
-            if seedModel == nil || seedModel == "unknown" {
-                let head = Self.headMeta(path: path)
-                seedModel = head.model
-                seedThread = head.threadID
-                seedParent = head.parentID
-            }
-            let state = ParseState()
-            state.model = seedModel ?? "unknown"
-            state.threadID = seedThread
-            state.parentID = seedParent
-            state.lastTotalSig = entry.lastTotalSig
-            state.builder.project = entry.buckets.first(where: { $0.project != "-" })?.project ?? "-"
-            reader.forEachLine(where: { Self.needsLine($0) }) { state.consume($0) }
-            var merged = entry.buckets
-            merged.append(contentsOf: state.builder.buckets)
-            let parsed = Parsed(buckets: merged, model: state.model,
-                                threadID: state.threadID, parentID: state.parentID,
-                                lastTotalSig: state.lastTotalSig)
-            commit(path, parsed, offset: boundary)
-            ScanProgressReporter.current?.bump()
-        }
-
-        // ── 全量解析（分块，峰值内存只与块大小相关）────────────────────
-        BoundedParallel.chunkedMap(toParse, chunkSize: 32, transform: { path in
-            let parsed = parseFileDetailed(path: path)
-            ScanProgressReporter.current?.bump()
-            return parsed
-        }, handle: { path, parsed in
-            commit(path, parsed, offset: nil)
         })
-
-        // ── 回填挂起项：父线程此刻应该已经解析出模型 ────────────────────
-        for item in pending {
-            let inherited = threadModels[item.parent] ?? "unknown"
-            let buckets = inherited == "unknown" ? item.buckets : remap(item.buckets, to: inherited)
-            cache.store(path: item.path, buckets: buckets,
-                        offset: item.offset ?? (ScanCache.fingerprint(path: item.path)?.size ?? 0),
-                        lastModel: inherited, lastTotalSig: item.lastTotalSig)
-            builder.merge(buckets)
+        // 父会话可能晚于子会话落盘，也可能跨多级。只回填尚未解析的模型，不重读静止的子日志。
+        var parents: [String: String] = [:]
+        for (_, entry) in waiting {
+            if let id = entry.threadID { parents[id] = entry.parentID }
         }
-
+        for (path, original) in waiting {
+            var entry = original
+            var next = entry.parentID
+            var visited = Set<String>()
+            while let parent = next, visited.insert(parent).inserted {
+                if let model = threadModels[parent], model != "unknown" {
+                    entry.lastModel = model
+                    for i in entry.buckets.indices where entry.buckets[i].model == "unknown" {
+                        entry.buckets[i].model = model
+                    }
+                    if let id = entry.threadID { threadModels[id] = model }
+                    cache.put(entry, for: path)
+                    break
+                }
+                next = parents[parent]
+            }
+            builder.merge(entry.buckets)
+        }
         cache.threadModels = threadModels
-        return ScanResult(buckets: builder.buckets, files: files.count)
+        return ScanResult(buckets: builder.buckets, files: files.count,
+                          note: failed == 0 ? nil : "\(failed) 份 Codex 日志未能更新，将重试",
+                          failedFiles: failed, sessionPaths: files)
+    }
+
+    /// 旧 v9 可能将半条 JSON 的末尾当成了偏移。只在该文件首次增长时核对旧位置。
+    private func canResume(_ entry: ScanCache.Entry, path: String, size: Int64) -> Bool {
+        guard size > entry.size, entry.offset > 0, entry.offset <= entry.size else { return false }
+        if let digest = entry.tailDigest {
+            return ScanCache.tailDigest(path: path, at: entry.offset) == digest
+        }
+        return entry.parserRevision == nil &&
+            LineReader.lastCompleteLineBoundary(path: path, limit: entry.offset, acceptFinalJSON: true) == entry.offset
     }
 
     /// 从文件首行（session_meta）取模型与线程归属；只读开头一段，成本可忽略
-    static func headMeta(path: String) -> (model: String?, threadID: String?, parentID: String?) {
+    static func headMeta(path: String) -> (model: String?, threadID: String?, parentID: String?, project: String?) {
         guard let reader = LineReader(path: path, offset: 0, endOffset: 256 * 1024) else {
-            return (nil, nil, nil)
+            return (nil, nil, nil, nil)
         }
-        var model: String?
-        var threadID: String?
-        var parentID: String?
-        reader.forEachLine { line in
-            guard model == nil, threadID == nil, parentID == nil, !line.isEmpty else { return }
-            guard let o = JSONUtil.object(line), let payload = JSONUtil.dict(o, "payload") else { return }
-            model = extractModel(line: line)
-            threadID = JSONUtil.string(payload, "id") ?? JSONUtil.string(payload, "session_id")
-            parentID = JSONUtil.string(payload, "parent_thread_id")
-                ?? JSONUtil.dict(payload, "source")
-                    .flatMap { JSONUtil.dict($0, "subagent") }
-                    .flatMap { JSONUtil.dict($0, "thread_spawn") }
-                    .flatMap { JSONUtil.string($0, "parent_thread_id") }
+        let state = ParseState()
+        reader.forEachLine(where: { JSONUtil.bytesContain($0, "\"session_meta\"") }) { line in
+            if state.threadID == nil { state.consume(line) }
         }
-        return (model, threadID, parentID)
+        return (state.model == "unknown" ? nil : state.model, state.threadID, state.parentID, state.builder.project)
     }
 
     /// 从 session_meta / thread_settings_applied / turn_context 事件里提取模型名。
@@ -209,24 +168,41 @@ public struct CodexSource: UsageSource {
         parseFileDetailed(path: path).buckets
     }
 
-    func parseFileDetailed(path: String) -> Parsed {
+    func parseFileDetailed(path: String, size: Int64? = nil, old: ScanCache.Entry? = nil) -> Parsed {
         let state = ParseState()
+        let failed = Parsed(buckets: [], model: "unknown", readOK: false)
+        var boundary: Int64 = 0
         if path.hasSuffix(".zst") {
-            // 经临时文件流式读：避免 GB 级解压结果整体驻留内存
-            if !Zstd.forEachDecompressedLine(path: path, where: { Self.needsLine($0) }, { state.consume($0) }) {
-                guard let data = Zstd.decompress(path: path) else {
-                    return Parsed(buckets: [], model: "unknown", threadID: nil, parentID: nil, lastTotalSig: nil)
-                }
-                for line in LineReader.split(data) { state.consume(line) }
-            }
+            guard Zstd.forEachDecompressedLine(path: path, where: Self.needsLine, state.consume) else { return failed }
         } else {
-            guard let reader = LineReader(path: path) else {
-                return Parsed(buckets: [], model: "unknown", threadID: nil, parentID: nil, lastTotalSig: nil)
+            guard let size = size ?? ScanCache.currentFingerprint(path: path)?.size,
+                  let end = LineReader.lastCompleteLineBoundary(path: path, limit: size, acceptFinalJSON: true)
+            else { return failed }
+            boundary = end
+            var start: Int64 = 0
+            if let old, end >= old.offset, canResume(old, path: path, size: size) {
+                start = old.offset
+                state.builder.merge(old.buckets)
+                state.model = old.lastModel ?? "unknown"
+                state.threadID = old.threadID
+                state.parentID = old.parentID
+                state.lastTotalSig = old.lastTotalSig
+                state.builder.project = old.project ?? old.buckets.first?.project ?? "-"
+                if state.model == "unknown" || state.threadID == nil || old.project == nil && old.buckets.isEmpty {
+                    let head = Self.headMeta(path: path)
+                    if state.model == "unknown" { state.model = head.model ?? "unknown" }
+                    state.threadID = state.threadID ?? head.threadID
+                    state.parentID = state.parentID ?? head.parentID
+                    if state.builder.project == "-" { state.builder.project = head.project ?? "-" }
+                }
             }
-            reader.forEachLine(where: { Self.needsLine($0) }) { state.consume($0) }
+            guard let reader = LineReader(path: path, offset: UInt64(start), endOffset: UInt64(end)) else { return failed }
+            reader.forEachLine(where: Self.needsLine, state.consume)
+            guard reader.readSucceeded else { return failed }
         }
         return Parsed(buckets: state.builder.buckets, model: state.model,
-                      threadID: state.threadID, parentID: state.parentID, lastTotalSig: state.lastTotalSig)
+                      threadID: state.threadID, parentID: state.parentID, lastTotalSig: state.lastTotalSig,
+                      project: state.builder.project, offset: boundary)
     }
 
     /// 字节层谓词：这行是否可能影响解析结果。
@@ -245,14 +221,12 @@ public struct CodexSource: UsageSource {
         var threadID: String?
         var parentID: String?
         var lastTotalSig: String?
-        private var metaSeen = false
 
         func consume(_ line: String) {
             if line.contains("\"session_meta\"") || line.contains("thread_settings_applied") || line.contains("\"turn_context\"") {
                 if let m = CodexSource.extractModel(line: line) { model = m }
                 if let o = JSONUtil.object(line), let payload = JSONUtil.dict(o, "payload") {
-                    if !metaSeen {
-                        metaSeen = true
+                    if JSONUtil.string(o, "type") == "session_meta" {
                         threadID = JSONUtil.string(payload, "id") ?? JSONUtil.string(payload, "session_id")
                         parentID = JSONUtil.string(payload, "parent_thread_id")
                             ?? JSONUtil.dict(payload, "source")

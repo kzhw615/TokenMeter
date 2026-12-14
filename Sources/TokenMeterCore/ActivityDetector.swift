@@ -82,6 +82,19 @@ public enum ActivityDetector {
         public let lastActive: Date?
         /// 顶层会话（排除子智能体）的最后写入（用于「主任务是否完成」）
         public let topLevel: Date?
+        fileprivate var latestSession: (path: String, mtime: Date)?
+        /// 只用日志文件时间补充目录事件，任务数据库的心跳不触发用量扫描。
+        public internal(set) var lastLogWrite: Date?
+
+        /// 复用刚遍历过的会话路径，不再为读尾部重复扫描所有项目。
+        public func taskRunning(now: Date) -> Bool? {
+            guard let latestSession else { return nil }
+            switch name {
+            case "Claude Code": return ActivityDetector.claudeTaskRunning(now: now, target: latestSession)
+            case "DSH": return DshSource.isTaskRunning(now: now, target: latestSession)
+            default: return nil
+            }
+        }
     }
 
     /// 一次遍历拿到全部源的活动信息（避免重复扫目录造成高 CPU）。
@@ -98,7 +111,9 @@ public enum ActivityDetector {
         out.append(("codex", ms { _ = codexMtime(now: Date(), topLevelOnly: false, recentCutoff: Date().addingTimeInterval(-600)) }))
         out.append(("codex-top", ms { _ = codexMtime(now: Date(), topLevelOnly: true, recentCutoff: Date().addingTimeInterval(-600)) }))
         out.append(("dsh", ms { _ = latestMtime(under: "~/.dsh/sessions", suffixes: [".zstd", ".jsonl"]) }))
-        out.append(("workbuddy", ms { _ = latestMtime(under: "~/.workbuddy/traces", suffixes: [".jsonl"]) }))
+        out.append(("workbuddy", ms {
+            for root in WorkBuddySource.logDirectories { _ = latestMtime(under: root, suffixes: [".jsonl"]) }
+        }))
         out.append(("hermes", ms { _ = hermesMtime() }))
         out.append(("wb-state", ms { _ = workBuddyState(now: Date()) }))
         return out
@@ -139,11 +154,19 @@ public enum ActivityDetector {
             return (r.latest, r.top)
         }
 
-        let claude = walk("~/.claude/projects", [".jsonl"])
+        let claude = latestBoth(under: "~/.claude/projects", suffixes: [".jsonl"], recentCutoff: recentCutoff) {
+            !$0.contains("/subagents/")
+        }
         let codexTurn = codexTurnState(now: now)
         let codexFiles = codexBothMtime(now: now, recentCutoff: recentCutoff)
-        let dsh = walk("~/.dsh/sessions", [".zstd", ".jsonl"])
-        let wb = walk("~/.workbuddy/traces", [".jsonl"])
+        let dsh = latestBoth(under: "~/.dsh/sessions", suffixes: [".zstd", ".jsonl"], recentCutoff: recentCutoff) {
+            ($0 as NSString).lastPathComponent.hasPrefix("session.v") &&
+                ($0.hasSuffix(".jsonl.zstd") || $0.hasSuffix(".jsonl"))
+        }
+        let wb = WorkBuddySource.logDirectories.reduce((nil as Date?, nil as Date?)) { previous, root in
+            let value = walk(root, [".jsonl"])
+            return (newer(previous.0, value.0), newer(previous.1, value.1))
+        }
         let omb = walk("~/.openmausbot/usage", [".jsonl"])
         let reasonix = walk("~/.reasonix", ["usage.jsonl"])
         let droid = walk("~/.factory/sessions", [".jsonl", ".json"])
@@ -161,23 +184,25 @@ public enum ActivityDetector {
         let antigravity = antigravityMtime()
 
         let activities = [
-            SourceActivity(name: "Claude Code", lastActive: claude.0, topLevel: claude.1),
+            SourceActivity(name: "Claude Code", lastActive: claude.latest, topLevel: claude.top,
+                           latestSession: claude.file, lastLogWrite: claude.latest),
             SourceActivity(name: "Codex",
                            lastActive: newer(codexFiles.latest, codexTurn?.lastActive),
-                           topLevel: newer(codexFiles.top, codexTurn?.lastCompleted)),
-            SourceActivity(name: "DSH", lastActive: dsh.0, topLevel: dsh.1),
-            SourceActivity(name: "WorkBuddy", lastActive: wb.0, topLevel: wb.1),
+                           topLevel: newer(codexFiles.top, codexTurn?.lastCompleted), lastLogWrite: codexFiles.latest),
+            SourceActivity(name: "DSH", lastActive: dsh.latest, topLevel: dsh.top,
+                           latestSession: dsh.file, lastLogWrite: dsh.latest),
+            SourceActivity(name: "WorkBuddy", lastActive: wb.0, topLevel: wb.1, lastLogWrite: wb.0),
             SourceActivity(name: "OpenCode", lastActive: openCode, topLevel: openCode),
             SourceActivity(name: "Hermes", lastActive: hermes, topLevel: hermes),
             SourceActivity(name: "ZCode", lastActive: zcode, topLevel: zcode),
-            SourceActivity(name: "OpenMausBot", lastActive: omb.0, topLevel: omb.1),
-            SourceActivity(name: "Reasonix", lastActive: reasonix.0, topLevel: reasonix.1),
-            SourceActivity(name: "Droid", lastActive: droid.0, topLevel: droid.1),
+            SourceActivity(name: "OpenMausBot", lastActive: omb.0, topLevel: omb.1, lastLogWrite: omb.0),
+            SourceActivity(name: "Reasonix", lastActive: reasonix.0, topLevel: reasonix.1, lastLogWrite: reasonix.0),
+            SourceActivity(name: "Droid", lastActive: droid.0, topLevel: droid.1, lastLogWrite: droid.0),
             SourceActivity(name: "Kiro", lastActive: kiro, topLevel: kiro),
             SourceActivity(name: "Copilot CLI", lastActive: copilot, topLevel: copilot),
             SourceActivity(name: "MiniMax Code", lastActive: minimax, topLevel: minimax),
             SourceActivity(name: "Qoder", lastActive: qoder, topLevel: qoder),
-            SourceActivity(name: "Antigravity", lastActive: antigravity, topLevel: antigravity),
+            SourceActivity(name: "Antigravity", lastActive: antigravity, topLevel: antigravity, lastLogWrite: antigravity),
         ]
         return (activities, codexTurn)
     }
@@ -413,6 +438,14 @@ public enum ActivityDetector {
             }
         }
         guard let target = newest else { return nil }
+        return claudeTaskRunning(now: now, target: target)
+        #else
+        return nil
+        #endif
+    }
+
+    private static func claudeTaskRunning(now: Date, target: (path: String, mtime: Date)) -> Bool? {
+        #if os(macOS)
         // 超过 15 分钟没有任何写入，必然已结束
         if now.timeIntervalSince(target.mtime) > 900 { return false }
 
@@ -661,14 +694,16 @@ public enum ActivityDetector {
     /// 原来 latestMtime / latestTopLevelMtime 各走一遍目录树，
     /// 而 activitySnapshot 对每个源都两个都要 —— 等于每次轮询把上万个文件 stat 两遍。
     private static func latestBoth(under dir: String, suffixes: [String],
-                                   recentCutoff: Date) -> (latest: Date?, top: Date?) {
+                                   recentCutoff: Date, candidate: ((String) -> Bool)? = nil)
+            -> (latest: Date?, top: Date?, file: (path: String, mtime: Date)?) {
         let fm = FileManager.default
         let path = SourcePaths.expand(dir)
         guard fm.fileExists(atPath: path),
               let enumerator = fm.enumerator(at: URL(fileURLWithPath: path),
                                              includingPropertiesForKeys: [.contentModificationDateKey]) else {
-            return (nil, nil)
+            return (nil, nil, nil)
         }
+        var file: (path: String, mtime: Date)?
         var latest: Date?
         var olderMax: Date?
         var recent: [(String, Date)] = []
@@ -677,6 +712,7 @@ public enum ActivityDetector {
             guard suffixes.contains(where: p.hasSuffix) else { continue }
             guard let v = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             else { continue }
+            if let candidate, v > (file?.mtime ?? .distantPast), candidate(p) { file = (p, v) }
             if latest == nil || v > latest! { latest = v }
             if v >= recentCutoff {
                 recent.append((p, v))
@@ -692,7 +728,7 @@ public enum ActivityDetector {
                 break
             }
         }
-        return (latest, top)
+        return (latest, top, file)
     }
 
     private static func latestMtime(under dir: String, suffixes: [String]) -> Date? {

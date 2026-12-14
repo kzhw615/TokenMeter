@@ -1,8 +1,16 @@
 import Foundation
 import TokenMeterCore
 
+struct Selection {
+    var tool: String?
+    var project: String?
+    var deep = false
+    var byCost = true
+}
+
 func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bool, noCache: Bool,
-                                     excludeCache: Bool, out: String?, limit: Int, interval: Double) {
+                                     excludeCache: Bool, out: String?, limit: Int, interval: Double, selection: Selection) {
+    var selection = Selection()
     var command = "report"
     var range: RangeKind = .today
     var json = false
@@ -13,6 +21,10 @@ func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bo
     var interval = 5.0
     var i = 0
     var positional: [String] = []
+    func invalid(_ message: String) -> Never {
+        FileHandle.standardError.write(Data((message + "。参数说明见 tokenmeter --help\n").utf8))
+        exit(2)
+    }
     while i < args.count {
         let a = args[i]
         switch a {
@@ -78,39 +90,52 @@ func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bo
             exit(0)
         case "--range", "-r":
             i += 1
-            if i < args.count {
-                switch args[i] {
-                case "today": range = .today
-                case "yesterday": range = .yesterday
-                case "7d": range = .d7
-                case "30d": range = .d30
-                case "month", "thismonth", "mtd": range = .thisMonth
-                case "lastmonth": range = .lastMonth
-                case "all": range = .all
-                default: break
-                }
+            guard i < args.count else { invalid("\(a) 需要时间范围") }
+            switch args[i] {
+            case "today": range = .today
+            case "yesterday": range = .yesterday
+            case "7d": range = .d7
+            case "30d": range = .d30
+            case "month", "thismonth", "mtd": range = .thisMonth
+            case "lastmonth": range = .lastMonth
+            case "all": range = .all
+            default: invalid("无法识别时间范围 \(args[i])")
             }
+        case "--timing": break
         case "--json": json = true
+        case "--deep": selection.deep = true
+        case "--by-tokens": selection.byCost = false
+        case "--tool", "--project":
+            i += 1
+            guard i < args.count, !args[i].isEmpty, !args[i].hasPrefix("--"),
+                  !["-n", "-r", "-o", "-h"].contains(args[i]) else { invalid("\(a) 需要名称") }
+            if a == "--tool" { selection.tool = args[i] } else { selection.project = args[i] }
         case "--no-cache": noCache = true
         case "--exclude-cache": excludeCache = true
         case "--help", "-h", "help":
             command = "help"
         case "--out", "-o":
             i += 1
-            if i < args.count { out = args[i] }
+            guard i < args.count, !args[i].isEmpty, !args[i].hasPrefix("-") else { invalid("\(a) 需要文件路径") }
+            out = args[i]
         case "--limit", "-n":
             i += 1
-            if i < args.count, let v = Int(args[i]), v > 0 { limit = v }
+            guard i < args.count, let v = Int(args[i]), v > 0 else { invalid("\(a) 需要正整数") }
+            limit = v
         case "--interval":
             i += 1
-            if i < args.count, let v = Double(args[i]), v > 0 { interval = v }
+            guard i < args.count, let v = Double(args[i]), v.isFinite, v > 0 else { invalid("\(a) 需要正数秒数") }
+            interval = v
         default:
-            if !a.hasPrefix("-") { positional.append(a) }
+            // 拼错过滤选项时拒绝执行，不能静默扩大导出范围。
+            guard !a.hasPrefix("-") else { invalid("无法识别选项 \(a)") }
+            positional.append(a)
         }
         i += 1
     }
     if command != "help", let first = positional.first { command = first }
-    return (command, range, json, noCache, excludeCache, out, limit, interval)
+    if command != "debug-dsh", positional.count > 1 { invalid("多余的参数 \(positional[1])") }
+    return (command, range, json, noCache, excludeCache, out, limit, interval, selection)
 }
 
 func pad(_ s: String, _ w: Int) -> String {
@@ -122,6 +147,11 @@ func pad(_ s: String, _ w: Int) -> String {
 }
 
 let opts = parseArgs(Array(CommandLine.arguments.dropFirst()))
+let scope = UsageScope(tool: opts.selection.tool, project: opts.selection.project, includeCache: !opts.excludeCache)
+if opts.selection.deep && (opts.command != "verify" || opts.noCache) {
+    FileHandle.standardError.write(Data("--deep 仅用于 verify，且需要读取已有缓存\n".utf8))
+    exit(2)
+}
 
 @discardableResult
 func phase<T>(_ label: String, _ block: () -> T) -> T {
@@ -138,9 +168,11 @@ if opts.command == "help" {
     用法:
       tokenmeter [report] [选项]              今日用量报告（默认命令）
       tokenmeter top [--limit N] [--range R]  排行：模型 / 项目 / 工具
+      tokenmeter insights [-r R] [-n N]       费用增减归因与缓存净节省
+      tokenmeter sessions [-r R] [-n N]       可识别的会话排行，默认按费用
       tokenmeter export [--out 文件.csv]      导出明细 CSV（默认输出到 stdout）
       tokenmeter watch [--interval 秒]        实时刷新（Ctrl-C 退出）
-      tokenmeter verify                       数据体检（可疑数字、缺价格等）
+      tokenmeter verify [--deep] [-n N]       数据体检，深度模式只读重算最近静置的 Codex / DSH 文件
       tokenmeter sources                      各数据源状态与最后写入
       tokenmeter activity [--json]            当前在跑哪些工具
       tokenmeter check-update                 检查新版本
@@ -150,6 +182,9 @@ if opts.command == "help" {
       -r, --range today|yesterday|7d|30d|month|lastmonth|all   时间范围（默认 today）
           --json          输出 JSON
           --exclude-cache 用不含缓存口径
+          --tool NAME     仅看此工具（报表、导出、排行、分析与 watch）
+          --project NAME  仅看此项目，未归属用 -
+          --by-tokens     会话按所选口径的 token 数排名
           --no-cache      忽略扫描缓存（强制全量重扫）
           --timing        打印各阶段耗时
           --out PATH      导出文件路径
@@ -184,19 +219,20 @@ case "debug-dsh":
     exit(0)
 case "watch":
     setvbuf(stdout, nil, _IOLBF, 0)   // 行缓冲：重定向到文件时也能立刻看到每帧
-    FileHandle.standardError.write(Data("每 \(Int(opts.interval)) 秒刷新，Ctrl-C 退出\n".utf8))
+    FileHandle.standardError.write(Data("每 \(opts.interval) 秒刷新，Ctrl-C 退出\n".utf8))
     let clock = DateFormatter()
     clock.dateFormat = "HH:mm:ss"
-    var watchCache = opts.noCache ? ScanCache() : ScanCache.load()
-    var firstWatchScan = true
+    var watchCache = ScanCache()
     while true {
-        watchCache.dirty = false
-        let cutoff = firstWatchScan ? nil : Calendar.current.date(byAdding: .day, value: -2, to: Date())
-        let sc = Aggregator.scan(cache: &watchCache, recentOnlySince: cutoff)
-        if !opts.noCache, watchCache.dirty { watchCache.save() }
-        firstWatchScan = false
+        // 任一时间范围都使用完整文件列表，只重读有变化的文件。
+        watchCache = opts.noCache ? ScanCache() : ScanCache.load(reusing: watchCache)
+        let sc = Aggregator.scan(cache: &watchCache)
+        if !opts.noCache, watchCache.dirty, !watchCache.save() {
+            FileHandle.standardError.write(Data("无法写入扫描缓存，下次重试\n".utf8))
+        }
         let p = PricingTable.load()
-        let sm = Aggregator.summarize(buckets: sc.buckets, range: opts.range, pricing: p, statuses: sc.statuses)
+        let sm = Aggregator.summarizeAll(buckets: scope.filter(sc.buckets), ranges: [opts.range],
+                                         pricing: p, statuses: sc.statuses, series: false)[opts.range]!
         print("\u{1B}[2J\u{1B}[H", terminator: "")
         let active = ActivityDetector.activeSources()
         let burning = active.isEmpty ? "" : "  ·  燃烧中: \(active.joined(separator: ", "))"
@@ -204,11 +240,15 @@ case "watch":
         print(String(repeating: "-", count: 64))
         let shown = opts.excludeCache ? sm.counts.input + sm.counts.output : sm.counts.total
         print("总用量 \(Fmt.tokens(shown)) tokens · 预估 \(Fmt.cost(sm.cost)) · 缓存命中 \(Fmt.percent(sm.cacheHitRate))")
+        for issue in sc.statuses where issue.hasReadFailure && (scope.tool == nil || scope.tool == issue.name) {
+            print("数据暂不完整 · \(issue.note ?? issue.name)")
+        }
         print("")
         for t in sm.tools.prefix(8) {
             let v = opts.excludeCache ? t.counts.input + t.counts.output : t.counts.total
             print("  \(pad(t.tool, 16)) \(pad(Fmt.tokens(v), 12)) \(pad(Fmt.cost(t.cost), 10))")
         }
+        fflush(stdout)
         Thread.sleep(forTimeInterval: opts.interval)
     }
 default:
@@ -219,19 +259,56 @@ Aggregator.timingEnabled = verbose
 func timed<T>(_ label: String, _ block: () -> T) -> T { verbose ? phase(label, block) : block() }
 
 var cache = timed("cache-load") { opts.noCache ? ScanCache() : ScanCache.load() }
+let verification = opts.selection.deep ? CacheVerification(cache: cache, limit: opts.limit) : nil
 let scanned = timed("scan") { Aggregator.scan(cache: &cache) }
-if !opts.noCache, cache.dirty { timed("cache-save") { cache.save() } }
+// 若另一进程在保存时抢先提交，合并后的 cache 可能比此次总桶更新。先固定会话索引。
+let sessions = opts.command == "sessions" ? SessionIndex(cache: cache) : SessionIndex()
+if !opts.noCache, !opts.selection.deep, cache.dirty, !timed("cache-save", { cache.save() }) {
+    FileHandle.standardError.write(Data("无法写入扫描缓存，下次重试\n".utf8))
+}
 let pricing = PricingTable.load()
-let summary = timed("summarize") { Aggregator.summarize(buckets: scanned.buckets, range: opts.range, pricing: pricing, statuses: scanned.statuses) }
+let reportDate = Date()
+let selected = scope.filter(scanned.buckets)
+func reportSummary(series: Bool) -> Summary {
+    timed("summarize") {
+        Aggregator.summarizeAll(buckets: selected, ranges: [opts.range], pricing: pricing,
+                                statuses: scanned.statuses, now: reportDate, series: series)[opts.range]!
+    }
+}
+
+let readFailures = scanned.statuses.filter { $0.hasReadFailure && (scope.tool == nil || $0.name == scope.tool) }
+if !readFailures.isEmpty && !["verify", "sources"].contains(opts.command) {
+    let notes = readFailures.map { $0.note ?? $0.name }.joined(separator: "；")
+    FileHandle.standardError.write(Data("数据暂不完整 · \(notes)\n".utf8))
+    if opts.command == "export" { exit(1) }
+}
 
 switch opts.command {
+case "insights":
+    let result = UsageInsights(buckets: selected, pricing: pricing, range: opts.range, scope: scope,
+                               now: reportDate, limit: opts.limit)
+    if opts.json { printJSON(result) } else { printInsights(result) }
+case "sessions":
+    let result = SessionRanking(index: sessions, buckets: selected, pricing: pricing,
+                                range: opts.range, scope: scope, now: reportDate,
+                                byCost: opts.selection.byCost, limit: opts.limit)
+    if opts.json { printJSON(result) } else { printSessions(result) }
 case "verify":
     var issues = DataCheck.run(buckets: scanned.buckets, statuses: scanned.statuses)
     issues += DataCheck.pricingIssues(buckets: scanned.buckets, pricing: pricing)
+    if let verification {
+        issues += verification.issues
+        if !opts.json {
+            print("缓存核对 · \(verification.checked) 份已重算，\(verification.differences.count) 份不符，\(verification.skipped) 份跳过，\(verification.unreadable) 份读取失败")
+        }
+    }
     if opts.json {
-        let payload: [String: Any] = ["issues": issues.map {
+        var payload: [String: Any] = ["issues": issues.map {
             ["level": $0.level.rawValue, "title": $0.title, "detail": $0.detail]
         }]
+        if let verification, let data = try? JSONEncoder().encode(verification) {
+            payload["verification"] = try? JSONSerialization.jsonObject(with: data)
+        }
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
             print(String(decoding: data, as: UTF8.self))
         }
@@ -245,14 +322,14 @@ case "verify":
         }
     }
 case "export":
-    let csv = UsageCSV.make(buckets: scanned.buckets, range: opts.range, pricing: pricing,
-                            includeCache: !opts.excludeCache)
+    let export = UsageCSV.report(buckets: selected, range: opts.range, pricing: pricing,
+                                 includeCache: !opts.excludeCache, now: reportDate)
+    let csv = export.csv
     if let out = opts.out {
         let path = NSString(string: out).expandingTildeInPath
         do {
             try csv.write(toFile: path, atomically: true, encoding: .utf8)
-            let rows = max(0, csv.split(separator: "\n").count - 1)
-            print("已导出 \(rows) 行到 \(path)")
+            print("已导出 \(export.rows) 行到 \(path)")
         } catch {
             FileHandle.standardError.write(Data("导出失败：\(error.localizedDescription)\n".utf8))
             exit(1)
@@ -261,6 +338,7 @@ case "export":
         print(csv, terminator: "")
     }
 case "top":
+    let summary = reportSummary(series: false)
     let topDisp: (TokenCounts) -> Int64 = { c in opts.excludeCache ? c.input + c.output : c.total }
     print("TokenMeter · \(opts.range.label) · 前 \(opts.limit)")
     print(String(repeating: "-", count: 64))
@@ -280,12 +358,13 @@ case "top":
     }
 case "sources":
     print("数据来源：")
-    for s in summary.sourceStatuses {
+    for s in scanned.statuses {
         let flag = s.enabled ? "启用" : "禁用"
         let note = s.note.map { "（\($0)）" } ?? ""
         print("  \(pad(s.id, 14)) \(pad(s.name, 14)) \(flag)  文件 \(s.files)\(note)")
     }
 case "report":
+    let summary = reportSummary(series: opts.json)
     if opts.json {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -296,8 +375,8 @@ case "report":
         break
     }
     let rangeLabel: String
-    let sk = opts.range.startDayKey()
-    let ek = opts.range.endDayKey()
+    let sk = opts.range.startDayKey(now: reportDate)
+    let ek = opts.range.endDayKey(now: reportDate)
     if let sk, let ek {
         rangeLabel = sk == ek ? "\(opts.range.label)（\(sk)）" : "\(opts.range.label)（\(sk) ~ \(ek)）"
     } else if let sk {
@@ -347,5 +426,6 @@ case "report":
         print("  [\(flag)] \(pad(s.id, 14)) 文件 \(s.files)\(note)")
     }
 default:
-    print("用法: tokenmeter [report|sources|activity|debug-activity] [--range today|yesterday|7d|30d|month|lastmonth|all] [--json] [--no-cache] [--exclude-cache]")
+    FileHandle.standardError.write(Data("无法识别命令 \(opts.command)，请查看 tokenmeter --help\n".utf8))
+    exit(2)
 }

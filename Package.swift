@@ -16,5 +16,6 @@ let package = Package(
         .executableTarget(name: "tokenmeter", dependencies: ["TokenMeterCore"]),
         .executableTarget(name: "TokenMeterApp", dependencies: ["TokenMeterCore"], resources: [.copy("Resources/harness")]),
         .testTarget(name: "TokenMeterCoreTests", dependencies: ["TokenMeterCore"]),
+        .testTarget(name: "TokenMeterAppTests", dependencies: ["TokenMeterApp", "TokenMeterCore"]),
     ]
 )

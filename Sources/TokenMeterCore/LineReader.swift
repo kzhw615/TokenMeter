@@ -32,23 +32,38 @@ public final class LineReader {
 
     private var remaining: Int64 = -1
     private var skippingOversizedLine = false
+    private(set) var readSucceeded = true
+    private(set) var endedOnNewline = true
 
-    /// 文件末尾「最后一个完整行之后」的偏移：只解析到这里，剩余半行等下次写完再读
-    public static func lastCompleteLineBoundary(path: String) -> Int64? {
+    init(handle: FileHandle) { self.handle = handle }
+
+    /// 只检查枚举文件时截取的快照。长尾行可能跨多块，不能把块首当成行首。
+    public static func lastCompleteLineBoundary(path: String, limit: Int64? = nil,
+                                                acceptFinalJSON: Bool = false) -> Int64? {
         guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? fh.close() }
-        guard let endU = try? fh.seekToEnd() else { return nil }
-        let size = Int64(endU)
-        guard size > 0 else { return 0 }
-        let tailLen = min(size, Int64(1 << 20))
-        guard (try? fh.seek(toOffset: UInt64(size - tailLen))) != nil,
-              let tail = try? fh.read(upToCount: Int(tailLen)),
-              !tail.isEmpty else { return nil }
-        if let idx = tail.lastIndex(of: 0x0A) {
-            return size - tailLen + Int64(tail.distance(from: tail.startIndex, to: idx)) + 1
+        guard let end = try? fh.seekToEnd() else { return nil }
+        let size = limit ?? Int64(end)
+        guard size >= 0, size <= Int64(end) else { return nil }
+        var cursor = size
+        while cursor > 0 {
+            let count = min(Int64(64 << 10), cursor)
+            cursor -= count
+            guard (try? fh.seek(toOffset: UInt64(cursor))) != nil,
+                  let data = try? fh.read(upToCount: Int(count)), data.count == count else { return nil }
+            let boundary = data.lastIndex(of: 0x0a).map { cursor + Int64($0 - data.startIndex + 1) }
+            if boundary == nil, cursor > 0 { continue }
+            let pos = boundary ?? 0
+            // 已闭合但没有尾换行的 JSON 也应计入；残缺记录留到下次补齐。
+            if acceptFinalJSON, size > pos, size - pos <= 4 << 20,
+               (try? fh.seek(toOffset: UInt64(pos))) != nil,
+               let tail = try? fh.read(upToCount: Int(size - pos)), tail.count == size - pos,
+               (try? JSONSerialization.jsonObject(with: tail)) is [String: Any] {
+                return size
+            }
+            return pos
         }
-        // 末尾 1MB 内没有换行：这一行还没写完，暂不消费
-        return size - tailLen > 0 ? size - tailLen : 0
+        return 0
     }
 
     public func forEachLine(_ body: (String) -> Void) {
@@ -67,9 +82,18 @@ public final class LineReader {
             let finished: Bool = autoreleasepool {
                 let want = remaining >= 0 ? Int(min(Int64(chunkSize), remaining)) : chunkSize
                 guard want > 0 else { return true }
-                guard let chunk = (try? handle.read(upToCount: want)) ?? nil, !chunk.isEmpty else {
+                let chunk: Data
+                do {
+                    guard let data = try handle.read(upToCount: want), !data.isEmpty else {
+                        if remaining > 0 { readSucceeded = false }
+                        return true
+                    }
+                    chunk = data
+                } catch {
+                    readSucceeded = false
                     return true
                 }
+                endedOnNewline = chunk.last == delim
                 if remaining > 0 { remaining -= Int64(chunk.count) }
                 buffer.append(chunk)
                 flush(complete: false, where: keep, body)
@@ -190,7 +214,7 @@ public enum Zstd {
         return last
     }
 
-    /// 解压文件尾部若干「完整帧」（跳过可能正在写入的最后一帧）
+    /// 从尾部窗口定位候选帧，包含最后一个结构完整的帧，避免漏看 turn/end。
     public static func decompressTailFrames(path: String, window: Int64 = 512 * 1024) -> Data? {
         guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? fh.close() }
@@ -209,10 +233,12 @@ public enum Zstd {
                 } else { i += 1 }
             }
         }
-        guard positions.count >= 2 else { return nil }
-        let begin = Int64(start) + Int64(positions[0])
-        let boundary = Int64(start) + Int64(positions[positions.count - 1])
-        return decompressRange(path: path, from: begin, to: boundary)
+        for index in positions.prefix(4) {
+            let begin = Int64(start) + Int64(index)
+            if let end = completeFrameEnd(path: path, from: begin, through: Int64(size)), end > begin,
+               let decoded = decompressRange(path: path, from: begin, to: end) { return decoded }
+        }
+        return nil
     }
 
     /// 解压 [offset, boundary) 区间（即新追加且已完整的帧）
@@ -236,8 +262,8 @@ public enum Zstd {
         return decompress(path: tmp.path)
     }
 
-    /// 解压到临时文件后按行流式读取：内存只与单行长度相关。
-    /// 用于大 .zst（实测有 360MB 压缩、解压后 GB 级的会话日志）。
+    /// 通过管道流式解压，避免把完整会话明文写入临时目录。
+    /// 只有进程和读取均成功后，调用方才能提交本次统计。
     @discardableResult
     public static func forEachDecompressedLine(path: String, handler: (String) -> Void) -> Bool {
         forEachDecompressedLine(path: path, where: nil, handler)
@@ -247,27 +273,25 @@ public enum Zstd {
     public static func forEachDecompressedLine(path: String,
                                                where keep: ((UnsafeRawBufferPointer) -> Bool)?,
                                                _ handler: (String) -> Void) -> Bool {
-        guard let zstd = zstdPath() else { return false }
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tokenmeter-\(UUID().uuidString).jsonl")
-        FileManager.default.createFile(atPath: tmp.path, contents: nil)
-        guard let sink = FileHandle(forWritingAtPath: tmp.path) else { return false }
-        defer {
-            try? sink.close()
-            try? FileManager.default.removeItem(at: tmp)
-        }
+        stream(path: path, where: keep, handler) != nil
+    }
+
+    /// 成功返回是否以换行结尾。失败时必须丢弃 handler 已收到的部分结果。
+    static func stream(path: String, where keep: ((UnsafeRawBufferPointer) -> Bool)?,
+                       _ handler: (String) -> Void) -> Bool? {
+        guard let zstd = zstdPath() else { return nil }
+        let pipe = Pipe()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: zstd)
         p.arguments = ["-dc", path]
-        p.standardOutput = sink
+        p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return false }
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else { return false }
-        try? sink.close()
-        guard let reader = LineReader(path: tmp.path) else { return false }
+        do { try p.run() } catch { return nil }
+        let reader = LineReader(handle: pipe.fileHandleForReading)
         reader.forEachLine(where: keep, handler)
-        return true
+        p.waitUntilExit()
+        guard reader.readSucceeded, p.terminationStatus == 0 else { return nil }
+        return reader.endedOnNewline
     }
 
     public static func decompress(path: String) -> Data? {

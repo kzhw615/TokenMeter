@@ -186,7 +186,7 @@ struct SettingsView: View {
             budgetRow(label: L10n.t("每月"), emptyPrefix: L10n.t("本月"),
                       value: Binding(get: { model.monthlyBudget }, set: { model.monthlyBudget = $0 }),
                       cost: monthCost)
-            Text(L10n.t("达到 80% 和 100% 时发送系统通知；填 0 表示不提醒。"))
+            Text(model.notificationNotice ?? L10n.t("达到 80% 和 100% 时发送系统通知；填 0 表示不提醒。"))
                 .font(.caption2).foregroundStyle(.tertiary)
         }
     }

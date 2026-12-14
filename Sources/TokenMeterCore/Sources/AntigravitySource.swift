@@ -24,7 +24,7 @@ public struct AntigravitySource: UsageSource {
 
     public func scan(cache: inout ScanCache) -> ScanResult {
         let builder = BucketBuilder(tool: "Antigravity")
-        var files = 0
+        var files: [String] = []
         for rawBase in Self.bases {
             let base = SourcePaths.expand(rawBase)
             guard FileManager.default.fileExists(atPath: base) else { continue }
@@ -35,7 +35,7 @@ public struct AntigravitySource: UsageSource {
                 FileHandle.standardError.write(Data(text.utf8))
             }
             let transcripts = Self.transcriptFiles(base: base)
-            files += transcripts.count
+            files.append(contentsOf: transcripts)
             let prints = SourcePaths.parallelFingerprints(transcripts)
             var toParse: [String] = []
             for (i, path) in transcripts.enumerated() {
@@ -63,7 +63,7 @@ public struct AntigravitySource: UsageSource {
                 builder.merge(buckets)
             })
         }
-        return ScanResult(buckets: builder.buckets, files: files)
+        return ScanResult(buckets: builder.buckets, files: files.count, sessionPaths: files)
     }
 
     /// brain/<会话 id>/.system_generated/logs/ 下的完整转录（不含 chunks/ 切片）

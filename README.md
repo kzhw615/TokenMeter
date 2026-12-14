@@ -15,7 +15,11 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
 - **面板**（左键点击菜单栏图标）：
   - 范围切换：今天 / 昨天 / 近 7 天 / 近 30 天 / 本月 / 上月 / 全部（一行分段选择器，带弹性滑块，按系统本地时区）
   - 口径切换：含缓存 / 不含缓存（影响用量与占比；费用按分量计价不受影响），选择会记住
-  - 总览卡片：用量、预估费用、缓存命中率（= 缓存读 / (输入 + 缓存读)）
+  - **总览明细**　标题旁有小箭头的三栏都可以点。鼠标移入时，当前栏会高亮。点击后可在弹窗顶部切换明细和异常提醒。
+  - **点击用量**查看会话排行，按用量或费用排序。顶部显示可归属用量与所选总量。支持 Codex、DSH、Claude Code、新版 WorkBuddy 和 Antigravity。Claude Code 子代理文件单列，旧版 WorkBuddy traces 等无法可靠识别会话的记录仍计入总量。界面只显示会话短标识，不展示对话正文或日志路径。
+  - **点击预估费用**查看比上期多花或少花在哪。按项目、工具、模型或三者组合查看增减额，按变化的绝对值排序，展开可以核对输入、输出、缓存读写。两期都按当前价目表计算。今天只比较双方已结束的小时，凌晨不足一小时不计算变化。全部历史没有上期。
+  - **点击缓存命中率**查看缓存读写带来的预估净节省。范围以打开弹窗时左上角的日期、工具和项目为准。「今天」从本地零点算起，包含本小时已统计的用量。选「全部」才累计所有已记录的历史。计算时先假设缓存读写都按普通输入单价计费，再减去实际采用的缓存估价。结果可为负，缺价部分单独提示。命中率本身仍为缓存读 /（输入 + 缓存读）。
+  - **右键任一总览卡片**可打开「异常提醒」。默认关闭。设定阈值后，按工具观察最近 10 分钟新增的含缓存用量，覆盖全部项目。每个工具 20 分钟内最多提醒一次。增量来自连续的完整扫描，启动、长时间暂停或读取失败后重新取基准。日志批量落盘时，观察时间可能晚于实际调用时间。
   - 按工具（agent harness）条形榜：token 量、占比、费用
   - 按模型榜：token 量、占比、费用、来源工具
   - 按项目榜：从日志 cwd / 项目目录解析仓库名（含 dsh 的 unicode 转义目录名解码），回答"哪个 repo 最烧钱"
@@ -26,25 +30,26 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
   - **使用习惯**：周几 × 小时 的 7×24 热力图（统计**全部历史**，与所选范围无关），回答「一周里什么时候最烧钱」
   - **项目 × 模型 / 工具 × 模型**：点开任意项目或工具行，展开它用到的模型构成（token、占比与费用）
   - 统计进行时显示**真实进度条**（已处理 / 总文件数）+ 当前数据源 + 剩余时间估算 + 灰色骨架屏占位，不再空白干等
-  - **导出 CSV**：把当前范围的明细（日期×工具×模型×项目×各分项 tokens×费用）导出，方便自己对账
+  - **面板导出 CSV 和小票**沿用当前日期、工具、项目与含缓存选项。CSV 保存前可核对范围、行数与合计。小票可单独选日期，预览、复制和保存使用同一份数据。菜单栏右键的「导出今日全部用量 CSV」独立导出今天的全部项目和工具。读取失败时暂停受影响范围的导出，仍可单独选择正常的工具。
   - 记住滚动位置：下次打开面板直接停在原处，不再先闪顶部
   - 键盘：`⌘R` 刷新、`Esc` 关闭、`⌘,` 打开设置；切换别的应用时自动收起
-  - 悬浮坞底部工具状态列：15 个 harness 全部配官方品牌图标，三态指示灯（运行/待阅读/空闲）
+  - 悬浮坞底部工具图标显示运行、待阅读、空闲三种状态。悬停或通过辅助功能可查看工具名、状态及判断依据。
   - 侧边悬浮坞：贴边吸附在屏幕左/右边缘的**纯黑舱体**（凹弧喇叭口融进屏边、始终置顶、全空间可见、四角全透明），显示今日用量/费用/燃烧速率或命中率；按住拖拽脱离为圆角浮块，松手滑向较近一侧并形变融合；设置可切换左/右、位置记忆、双击回位；**点击弹出完整大面板窗口**，解决菜单栏空间被其他 App 挤压的问题
   - 数据源诊断放在设置窗口的「数据来源」卡片里（面板内不再占位），也可用 CLI `tokenmeter sources` 查看
-- **CLI**：`tokenmeter [report|top|export|watch|verify|sources|activity]`，完整参数见 `tokenmeter --help`
+- **CLI** 支持 `report`、`top`、`insights`、`sessions`、`export`、`watch`、`verify`、`sources`、`activity`。完整参数见 `tokenmeter --help`。
+  - `tokenmeter insights -r 7d --project my-app --json` 查看指定项目的费用变化和缓存净节省。
+  - `tokenmeter sessions -r month --tool Codex --by-tokens -n 5` 按用量列出前五个会话。省略 `--by-tokens` 时按费用排列。
+  - `tokenmeter export -r 7d --tool "Claude Code" --project my-app --exclude-cache --out usage.csv` 按工具和项目精确匹配。未归属项目使用 `--project -`。不含缓存只改变用量合计，CSV 保留各分项及费用。
+  - `tokenmeter verify --deep -n 20 --json` 从缓存中按修改时间由近到远，抽取最多 20 份静置至少 60 秒、指纹未变的 Codex 或 DSH 文件，重新解析并比较四项用量和请求数。默认上限 10。不会写回扫描结果。此核对只覆盖所选本地文件，无法证明供应商账单正确。
   - `top -n 5` 排行（模型/项目/工具）、`export -r 7d --out x.csv` 导出明细
   - `watch --interval 3` 实时刷新、`verify` 数据体检、`activity --json` 当前在跑什么
   - 英文输出：`TOKENMETER_LANG=en tokenmeter report`
-- **首屏秒级出数**：冷启动先扫最近 2 天改动过的日志，**约 20 秒**就能看到今天/昨天的真实数据，其余历史在后台补齐（旧版要空等 6–7 分钟）
-- **数据体检**：内置自检会主动发现「数字可能算错了」的情况——非法/未来日期、异常大的单条分桶、缓存命中率异常、有日志但没解析出用量、模型缺价格等，设置窗口里直接列出
+- **打开面板**时优先显示当天、同语言、同时区、同价目表的完整汇总快照。没有可复用缓存时先预览今天和昨天，历史补齐后再启用导出、明细和提醒。预览不会覆盖完整的启动快照。
+- **数据体检**会提示非法日期、未来日期、异常大值、异常命中率、读取失败、有日志但没解析出用量及缺少价格等问题。未来日期的记录会保留用于核对，到对应日期才进入报表和预算。
 - **数据来源页**：每个源一行，显示今日用量、扫描文件数、最后写入时间，以及该源自述的说明（如「该版本 Qoder 未在本地记录 token 用量」）
-- **文件级扫描缓存 + 增量解析**：首次全量需要几分钟；之后日常刷新**零点几秒**完成
-  - 压缩日志（DSH 的 zstd）按**帧边界增量解析**：只解压新追加的帧，几 MB 的活跃会话几乎零成本
-  - 活跃文件的缓存判定允许「比上次更大」（append-only），不会因为文件一直在写就每次全量重解析
-  - 缓存格式向后兼容，升级新版本**不会**触发全量重建
-- **日志变化自动刷新**：监听各工具日志目录，按需节流——面板展开 20s / 燃烧中 45s / 完全空闲 120s（不会为了刷新而持续轮询耗电）
-- 预算告警：设置日/月预算（USD），达到 80% / 100% 发系统通知（每档每周期一次）；超支时菜单栏文字变红；面板显示预算进度条
+- **文件级增量扫描**会保留 Codex 未写完的尾行，DSH 压缩日志只提交完整帧。首次升级会定向重读旧 DSH 条目。后续如果解压失败，会保留上次可用结果并报告异常，下轮重试。
+- **日志变化自动刷新**在面板展开时按 20 秒、收起且活跃时按 60 秒、空闲时按 180 秒节流。有待执行的刷新时，打开面板立即触发。对持续打开的日志，复用活动探测读到的修改时间补充系统目录事件。另有每 30 分钟的兜底统计。启用用量突增提醒后会额外检查采样间隔。
+- 设置日、月预算（USD）后，达到 80% 或 100% 时请求系统通知。系统接受后才记为已提醒，失败会在后续统计时重试。
 - **界面支持中英文**：设置里可切换「跟随系统 / 中文 / English」；数字单位也跟着语言走（中文用 万/亿，英文用 K/M/B）
 - **独立设置窗口**（页脚「设置」/右键菜单/`⌘,` 打开）：外观（6 种主题色、菜单栏显示样式、开机自启）、侧边悬浮坞、预算提醒、悬浮坞显示的工具、模型价格表编辑器（直接写 pricing.json，可一键恢复内置表）、关于
 
@@ -55,7 +60,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
 | Claude Code | `~/.claude/projects/**/*.jsonl`（含 subagents） | `type=assistant` 的 `message.usage{input_tokens,cache_creation_input_tokens,cache_read_input_tokens,output_tokens}`，按 message.id 去重 |
 | Codex CLI / Desktop | `~/.codex/sessions/**/rollout-*.jsonl` 与 `.jsonl.zst`（新版会话为 zstd 压缩）、`archived_sessions/` | `event_msg.payload.type=token_count` 的 `info.last_token_usage`（单次增量），模型取 `session_meta.payload.model` / `thread_settings.model` / `base_instructions.provenance.model` |
 | DSH（DeepSeek Harness） | `~/.dsh/sessions/*/*/session.v*.jsonl.zstd`（zstd） | `assistant/message` 事件的 `data.usage{inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens}`；模型取 `data.stream` 里 finish chunk 的 `replayState.response.model` |
-| WorkBuddy | `~/.workbuddy/traces/*/trace_*.jsonl` | generation span 的 `span_end.toolOutput`（原始 chat.completion 响应数组）里的 `usage{prompt_tokens, completion_tokens, prompt_tokens_details.cached_tokens/cache_write_tokens}`；被 `tracePayloadTruncated` 截断的 toolOutput 用碎片提取兜底 |
+| WorkBuddy | `~/.workbuddy/projects/**/*.jsonl` 和 `~/.workbuddy/traces/*/trace_*.jsonl` | 新版读取 `providerData.usage`，旧版读取 generation span 的 `span_end.toolOutput`。两个目录都参与扫描、监听与活动探测。 |
 | OpenCode（含 OpenChamber 等客户端） | `~/.local/share/opencode/opencode.db` | 兼容两套表结构：旧 `message` 表的 `data.tokens{input,output,reasoning,cache{read,write}}`/`data.modelID`；新 `session_message` + `session_v2` 的 `data.tokens`/`data.model.id` |
 | Hermes | `~/.hermes/state.db` + `~/.hermes/profiles/*/state.db` | `session_model_usage` 表（input/output/cache_read/cache_write_tokens、last_seen） |
 | ZCode | `~/.zcode/cli/db/db.sqlite` | `model_usage` 表（model_id、started_at、input/output/reasoning/cache_creation/cache_read_input_tokens） |
@@ -64,7 +69,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
 | MiniMax Code | `~/.minimax/runtime-state.sqlite` | `token_usage` 表 |
 | Qoder | 旧版 `~/.qoder*/db.sqlite`；macOS Electron 版 `~/Library/Application Support/com.qoder{c,n}*.../main.sqlite` | 旧布局取 `chat_message.token_info/model_info`；Electron 布局取 `chat_session_messages.payload_json` 里的 usage（**实测该版本本地不写用量**，面板会提示） |
 | OpenMausBot | `~/.openmausbot/usage/*.jsonl` | 每行 usage 字段（模型名去掉 `chatgpt-http::` / `auto/` 等驱动前缀） |
-| Antigravity（Google） | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/brain/*/.system_generated/logs/transcript_full.jsonl` | `PLANNER_RESPONSE` 事件的 `model` / `input_tokens` / `cache_read_tokens` / `output_tokens`；项目取 `conversation_summaries.workspace_uris`。只读 `transcript_full`，跳过 `chunks/` 切片避免重复计量 |
+| Antigravity（Google） | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/brain/*/.system_generated/logs/` | 读取 `PLANNER_RESPONSE` 的模型和用量，项目取自 `conversation_summaries.workspace_uris`。优先使用 `transcript_full.jsonl`，缺失时读取 `transcript.jsonl`，跳过 `chunks/` 切片。 |
 | Reasonix | `~/.reasonix/usage.jsonl` | 每行 usage 字段 |
 | Droid | `~/.factory/sessions/**` | 会话 JSON 的 `tokenUsage` 字段 |
 
@@ -143,7 +148,7 @@ tokenmeter sources                # 查看数据源状态
 
 **自定义价格**：编辑 `~/Library/Application Support/TokenMeter/pricing.json`（首次启动自动生成）。
 格式 `{"prices":[{"pattern":"子串(小写无关)","input":2,"output":10,"cacheRead":0.1,"cacheWrite":2.5}]}`，
-按顺序第一个命中的 pattern 生效。
+同一家族中更具体的匹配优先。例如先写 `qwen`，再写 `qwen-new`，后者仍会命中 `qwen-new`。互不包含的规则按行顺序取第一条。悬停面板里的模型名可查看命中的规则。编辑器会拒绝空模型名、重复规则、负数和无效价格，并指出出错行。保存后会按新价重算现有用量。
 
 > 文件里带 `templateVersion` 字段表示这是自动生成的模板：**升级新版本时会自动换成最新价目**，你在其中自行添加的型号会被保留。
 > 若你把 `templateVersion` 删掉，则该文件会被视为完全自定义表，不再随版本更新。
@@ -152,24 +157,18 @@ tokenmeter sources                # 查看数据源状态
 
 ## 性能
 
-数字都是本机实测（Apple Silicon，约 1.3 万条分桶 / 7600 个日志文件）：
+在 Apple Silicon 上用 7,600 份**合成** Codex 日志做了本地对照。旧版取自 `v0.21.7`，当前源码按 Release 编译。每次追加一条 37 tokens 的记录，并检查统计值。单位为毫秒，表中为中位数。
 
-| 场景 | 数值 |
-| --- | --- |
-| 空闲常驻 CPU（含 30fps 火苗动画） | **约 8%** 单核 |
-| 内存 footprint | 约 **106 MB** |
-| 增量扫描（热缓存） | **约 140 ms** |
-| 冷启动首屏数据 | 约 **20 秒**（后台补齐历史） |
-| 冷启动首次全量 | 6~7 分钟（仅一次） |
-| 聚合汇总（七个范围） | 约 **0.28 秒** |
+| 场景 | v0.21.7 | 当前源码 | 每版样本 |
+| --- | ---: | ---: | ---: |
+| 常驻统计模型，无新记录 | 112 | 66 | 24 |
+| 常驻统计模型，追加一条 | 952 | 111 | 24 |
+| 单次命令行查询，无新记录 | 128 | 128 | 16 |
+| 单次命令行查询，追加一条 | 184 | 129 | 16 |
 
-做法上值得一提的几处：
+常驻模型从调用刷新计到发布统计结果，包含文件缓存保存。命令行为 `report -r today --json --timing` 的完整进程耗时。表中未计系统传递日志事件、界面绘制或异步写入启动快照的时间，也无法据此推断耗电。实际速度会随来源数量、压缩比例和机器负载变化。可参考[开发文档](docs/DEVELOPMENT.md)复测。
 
-- 火焰动画走 `CALayer.contents` 而不是每帧重设 `NSImage`/`button.image`——后者会让整条菜单栏重新合成（实测 28% → 8%）
-- 目录只遍历一次、遍历时顺手取 `mtime/size`，指纹查询不再重复 `stat`（Codex 扫描 110ms → 59ms）
-- 逐桶缓存模型名/价格/日期，避免每个桶都做字符串归一和价格表线性匹配
-- 压缩日志按 zstd **帧边界增量解析**，只解压新追加的部分
-- 面板关闭时销毁 SwiftUI 视图树，不跟随数据重绘
+日常刷新只重读变动文件，小幅变动先写差量。按日期去重后再做日期校验。相同小时内，若用量、价格、来源状态、语言和缓存版本等条件都不变，面板复用已有的七个范围汇总。
 
 ## 已知限制
 
@@ -198,7 +197,7 @@ Windows 构建：安装 [Swift 工具链](https://www.swift.org/install/windows/
 
 本机数据位置（排查问题时有用）：
 
-- 扫描缓存：`~/Library/Caches/TokenMeter/scan-v1.json`（按文件大小 + mtime 指纹增量复用，删掉即重建）
+- 扫描缓存位于 `~/Library/Caches/TokenMeter/`。主文件 `scan-v1.json` 和差量文件 `scan-v1.json.changes` 一起构成当前扫描结果。另有读写锁和分语言的启动快照。排查时可先用 `tokenmeter verify --deep`，或用 `tokenmeter report --no-cache` 全量对照。
 - 自定义定价：`~/Library/Application Support/TokenMeter/pricing.json`（删除即恢复内置价格表）
 
 ## 许可

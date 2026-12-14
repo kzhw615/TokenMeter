@@ -36,7 +36,7 @@ public struct ClaudeCodeSource: UsageSource {
             cache.store(path: path, buckets: buckets)
             builder.merge(buckets)
         })
-        return ScanResult(buckets: builder.buckets, files: files.count)
+        return ScanResult(buckets: builder.buckets, files: files.count, sessionPaths: files)
     }
 
     /// 从路径解析项目名（供会话统计复用）

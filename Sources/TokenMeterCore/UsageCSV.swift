@@ -8,52 +8,31 @@ public enum UsageCSV {
                             pricing: PricingTable,
                             includeCache: Bool = true,
                             now: Date = Date()) -> String {
+        report(buckets: buckets, range: range, pricing: pricing, includeCache: includeCache, now: now).csv
+    }
+
+    public static func report(buckets: [UsageBucket], range: RangeKind, pricing: PricingTable,
+                              includeCache: Bool, now: Date) -> (csv: String, rows: Int, total: Int64) {
         let start = range.startDayKey(now: now)
-        let end = range.endDayKey(now: now)
+        let end = range.reportEndDay(now: now)
         struct Key: Hashable {
             let day: String
             let tool: String
             let model: String
             let project: String
         }
-        var priceCache: [String: ModelPrice?] = [:]
-        var dateCache: [String: Date?] = [:]
-        let cal = Calendar.current
-        func costFor(_ b: UsageBucket, model: String) -> Double {
-            let price: ModelPrice?
-            if let hit = priceCache[model] {
-                price = hit
-            } else {
-                let p = pricing.price(for: model)
-                priceCache[model] = p
-                price = p
-            }
-            guard let p = price else { return 0 }
-            let date: Date?
-            if PricingTable.hasDeepSeekOffPeak(model) {
-                let dk = b.day + "|" + String(b.hour)
-                if let hit = dateCache[dk] {
-                    date = hit
-                } else {
-                    let d = Aggregator.bucketDate(day: b.day, hour: b.hour, calendar: cal)
-                    dateCache[dk] = d
-                    date = d
-                }
-            } else {
-                date = nil
-            }
-            return pricing.cost(for: b.counts, price: p, model: model, at: date, longContext: b.longContext)
-        }
+        var quotes = BucketPricing(pricing)
         var grouped: [Key: (counts: TokenCounts, cost: Double, requests: Int)] = [:]
         for b in buckets {
             if let start, b.day < start { continue }
-            if let end, b.day > end { continue }
-            let model = Aggregator.normalizedModel(b.model)
+            if b.day > end { continue }
+            let quote = quotes.quote(b)
+            let model = quote.model
             let project = b.project == "-" ? "" : b.project
             let key = Key(day: b.day, tool: b.tool, model: model, project: project)
             var cur = grouped[key] ?? (TokenCounts(), 0, 0)
             cur.counts += b.counts
-            cur.cost += costFor(b, model: model)
+            cur.cost += quote.cost
             cur.requests += b.requests
             grouped[key] = cur
         }
@@ -62,9 +41,11 @@ public enum UsageCSV {
             < ($1.key.day, $1.key.tool, $1.key.model, $1.key.project)
         }
         var lines = ["日期,工具,模型,项目,输入,输出,缓存读,缓存写,合计,费用(USD),请求数"]
+        var tokens: Int64 = 0
         for (key, value) in sorted {
             let c = value.counts
             let total = includeCache ? c.total : (c.input + c.output)
+            tokens += total
             lines.append([
                 key.day,
                 escape(key.tool),
@@ -75,11 +56,11 @@ public enum UsageCSV {
                 String(c.cacheRead),
                 String(c.cacheWrite),
                 String(total),
-                String(format: "%.4f", value.cost),
+                String(format: "%.8f", value.cost),
                 String(value.requests),
             ].joined(separator: ","))
         }
-        return "\u{FEFF}" + lines.joined(separator: "\n") + "\n"
+        return ("\u{FEFF}" + lines.joined(separator: "\n") + "\n", grouped.count, tokens)
     }
 
     private static func escape(_ s: String) -> String {

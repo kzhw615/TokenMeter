@@ -14,6 +14,18 @@ struct PanelView: View {
     @State var hoveredDay: String?
     /// 小票预览弹窗
     @State var receiptOpen = false
+    @State private var receiptSnapshot: ReportSnapshot?
+    @State private var detailRequest: DetailRequest?
+
+    private func openDetail(_ tab: DetailTab) {
+        guard let snapshot = ReportSnapshot(model: model, range: model.range, tool: filterTool, project: filterProject) else { return }
+        detailRequest = DetailRequest(tab: tab, snapshot: snapshot, sessions: model.lastSessions, byCost: sortByCost)
+    }
+
+    private func openReceipt() {
+        receiptSnapshot = ReportSnapshot(model: model, range: model.range, tool: filterTool, project: filterProject)
+        receiptOpen = receiptSnapshot != nil
+    }
     /// 每日用量图的堆叠维度：tool / model
     // 注意：以下用 @State 而不是 @AppStorage。@AppStorage 的写入不进入 withAnimation
     // 事务，切换会变成瞬切。持久化在 setter 里单独做。
@@ -181,7 +193,7 @@ struct PanelView: View {
         .frame(width: 430, height: 560)
         .onExitCommand { actions.closePanel() }
         .onReceive(NotificationCenter.default.publisher(for: .tokenMeterOpenReceipt)) { _ in
-            receiptOpen = true
+            openReceipt()
         }
     }
 
@@ -403,46 +415,37 @@ struct PanelView: View {
             }
 
             HStack(spacing: 0) {
-                card(title: L10n.t(model.includeCache ? "用量（含缓存）" : "用量（不含缓存）"),
+                card(.sessions, title: L10n.t(model.includeCache ? "用量（含缓存）" : "用量（不含缓存）"),
                      value: Fmt.tokens(disp(s.counts)), unit: "tokens",
                      sub: L10n.t("输入") + " \(Fmt.tokens(s.counts.input))\n" + L10n.t("输出") + " \(Fmt.tokens(s.counts.output))")
                 Divider()
-                card(title: L10n.t("预估费用"), value: Fmt.cost(s.cost), unit: "", sub: costSub)
+                card(.changes, title: L10n.t("预估费用"), value: Fmt.cost(s.cost), unit: "", sub: costSub)
                 Divider()
-                card(title: L10n.t("缓存命中率"), value: Fmt.percent(s.cacheHitRate), unit: "",
+                card(.cache, title: L10n.t("缓存命中率"), value: Fmt.percent(s.cacheHitRate), unit: "",
                      sub: "\(s.requests) " + L10n.t("次调用"))
             }
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 10).fill(model.theme.cardTint))
+            .popover(item: $detailRequest) { request in
+                UsageDetailView(request: request).environmentObject(model)
+            }
             .animation(.easeInOut(duration: 0.3), value: s.counts.total)
         }
     }
 
-    private func card(title: String, value: String, unit: String, sub: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(value).font(.title3.bold()).monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .allowsTightening(true)
-                    .rolling(value)
-                    .layoutPriority(1)
-                if !unit.isEmpty {
-                    Text(unit).font(.caption2).foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .layoutPriority(0)
+    private func card(_ tab: DetailTab, title: String, value: String, unit: String, sub: String) -> some View {
+        SummaryCard(title: title, value: value, unit: unit, sub: sub)
+            .onTapGesture { openDetail(tab) }
+            .help((L10n.isEnglish ? "View " : "查看") + tab.title)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(Text(tab.title))
+            .accessibilityAction { openDetail(tab) }
+            .contextMenu {
+                ForEach(DetailTab.allCases, id: \.self) { item in
+                    Button(item.title) { openDetail(item) }.disabled(!model.canReport(tool: filterTool))
                 }
             }
-            Text(sub).font(.caption2)
-                .foregroundStyle(colorScheme == .light ? Color.secondary : Color.secondary.opacity(0.92))
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 6)
-        .clipped()
     }
 
     @ViewBuilder
@@ -559,6 +562,9 @@ struct PanelView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             Text(m.model).font(.callout).lineLimit(1).truncationMode(.middle)
+                                .help(model.lastPricing.price(for: m.model).map {
+                                    (L10n.isEnglish ? "Matched rule · " : "命中价格规则 · ") + $0.pattern
+                                } ?? (L10n.isEnglish ? "No matching price" : "未命中价格规则"))
                             Spacer()
                             Text(Fmt.tokens(disp(m.counts))).font(.callout).monospacedDigit()
                                 .rolling(Fmt.tokens(disp(m.counts)))
@@ -670,28 +676,37 @@ struct PanelView: View {
         }
     }
 
+    @ViewBuilder private func changeLabel(_ name: String, current: Double, previous: Double) -> some View {
+        if previous > 0 {
+            let change = (current - previous) / previous
+            Text(name + " \(change >= 0 ? "+" : "−")\(Fmt.percent(abs(change)))")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(change == 0 ? Color.secondary : (change > 0 ? Color.orange : Color.green))
+        } else if current > 0 {
+            Text(name + (L10n.isEnglish ? " New" : " 新增"))
+                .font(.caption.weight(.medium)).foregroundStyle(Color.orange)
+        }
+    }
+
     private func deltaNotes(_ s: Summary) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let prev = s.previousCounts, prev.total > 0 {
-                let currentRaw = s.comparableCounts.map { disp($0) } ?? disp(s.counts)
-                let prevRaw = disp(prev)
-                let tokenDiff = prevRaw > 0 ? Double(currentRaw - prevRaw) / Double(prevRaw) : 0
-                let target = s.previousLabel ?? L10n.t("上一周期")
-                HStack(spacing: 6) {
-                    Text(L10n.t("用量") + " \(tokenDiff >= 0 ? "+" : "−")\(Fmt.percent(abs(tokenDiff)))")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(tokenDiff >= 0 ? Color.orange : Color.green)
-                    if let pc = s.previousCost, pc > 0 {
-                        let cur = s.comparableCost ?? s.cost
-                        let costDiff = (cur - pc) / pc
-                        Text(L10n.t("费用") + " \(costDiff >= 0 ? "+" : "−")\(Fmt.percent(abs(costDiff)))")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(costDiff >= 0 ? Color.orange : Color.green)
+            if let prev = s.previousCounts {
+                let current = s.comparableCounts ?? s.counts
+                let curCost = s.comparableCost ?? s.cost
+                if disp(prev) > 0 || disp(current) > 0 || (s.previousCost ?? 0) > 0 || curCost > 0 {
+                    HStack(spacing: 6) {
+                        changeLabel(L10n.t("用量"), current: Double(disp(current)), previous: Double(disp(prev)))
+                        if s.comparisonMissingPrices == true {
+                            Text(L10n.isEnglish ? "Missing prices" : "费用缺价").font(.caption2).foregroundStyle(.secondary)
+                        } else if let pc = s.previousCost {
+                            changeLabel(L10n.t("费用"), current: curCost, previous: pc)
+                        }
+                        Text(L10n.t("对比") + (s.previousLabel ?? L10n.t("上一周期")))
+                            .font(.caption2).foregroundStyle(.secondary)
                     }
-                    Text(L10n.t("对比") + target)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
+            } else if s.range == .today, let label = s.previousLabel {
+                Text(label).font(.caption2).foregroundStyle(.secondary)
             }
             if let fc = s.forecastCost, fc > 0 {
                 HStack(spacing: 4) {
@@ -714,7 +729,11 @@ struct PanelView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            if let t = model.lastScan {
+            if !model.hasCompleteSnapshot && model.scanning {
+                Text(L10n.isEnglish ? "Loading history…" : "正在补齐历史…").font(.caption2).foregroundStyle(.secondary)
+            } else if !model.canReport(tool: filterTool), model.summary?.sourceStatuses.contains(where: \.hasReadFailure) == true {
+                Text(L10n.isEnglish ? "Partial data · retry" : "数据不完整，请刷新").font(.caption2).foregroundStyle(.orange)
+            } else if let t = model.lastScan {
                 Text(L10n.t("上次统计") + " " + timeFormatter.string(from: t)).font(.caption2).foregroundStyle(.secondary)
             }
             if let m = model.settingsMessage {
@@ -724,19 +743,22 @@ struct PanelView: View {
             Button(L10n.t("刷新")) { model.refresh() }
                 .buttonStyle(.borderless)
                 .keyboardShortcut("r", modifiers: .command)
-            Button(L10n.t("导出")) { CSVExport.present(model: model, range: model.range) }
+            Button(L10n.t("导出")) {
+                CSVExport.present(model: model, range: model.range, tool: filterTool, project: filterProject)
+            }
+                .disabled(!model.canReport(tool: filterTool))
                 .buttonStyle(.borderless)
                 .help(L10n.t("把当前范围的明细导出成 CSV"))
-            Button(L10n.t("小票")) { receiptOpen = true }
+            Button(L10n.t("小票")) { openReceipt() }
                 .buttonStyle(.borderless)
                 .help(L10n.t("把当前范围生成一张小票图片"))
-                .disabled(model.summariesByRange[model.range] == nil)
+                .disabled(!model.canReport(tool: filterTool))
                 .popover(isPresented: $receiptOpen, arrowEdge: .top) {
-                    ReceiptPreview(
-                        initialRange: model.range,
-                        earliestDayKey: model.summary?.calendarDays?.first(where: { $0.counts.total > 0 })?.day
-                    ).environmentObject(model)
+                    if let receiptSnapshot {
+                        ReceiptPreview(snapshot: receiptSnapshot).environmentObject(model)
+                    }
                 }
+                .onChange(of: receiptOpen) { _, open in if !open { receiptSnapshot = nil } }
             Button(L10n.t("设置")) { actions.openSettings() }
                 .buttonStyle(.borderless)
         }
@@ -775,5 +797,68 @@ struct PanelView: View {
         f.dateFormat = "HH:mm"
         return f
     }()
+}
+
+/// 悬停状态留在单个指标内，避免移入移出时重新计算面板汇总。
+private struct SummaryCard: View {
+    let title: String
+    let value: String
+    let unit: String
+    let sub: String
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text(title).font(.caption)
+                    .lineLimit(1)
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.85)
+                    .foregroundStyle(isHovered ? Color.primary : Color.secondary)
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color.primary.opacity(isHovered ? 1 : 0.75))
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value).font(.title3.bold()).monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .allowsTightening(true)
+                    .rolling(value)
+                    .layoutPriority(1)
+                if !unit.isEmpty {
+                    Text(unit).font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .layoutPriority(0)
+                }
+            }
+            Text(sub).font(.caption2)
+                .foregroundStyle(colorScheme == .light ? Color.secondary : Color.secondary.opacity(0.92))
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+        .clipped()
+        .background {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(isHovered ? (colorScheme == .dark ? 0.10 : 0.07) : 0))
+                .padding(.horizontal, 1)
+                .padding(.vertical, -4)
+                .allowsHitTesting(false)
+        }
+        .contentShape(Rectangle())
+        .onHover { inside in
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+                isHovered = inside
+            }
+        }
+    }
 }
 #endif

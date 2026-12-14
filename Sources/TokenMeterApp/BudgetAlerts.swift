@@ -11,20 +11,20 @@ extension AppModel {
     var dailyBudget: Double {
         get { UserDefaults.standard.double(forKey: "dailyBudget") }
         set {
+            notificationSender.cancel(prefix: "budgetAlert-day-")
             UserDefaults.standard.set(newValue, forKey: "dailyBudget")
             budgetRevision += 1
-            if newValue > 0 { Self.requestNotificationAuth() }
-            evaluateBudget()
+            if newValue > 0 { requestNotificationAuth() }
         }
     }
 
     var monthlyBudget: Double {
         get { UserDefaults.standard.double(forKey: "monthlyBudget") }
         set {
+            notificationSender.cancel(prefix: "budgetAlert-month-")
             UserDefaults.standard.set(newValue, forKey: "monthlyBudget")
             budgetRevision += 1
-            if newValue > 0 { Self.requestNotificationAuth() }
-            evaluateBudget()
+            if newValue > 0 { requestNotificationAuth() }
         }
     }
 
@@ -35,12 +35,23 @@ extension AppModel {
         return effectiveCost(for: s) >= b
     }
 
-    static func requestNotificationAuth() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+    func requestNotificationAuth() {
+        guard startServices else { return }
+        Task { @MainActor [weak self] in
+            let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true
+            guard let self else { return }
+            self.notificationNotice = granted ? nil : Self.notificationFailure
+            if granted { self.evaluateBudget() }
+        }
+    }
+
+    private static var notificationFailure: String {
+        L10n.isEnglish ? "Check notification permissions. TokenMeter will retry." : "通知未送出，请检查系统通知权限。后续统计会重试。"
     }
 
     func evaluateBudget() {
-        guard let todaySummary = summariesByRange[.today],
+        guard startServices, hasCompleteSnapshot,
+              let todaySummary = summariesByRange[.today], Calendar.current.isDateInToday(todaySummary.generatedAt),
               let monthSummary = summariesByRange[.thisMonth] else { return }
         let today = effectiveCost(for: todaySummary)
         let month = effectiveCost(for: monthSummary)
@@ -51,21 +62,77 @@ extension AppModel {
     }
 
     private func check(scope: String, key: String, budget: Double, cost: Double, label: String) {
-        guard budget > 0 else { return }
-        for level in Self.budgetLevels {
-            guard cost >= budget * level else { continue }
-            let flagKey = "budgetAlert-\(scope)-\(level)-\(key)"
-            guard !UserDefaults.standard.bool(forKey: flagKey) else { continue }
-            UserDefaults.standard.set(true, forKey: flagKey)
-            let pct = Int((cost / budget * 100).rounded())
-            let content = UNMutableNotificationContent()
-            content.title = L10n.t("TokenMeter 预算提醒")
-            content.body = L10n.isEnglish
-            ? "\(label) est. cost \(Fmt.cost(cost)) reached \(pct)% of the \(Fmt.cost(budget)) budget\(level >= 1 ? " (over budget)" : "")"
-            : "\(label)预估费用 \(Fmt.cost(cost)) 已达预算 \(Fmt.cost(budget)) 的 \(pct)%\(level >= 1 ? "（已超支）" : "")"
-            content.sound = .default
-            let req = UNNotificationRequest(identifier: flagKey, content: content, trigger: nil)
-            UNUserNotificationCenter.current().add(req)
+        guard budget > 0, budget.isFinite, cost.isFinite else { return }
+        let reached = Self.budgetLevels.filter { cost >= budget * $0 }
+        guard !reached.isEmpty else { return }
+        let keys = reached.map { "budgetAlert-\(scope)-\($0)-\(key)" }
+        guard let flag = keys.last, !UserDefaults.standard.bool(forKey: flag) else { return }
+        let pct = String(format: "%.0f", cost / budget * 100)
+        let body = L10n.isEnglish
+            ? "\(label) est. cost \(Fmt.cost(cost)) reached \(pct)% of the \(Fmt.cost(budget)) budget"
+            : "\(label)预估费用 \(Fmt.cost(cost)) 已达预算 \(Fmt.cost(budget)) 的 \(pct)%"
+        notificationSender.submit(id: flag, title: L10n.t("TokenMeter 预算提醒"), body: body) { [weak self] accepted in
+            guard accepted else { self?.notificationNotice = Self.notificationFailure; return }
+            for key in keys { UserDefaults.standard.set(true, forKey: key) }
+            self?.notificationNotice = nil
+        }
+    }
+
+    func evaluateBurst(at now: Date) {
+        guard burstLimit > 0 else { return }
+        for alert in burstMonitor.observe(buckets: lastBuckets, now: now, threshold: burstLimit) {
+            let key = "burstAlert-\(alert.tool)"
+            let last = UserDefaults.standard.double(forKey: key)
+            guard now.timeIntervalSince1970 - last >= UsageBurstMonitor.cooldown else { continue }
+            let body = L10n.isEnglish
+                ? "\(alert.tool) · \(Fmt.tokens(alert.tokens)) new tokens observed in 10 minutes, including cache."
+                : "\(alert.tool) 近 10 分钟新增 \(Fmt.tokens(alert.tokens)) tokens（含缓存）。"
+            notificationSender.submit(id: key, title: L10n.isEnglish ? "TokenMeter · Usage spike" : "TokenMeter · 用量突增",
+                                      body: body) { [weak self] accepted in
+                guard accepted else { self?.notificationNotice = Self.notificationFailure; return }
+                UserDefaults.standard.set(now.timeIntervalSince1970, forKey: key)
+                self?.notificationNotice = nil
+            }
+        }
+    }
+}
+
+/// 同一通知在途时合并重复请求。只有系统接受请求后调用方才更新去重标记。
+@MainActor
+final class NotificationSender {
+    typealias Delivery = (String, String, String) async throws -> Bool
+    private var pending: [String: Task<Void, Never>] = [:]
+    private let deliver: Delivery
+
+    init(deliver: @escaping Delivery = { id, title, body in
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        try Task.checkCancellation()
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        return true
+    }) {
+        self.deliver = deliver
+    }
+
+    func submit(id: String, title: String, body: String, completion: @escaping (Bool) -> Void) {
+        guard pending[id] == nil else { return }
+        pending[id] = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            let accepted = (try? await deliver(id, title, body)) == true
+            guard !Task.isCancelled else { return }
+            pending.removeValue(forKey: id)
+            completion(accepted)
+        }
+    }
+
+    func cancel(prefix: String) {
+        for id in pending.keys.filter({ $0.hasPrefix(prefix) }) {
+            pending.removeValue(forKey: id)?.cancel()
         }
     }
 }

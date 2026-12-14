@@ -11,11 +11,13 @@ public struct WorkBuddySource: UsageSource {
 
     public init() {}
 
+    public static let logDirectories = ["~/.workbuddy/traces", "~/.workbuddy/projects"]
+
     public func logFiles() -> [String] {
         // traces/ 是老的 span 格式；projects/ 是新版会话日志（2026-12 起 WorkBuddy 只写这里，
         // 实测 traces 从 11-27 之后再没有新文件，导致工具列表里 WorkBuddy 整个消失）。
         // 两边都扫，按文件格式各自解析。
-        SourcePaths.files(under: ["~/.workbuddy/traces", "~/.workbuddy/projects"], suffixes: [".jsonl"])
+        SourcePaths.files(under: Self.logDirectories, suffixes: [".jsonl"])
     }
 
     /// 是否为新版会话日志（projects/<工作区>/<会话>.jsonl）。
@@ -59,7 +61,7 @@ public struct WorkBuddySource: UsageSource {
             cache.store(path: path, buckets: buckets)
             builder.merge(buckets)
         })
-        return ScanResult(buckets: builder.buckets, files: files.count)
+        return ScanResult(buckets: builder.buckets, files: files.count, sessionPaths: files.filter(Self.isSessionLog))
     }
 
     public func parseFile(path: String) -> [UsageBucket] {
@@ -184,9 +186,14 @@ public struct WorkBuddySource: UsageSource {
     /// 去掉家目录前缀后取最后一段；纯时间戳/UUID 形式的目录名返回 nil（未归属）。
     static func projectName(fromWorkspaceDir dir: String) -> String {
         var name = dir
-        // 目录名形如 Users-<用户名>-<其余路径>，剥掉前两段
-        let parts = name.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
-        if parts.count == 3, parts[0] == "Users" { name = String(parts[2]) }
+        // 本机用户名可以含连字符。优先匹配完整目录名，再兼容其他用户导入的记录。
+        let prefix = "Users-" + (NSHomeDirectory() as NSString).lastPathComponent + "-"
+        if name.hasPrefix(prefix) {
+            name = String(name.dropFirst(prefix.count))
+        } else {
+            let parts = name.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
+            if parts.count == 3, parts[0] == "Users" { name = String(parts[2]) }
+        }
         // 剥掉常见的一级容器目录，留下真正的项目名（Documents-GEO → GEO）
         for container in ["Documents-", "Desktop-", "Downloads-", "Projects-"] where name.hasPrefix(container) {
             name = String(name.dropFirst(container.count))

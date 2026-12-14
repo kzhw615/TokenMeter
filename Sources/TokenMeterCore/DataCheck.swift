@@ -29,15 +29,18 @@ public enum DataCheck {
         var badDays = Set<String>()
         var futureDays = Set<String>()
         var badHours = 0
+        var checkedDays = Set<String>()
         for b in buckets {
             if b.hour < 0 || b.hour > 23 { badHours += 1 }
+            // 每个日期只解析一次。小时仍需逐桶检查，同一天可能有多条异常。
+            guard checkedDays.insert(b.day).inserted else { continue }
             guard let d = DayKey.date(from: b.day, calendar: cal) else { badDays.insert(b.day); continue }
-            if d > today.addingTimeInterval(86400) { futureDays.insert(b.day) }
+            if d > today { futureDays.insert(b.day) }
             if d < oldest { badDays.insert(b.day) }
         }
         if !badDays.isEmpty {
             issues.append(.init(level: .error, title: "存在非法日期分桶",
-                                detail: "\(badDays.count) 个日期无法解析或超出合理范围（如 \(badDays.prefix(3).joined(separator: "、"))），这些用量会被计入错误的日子"))
+                                detail: "\(badDays.count) 个日期无法解析或超出合理范围（如 \(badDays.sorted().prefix(3).joined(separator: "、"))），这些用量会被计入错误的日子"))
         }
         if !futureDays.isEmpty {
             issues.append(.init(level: .warning, title: "存在未来日期的数据",
@@ -50,9 +53,13 @@ public enum DataCheck {
 
         // ── 1b. 数据源自述的「无法统计」原因（如 Qoder 不在本地写 token）──────────
         // 这类不是错误，但用户会在界面上找不到对应工具，需要明确告知为什么。
-        for st in statuses where st.enabled && (st.note?.isEmpty == false) {
-            issues.append(.init(level: .info, title: "\(st.name) 暂无可统计的用量",
-                                detail: st.note ?? ""))
+        for st in statuses where st.enabled {
+            if st.hasReadFailure {
+                issues.append(.init(level: .warning, title: "\(st.name) 数据暂不完整",
+                                    detail: st.note ?? "部分日志未能读取，将重试"))
+            } else if let note = st.note, !note.isEmpty {
+                issues.append(.init(level: .info, title: "\(st.name) 暂无可统计的用量", detail: note))
+            }
         }
 
         // ── 2. 异常大的单条分桶（解析错位时常见）──────────────────────────────
@@ -83,7 +90,7 @@ public enum DataCheck {
         // ── 4. 扫描完整性（有数据源报了文件但没产出用量）────────────────────────
         // 数据源自己能解释原因（如 Qoder 本地不写 token）时，改用上面的「提示」，
         // 不再报「有日志但没有用量」这种会让人以为解析坏了的警告。
-        for st in statuses where st.enabled && st.files > 0 && st.note?.isEmpty != false {
+        for st in statuses where st.enabled && st.files > 0 && !st.hasReadFailure && st.note?.isEmpty != false {
             let has = buckets.contains { $0.tool == st.name }
             if !has {
                 issues.append(.init(level: .warning, title: "\(st.name) 有日志但没有用量",
@@ -97,12 +104,21 @@ public enum DataCheck {
     /// 价格覆盖检查（需要 PricingTable，单独一步，避免和分桶检查耦合）
     public static func pricingIssues(buckets: [UsageBucket], pricing: PricingTable) -> [DataIssue] {
         var missing: [String: Int64] = [:]
+        var checked: [String: String?] = [:]
         for b in buckets {
             // 必须用归一后的模型名：中转的 auto-gpt-6-1-terra 实际就是 gpt-6.1-terra，
             // 直接用原始名去查价格会误报「没有价格」（面板按模型列表里显示的是归一后的名字，
             // 两处不一致就出现了「明明有价格却报警」）。
-            let model = Aggregator.normalizedModel(b.model)
-            guard b.counts.total > 0, pricing.price(for: model) == nil else { continue }
+            guard b.counts.total > 0 else { continue }
+            let model: String?
+            if let cached = checked[b.model] {
+                model = cached
+            } else {
+                let name = Aggregator.normalizedModel(b.model)
+                model = pricing.price(for: name) == nil ? (name.isEmpty ? "未知模型" : name) : nil
+                checked.updateValue(model, forKey: b.model)
+            }
+            guard let model else { continue }
             missing[model, default: 0] += b.counts.total
         }
         guard !missing.isEmpty else { return [] }

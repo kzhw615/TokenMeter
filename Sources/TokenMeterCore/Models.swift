@@ -1,7 +1,7 @@
 import Foundation
 
 /// 四个口径的 token 计数（与各家 harness 日志对齐）
-public struct TokenCounts: Codable, Equatable, Sendable {
+public struct TokenCounts: Codable, Hashable, Sendable {
     public var input: Int64       // 未命中缓存的输入
     public var output: Int64      // 输出（含 reasoning）
     public var cacheRead: Int64   // 缓存读取
@@ -28,7 +28,7 @@ public struct TokenCounts: Codable, Equatable, Sendable {
 }
 
 /// 一个文件解析/缓存复用后的聚合桶：某天 + 某小时 + 某工具 + 某模型 + 某项目
-public struct UsageBucket: Codable, Equatable, Sendable {
+public struct UsageBucket: Codable, Hashable, Sendable {
     public var day: String        // yyyy-MM-dd（本地时区）
     public var hour: Int          // 0...23
     public var tool: String
@@ -131,7 +131,6 @@ public enum RangeKind: String, CaseIterable, Codable, Sendable {
         case .all: return nil
         }
     }
-    /// 范围结束日（闭区间）；开放式范围返回 nil
     /// 环比对象的自然语言说明（配合 previousDayRange 的起止日给出具体日期）
     public func previousPeriodName(now: Date = Date(), calendar: Calendar = .current) -> String? {
         if Fmt.english {
@@ -216,6 +215,7 @@ public enum RangeKind: String, CaseIterable, Codable, Sendable {
         return (DayKey.key(for: prevStart, calendar: calendar), DayKey.key(for: prevEnd, calendar: calendar))
     }
 
+    /// 预设本身的结束日。开放式范围返回 nil。
     public func endDayKey(now: Date = Date(), calendar: Calendar = .current) -> String? {
         switch self {
         case .yesterday: return startDayKey(now: now, calendar: calendar)
@@ -226,6 +226,11 @@ public enum RangeKind: String, CaseIterable, Codable, Sendable {
             return DayKey.key(for: d, calendar: calendar)
         default: return nil
         }
+    }
+
+    /// 报表只覆盖统计时点所在日及以前。未来时间戳仍留给数据体检，跨日后自然计入。
+    func reportEndDay(now: Date, calendar: Calendar = .current) -> String {
+        endDayKey(now: now, calendar: calendar) ?? DayKey.key(for: now, calendar: calendar)
     }
 }
 
@@ -238,21 +243,30 @@ public enum DayKey {
         return f
     }()
     private static let lock = NSLock()
+    private static var zone = TimeZone.current
+    /// 日期和小时必须使用同一个时区。系统切换时区后，初始化过的 DateFormatter 不会自行切换。
+    private static func configure(_ calendar: Calendar) {
+        let requested = calendar.timeZone
+        if requested != zone {
+            fmt.timeZone = requested
+            zone = requested
+        }
+    }
     public static func date(from key: String, calendar: Calendar = .current) -> Date? {
         lock.lock()
         defer { lock.unlock() }
+        configure(calendar)
         return fmt.date(from: key)
     }
 
     public static func key(for date: Date, calendar: Calendar = .current) -> String {
         lock.lock()
         defer { lock.unlock() }
+        configure(calendar)
         return fmt.string(from: date)
     }
     public static func date(for key: String) -> Date? {
-        lock.lock()
-        defer { lock.unlock() }
-        return fmt.date(from: key)
+        date(from: key)
     }
 }
 
@@ -344,6 +358,8 @@ public struct Summary: Codable, Sendable {
     /// 环比：上一个等长周期的总量（用于「本周 vs 上周」）
     public var previousCounts: TokenCounts?
     public var previousCost: Double?
+    /// 任一可比时段中存在缺价时，不以零元作为费用涨幅的分母。
+    public var comparisonMissingPrices: Bool?
     /// 环比对象说明，如「昨天同期（0:00–10:00）」「前 7 天（11/04–11/10）」
     public var previousLabel: String?
     /// 与 previousCounts 同口径的「本期」值（今天只算已过完整点），保证百分比公平
@@ -390,10 +406,13 @@ public struct ProjectModels: Codable, Sendable {
     }
 }
 
-public struct SourceStatus: Codable, Sendable {
+public struct SourceStatus: Codable, Sendable, Equatable {
     public var id: String
     public var name: String
     public var enabled: Bool
     public var files: Int
     public var note: String?
+    /// 可恢复的读取错误。来源本身不记录用量时只带说明，不影响其他来源的报表。
+    public var failedFiles: Int? = nil
+    public var hasReadFailure: Bool { enabled && (failedFiles ?? 0) > 0 }
 }

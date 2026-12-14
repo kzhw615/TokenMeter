@@ -13,6 +13,44 @@ struct PriceEditorView: View {
         var output: String
         var cr: String
         var cw: String
+        var note: String? = nil
+    }
+
+    struct InvalidRow: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
+    }
+
+    /// 任何一行有误都不写盘，避免保存时静默丢失用户价格。
+    static func validated(_ rows: [Row]) throws -> PricingTable {
+        guard !rows.isEmpty else { throw InvalidRow(reason: L10n.t("没有有效行")) }
+        var seen: [String: Int] = [:]
+        var prices: [ModelPrice] = []
+        for (index, row) in rows.enumerated() {
+            let prefix = L10n.isEnglish ? "Row \(index + 1) " : "第 \(index + 1) 行"
+            let name = row.pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else {
+                throw InvalidRow(reason: prefix + (L10n.isEnglish ? "needs a name" : "缺少模型名"))
+            }
+            if let first = seen[name.lowercased()] {
+                throw InvalidRow(reason: prefix + (L10n.isEnglish ? "duplicates row \(first)" : "与第 \(first) 行重复"))
+            }
+            seen[name.lowercased()] = index + 1
+            func rate(_ raw: String, _ field: String) throws -> Double {
+                guard let v = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)), v >= 0, v.isFinite else {
+                    throw InvalidRow(reason: prefix + L10n.t(field) + (L10n.isEnglish ? " is invalid" : "单价无效"))
+                }
+                return v
+            }
+            func optionalRate(_ raw: String, _ field: String) throws -> Double? {
+                if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+                return try rate(raw, field)
+            }
+            prices.append(try ModelPrice(pattern: name, input: rate(row.input, "输入"), output: rate(row.output, "输出"),
+                                         cacheRead: optionalRate(row.cr, "缓存读"), cacheWrite: optionalRate(row.cw, "缓存写"),
+                                         note: row.note))
+        }
+        return PricingTable(prices: prices)
     }
 
     @State private var rows: [Row] = []
@@ -39,7 +77,8 @@ struct PriceEditorView: View {
             }
             .buttonStyle(.plain)
             if expanded {
-            Text(L10n.t("单位：美元 / 百万 tokens；名称按子串匹配，从上到下先命中先生效。"))
+            Text(L10n.isEnglish ? "USD per 1M tokens. Specific rules override family matches. Ties use row order."
+                                : "美元 / 百万 tokens。具体型号优先于家族规则，其余按行顺序匹配。")
                 .font(.caption2).foregroundStyle(.tertiary)
             columnHeader
             ScrollView {
@@ -115,34 +154,35 @@ struct PriceEditorView: View {
                 input: String($0.input),
                 output: String($0.output),
                 cr: $0.cacheRead.map { String($0) } ?? "",
-                cw: $0.cacheWrite.map { String($0) } ?? "")
+                cw: $0.cacheWrite.map { String($0) } ?? "", note: $0.note)
         }
         message = ""
     }
 
     private func save() {
-        var prices: [ModelPrice] = []
-        for r in rows {
-            guard !r.pattern.isEmpty,
-                  let i = Double(r.input), let o = Double(r.output) else { continue }
-            prices.append(ModelPrice(pattern: r.pattern, input: i, output: o,
-                                     cacheRead: Double(r.cr), cacheWrite: Double(r.cw)))
-        }
-        guard !prices.isEmpty else { message = L10n.t("没有有效行"); return }
         do {
-            try PricingTable.save(PricingTable(prices: prices))
-            message = L10n.t("已保存") + " \(prices.count)"
+            let table = try Self.validated(rows)
+            try PricingTable.save(table)
+            message = L10n.t("已保存") + " \(table.prices.count)"
             model.refresh()
+        } catch let issue as InvalidRow {
+            message = issue.reason
         } catch {
             message = L10n.t("保存失败：") + error.localizedDescription
         }
     }
 
     private func reset() {
-        try? FileManager.default.removeItem(at: PricingTable.overrideURL)
-        reload()
-        model.refresh()
-        message = L10n.t("已恢复内置价格表")
+        do {
+            if FileManager.default.fileExists(atPath: PricingTable.overrideURL.path) {
+                try FileManager.default.removeItem(at: PricingTable.overrideURL)
+            }
+            reload()
+            model.refresh()
+            message = L10n.t("已恢复内置价格表")
+        } catch {
+            message = L10n.t("保存失败：") + error.localizedDescription
+        }
     }
 }
 #endif

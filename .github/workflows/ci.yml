@@ -18,5 +18,8 @@ jobs:
       - name: Build
         run: swift build
 
-      - name: Unit tests
-        run: swift test
+      - name: Unit and app refresh tests in an isolated home
+        run: python3 Scripts/test_isolated.py
+
+      - name: CLI regression tests
+        run: python3 Scripts/test_cli.py --binary .build/debug/tokenmeter

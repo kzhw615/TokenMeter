@@ -104,25 +104,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             func tryRender() {
                 guard let model = self.model else { return }
                 let r = targetRange ?? model.range
-                let ready = !model.scanning && (model.summariesByRange[r] ?? model.summariesByRange[model.range]) != nil
-                if !ready && waited < 900 {
+                if model.scanning && waited < 900 {
                     waited += 2
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { tryRender() }
                     return
                 }
-                render(model: model, range: r)
+                if !model.scanning && model.hasCompleteSnapshot {
+                    render(model: model, range: r)
+                } else {
+                    FileHandle.standardError.write(Data("DBG receipt skipped: incomplete scan\n".utf8))
+                }
+                if ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_EXIT"] != nil {
+                    NSApp.terminate(nil)
+                }
             }
             func render(model: AppModel, range: RangeKind) {
-                guard let s = model.summariesByRange[range] ?? model.summariesByRange[model.range] else { return }
-                let data = ReceiptData(summary: s, topModelsPerTool: compact ? 5 : .max)
+                guard let s = model.summariesByRange[range] else { return }
+                let data = ReceiptData(summary: s, now: s.generatedAt, topModelsPerTool: compact ? 5 : .max,
+                                       scope: UsageScope(includeCache: model.includeCache))
                 let img = ReceiptRenderer.render(data, icons: model.harnessIcons)
                 if let png = ReceiptRenderer.draw(img) {
                     try? png.write(to: URL(fileURLWithPath: out))
                     let tot = String(format: "%.2f", s.cost)
                     FileHandle.standardError.write(Data("DBG receipt wrote \(out) cost=\(tot) scanned=\(!model.scanning)\n".utf8))
-                }
-                if ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_EXIT"] != nil {
-                    NSApp.terminate(nil)
                 }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { tryRender() }
@@ -224,15 +228,28 @@ fileprivate func ensureClaudeHooks() {
         p.waitUntilExit()
     }
 
-/// 扫描缓存常驻内存（独立于 MainActor，供后台扫描任务读写）
-/// 缓存落盘串行队列：避免 App/CLI 并发写造成半成品覆盖
-enum Config {
-    static let saveQueue = DispatchQueue(label: "local.tokenmeter.cache-save", qos: .utility)
-}
-
+/// 后台任务独占可变缓存。内存压力下释放；与 CLI 并发时通过磁盘指纹复核。
 enum CacheStore {
-    static let lock = NSLock()
-    static var cache: ScanCache?
+    private static let lock = NSLock()
+    private static var cache: ScanCache?
+    private static let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+    private static let observe: Void = {
+        pressure.setEventHandler { lock.withLock { cache = nil } }
+        pressure.resume()
+    }()
+
+    static func take() -> ScanCache {
+        _ = observe
+        let previous = lock.withLock { () -> ScanCache? in
+            defer { cache = nil }
+            return cache
+        }
+        return ScanCache.load(reusing: previous)
+    }
+
+    static func store(_ snapshot: ScanCache) {
+        lock.withLock { cache = snapshot.canKeepInMemory ? snapshot : nil }
+    }
 }
 
 /// 火苗图标：只订阅 FlameTicker，不牵动面板其它内容重绘

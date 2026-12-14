@@ -210,9 +210,8 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(LineReader.lastCompleteLineBoundary(path: file.path), complete)
     }
 
-    /// OpenMausBot 要出现在活动源列表里（悬浮坞据此展示它）
-    /// 凌晨 0 点这一小时也要比「同期」，不能退化成对比昨天一整天
-    func testTodayComparisonAtMidnightUsesSameHour() {
+    /// 凌晨 0 点还没有完整小时。1 点之后再比较双方的第一个小时。
+    func testTodayComparisonUsesCompletedHoursOnly() {
         let cal = Calendar.current
         let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 0, minute: 30))!
         let fmt = DateFormatter()
@@ -227,8 +226,14 @@ final class TokenMeterCoreTests: XCTestCase {
         let t0 = UsageBucket(day: today, hour: 0, tool: "T", model: "m",
                              counts: TokenCounts(input: 400), requests: 1)
 
-        let sum = Aggregator.summarize(buckets: [yFull, yLater, t0], range: .today,
+        let midnight = Aggregator.summarize(buckets: [yFull, yLater, t0], range: .today,
                                        pricing: PricingTable.load(), statuses: [], now: now)
+        XCTAssertEqual(midnight.counts.total, 400)
+        XCTAssertNil(midnight.previousCounts)
+        XCTAssertNil(midnight.comparableCost)
+        XCTAssertEqual(midnight.previousLabel, "暂无完整小时")
+        let sum = Aggregator.summarize(buckets: [yFull, yLater, t0], range: .today,
+                                       pricing: PricingTable.load(), statuses: [], now: now.addingTimeInterval(3600))
         // 只应比昨天 0 点这一小时（1000），不能把昨天 10 点的 50000 也算进来
         XCTAssertEqual(sum.previousCounts?.total, 1000)
         XCTAssertEqual(sum.comparableCounts?.total, 400)
@@ -701,7 +706,24 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertTrue(issues.contains { $0.title.contains("未来日期") })
     }
 
-    /// 体检：有日志但没用量应被报出（历史上出现过的"扫了但没数"）
+    func testDataCheckValidatesEveryHourButGroupsRepeatedDates() {
+        let now = DayKey.date(from: "2026-11-11")!
+        let b = UsageBucket(day: "2026-11-12", hour: 13, tool: "DSH", model: "",
+                            counts: TokenCounts(input: 13), requests: 1)
+        var early = b, late = b
+        early.hour = -1
+        late.hour = 24
+        let partial = SourceStatus(id: "dsh", name: "DSH", enabled: true, files: 2,
+                                   note: "重试", failedFiles: 1)
+        let issues = DataCheck.run(buckets: [b, early, late], statuses: [partial], now: now)
+        XCTAssertEqual(issues.count, 3)
+        XCTAssertTrue(issues.contains { $0.title.contains("未来日期") && $0.detail.hasPrefix("1 个日期") })
+        XCTAssertTrue(issues.contains { $0.title.contains("非法小时") && $0.detail.hasPrefix("2 条") })
+        XCTAssertTrue(issues.contains { $0.title.contains("数据暂不完整") && $0.level == .warning })
+        let prices = DataCheck.pricingIssues(buckets: [b, early], pricing: PricingTable(prices: []))
+        XCTAssertTrue(prices.first?.detail.contains("未知模型（26）") == true)
+    }
+
     /// 数据体检必须用归一后的模型名，否则「有价格的中转别名」会被误报成缺价格
     func testDataCheckUsesNormalizedModelNames() {
         let pricing = PricingTable.load()
@@ -721,6 +743,7 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertFalse(reported[0].detail.contains("auto-nonexistent-model"))
     }
 
+    /// 体检：有日志但没用量应被报出（历史上出现过的"扫了但没数"）
     func testDataCheckFlagsEmptySource() {
         let now = DayKey.date(from: "2026-11-11")!
         let st = SourceStatus(id: "x", name: "Codex", enabled: true, files: 100, note: nil)
