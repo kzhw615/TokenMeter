@@ -31,7 +31,7 @@ public struct OpenMausBotSource: UsageSource {
                 builder.merge([b])
             }
         }
-        return ScanResult(buckets: builders.values.flatMap(\.buckets), files: files.count)
+        return ScanResult(buckets: builders.values.flatMap(\.buckets), files: files.count, sessionPaths: files)
     }
 
     /// bots.json 里 botId → 分组名（section），没有分组时用 bot 名称

@@ -23,6 +23,10 @@ struct PriceEditorView: View {
 
     /// 任何一行有误都不写盘，避免保存时静默丢失用户价格。
     static func validated(_ rows: [Row]) throws -> PricingTable {
+        try validated(rows, trackingBuiltinOverrides: false)
+    }
+
+    static func validated(_ rows: [Row], trackingBuiltinOverrides: Bool) throws -> PricingTable {
         guard !rows.isEmpty else { throw InvalidRow(reason: L10n.t("没有有效行")) }
         var seen: [String: Int] = [:]
         var prices: [ModelPrice] = []
@@ -50,12 +54,58 @@ struct PriceEditorView: View {
                                          cacheRead: optionalRate(row.cr, "缓存读"), cacheWrite: optionalRate(row.cw, "缓存写"),
                                          note: row.note))
         }
-        return PricingTable(prices: prices)
+        guard trackingBuiltinOverrides else {
+            return PricingTable(prices: prices)
+        }
+        let builtinMap: [String: ModelPrice] = Dictionary(
+            uniqueKeysWithValues: PricingTable.builtin.map { ($0.pattern.lowercased(), $0) }
+        )
+        var overrides = Set<String>()
+        for p in prices {
+            let key = p.pattern.lowercased()
+            if let base = builtinMap[key], base != p {
+                overrides.insert(key)
+            }
+        }
+        return PricingTable(
+            prices: prices,
+            templateVersion: PricingTable.builtinVersion,
+            customizedPatterns: overrides.isEmpty ? nil : overrides
+        )
     }
 
     @State private var rows: [Row] = []
     @State private var message = ""
     @State private var expanded = false
+    @State private var searchText = ""
+    @State private var recentOnly = false
+
+    private var recentMatchedPatterns: Set<String> {
+        let models = model.summariesByRange[.thisMonth]?.models ?? model.summariesByRange[.all]?.models ?? []
+        let table = PricingTable(prices: PricingTable.builtin)
+        var matched = Set<String>()
+        for m in models {
+            if let hit = table.price(for: m.model) {
+                matched.insert(hit.pattern.lowercased())
+            }
+        }
+        return matched
+    }
+
+    private func rowMatchesFilter(_ row: Row) -> Bool {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty && !row.pattern.lowercased().contains(q) {
+            return false
+        }
+        if recentOnly {
+            let pat = row.pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if pat.isEmpty { return true }
+            let recent = recentMatchedPatterns
+            let models = model.summariesByRange[.thisMonth]?.models ?? model.summariesByRange[.all]?.models ?? []
+            return recent.contains(pat) || models.contains { $0.model.lowercased().contains(pat) }
+        }
+        return true
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -77,34 +127,66 @@ struct PriceEditorView: View {
             }
             .buttonStyle(.plain)
             if expanded {
-            Text(L10n.isEnglish ? "USD per 1M tokens. Specific rules override family matches. Ties use row order."
-                                : "美元 / 百万 tokens。具体型号优先于家族规则，其余按行顺序匹配。")
+            Text(L10n.isEnglish ? "USD per 1M tokens. Specific rules override family matches. Edited built-ins stay pinned across updates."
+                                : "美元 / 百万 tokens。具体型号优先于家族规则；手动改过的条目在后续升级时会自动保留。")
                 .font(.caption2).foregroundStyle(.tertiary)
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                    TextField(L10n.t("筛选模型"), text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.caption2)
+                    if !searchText.isEmpty {
+                        Button { searchText = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
+
+                Picker("", selection: $recentOnly) {
+                    Text(L10n.t("全部")).tag(false)
+                    Text(L10n.t("近期用到")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 112)
+            }
             columnHeader
             ScrollView {
                 VStack(spacing: 4) {
                     ForEach($rows) { $r in
-                        HStack(spacing: 4) {
-                            TextField(L10n.t("模型名称"), text: $r.pattern)
-                                .textFieldStyle(.plain)
-                                .padding(.horizontal, 5).padding(.vertical, 3)
-                                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
-                                .frame(width: 132)
-                            priceField($r.input)
-                            priceField($r.output)
-                            priceField($r.cr)
-                            priceField($r.cw)
-                            Button {
-                                rows.removeAll { $0.id == r.id }
-                            } label: {
-                                Image(systemName: "minus.circle")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
+                        if rowMatchesFilter(r) {
+                            HStack(spacing: 4) {
+                                TextField(L10n.t("模型名称"), text: $r.pattern)
+                                    .textFieldStyle(.plain)
+                                    .padding(.horizontal, 5).padding(.vertical, 3)
+                                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
+                                    .frame(width: 132)
+                                priceField($r.input)
+                                priceField($r.output)
+                                priceField($r.cr)
+                                priceField($r.cw)
+                                Button {
+                                    rows.removeAll { $0.id == r.id }
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help(L10n.t("删除这一行"))
                             }
-                            .buttonStyle(.borderless)
-                            .help(L10n.t("删除这一行"))
+                            .font(.caption2)
                         }
-                        .font(.caption2)
                     }
                 }
             }
@@ -113,10 +195,22 @@ struct PriceEditorView: View {
             .padding(.trailing, 4)
             HStack(spacing: 8) {
                 Button(L10n.t("保存")) { save() }
-                Button(L10n.t("加一行")) { rows.append(Row(pattern: "", input: "", output: "", cr: "", cw: "")) }
+                Button(L10n.t("加一行")) {
+                    searchText = ""
+                    recentOnly = false
+                    rows.append(Row(pattern: "", input: "", output: "", cr: "", cw: ""))
+                }
+                Button(L10n.t("同步在线价目")) {
+                    model.syncPricingCatalog { msg in
+                        reload()
+                        message = msg
+                    }
+                }
+                .disabled(model.pricingSyncing)
+                if model.pricingSyncing { ProgressView().controlSize(.mini) }
                 Button(L10n.t("恢复内置")) { reset() }
                 Spacer()
-                Text(message).font(.caption2).foregroundStyle(.secondary)
+                Text(message).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             .font(.caption)
             }
@@ -161,7 +255,7 @@ struct PriceEditorView: View {
 
     private func save() {
         do {
-            let table = try Self.validated(rows)
+            let table = try Self.validated(rows, trackingBuiltinOverrides: true)
             try PricingTable.save(table)
             message = L10n.t("已保存") + " \(table.prices.count)"
             model.refresh()

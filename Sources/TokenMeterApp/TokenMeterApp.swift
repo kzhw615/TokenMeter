@@ -10,9 +10,11 @@ final class AppModel: ObservableObject {
     /// 所有范围的预计算结果：切换范围 = 内存查表，瞬时响应
     @Published private(set) var summariesByRange: [RangeKind: Summary] = [:]
     /// 最近一次扫描的原始分桶与价目表：导出 CSV 用（不参与 UI 渲染）
-    private(set) var lastBuckets: [UsageBucket] = []
-    private(set) var lastPricing: PricingTable = .load()
-    private(set) var lastSessions = SessionIndex()
+    var lastBuckets: [UsageBucket] = []
+    var lastPricing: PricingTable = .load()
+    var lastSessions = SessionIndex()
+    var detailSheetOpen = false
+    var idleTrimWorkItem: DispatchWorkItem?
     private var refreshKey: RefreshKey?
     private var refreshRequested = false
     private var pollingActivity = false
@@ -40,7 +42,7 @@ final class AppModel: ObservableObject {
     var summary: Summary? { summariesByRange[range] }
 
     @Published var range: RangeKind = .today
-    private var lastFullScanAt: Date?
+    var lastFullScanAt: Date?
     @Published var lastScan: Date?
     @Published var scanning = false {
         didSet { updateScanProgressTimer() }
@@ -62,6 +64,7 @@ final class AppModel: ObservableObject {
     @Published var scanLabel: String = ""
     private var scanProgress: ScanProgress?
     @Published var updateChecking = false
+    @Published var pricingSyncing = false
     /// 检查更新的结果提示（已是最新 / 失败原因 / 发现新版），面板头部展示
     @Published var updateNotice: String?
     /// 最近一次检查失败的具体原因，用于拼提示文案
@@ -72,11 +75,14 @@ final class AppModel: ObservableObject {
             guard panelOpen != oldValue else { return }
             if scanning { updateScanProgressTimer() }
             if panelOpen {
+                cancelIdleSessionTrim()
                 panelOpenedAt = Date()
                 if debouncedRefresh != nil || (!scanning && Date().timeIntervalSince(lastRefreshAt) >= refreshInterval) {
                     refresh()
                 }
                 if Date().timeIntervalSince(lastPollAt) >= 5 { pollActivity() }
+            } else {
+                scheduleIdleSessionTrimIfNeeded()
             }
         }
     }
@@ -107,7 +113,7 @@ final class AppModel: ObservableObject {
             if scanning { updateScanProgressTimer() }
         }
     }
-    private let dockController = SideDockController()
+    let dockController = SideDockController()
     /// 仅供自测钩子读取
     var dockControllerForTest: SideDockController { dockController }
 
@@ -130,7 +136,7 @@ final class AppModel: ObservableObject {
 
     /// 燃烧速率（tokens/秒），由热扫描采样差分得出
     @Published var burnRate: Int64?
-    private var rateSampler = BurnRateSampler()
+    var rateSampler = BurnRateSampler()
 
     /// 更新检查状态
     @Published var latestVersion: String?
@@ -172,7 +178,7 @@ final class AppModel: ObservableObject {
     @Published var burningSources: [String] = [] {
         didSet { updateFlameTimer() }
     }
-    private static let forceBurn = ProcessInfo.processInfo.environment["TOKENMETER_FORCE_BURN"] != nil
+    static let forceBurn = ProcessInfo.processInfo.environment["TOKENMETER_FORCE_BURN"] != nil
     private static let forcedFlameTier = ProcessInfo.processInfo.environment["TOKENMETER_FLAME_TIER"]
     var isBurning: Bool {
         // 调试：TOKENMETER_FORCE_BURN=1 强行进入「燃烧中」，方便验证菜单栏宽度变化
@@ -186,13 +192,14 @@ final class AppModel: ObservableObject {
     @Published private(set) var sourceSignals: [String: DockSignal] = [:]
     @Published var dataIssues: [DataIssue] = []
     @Published private(set) var burstLimit = Int64(UserDefaults.standard.integer(forKey: "burstLimit"))
+    @Published private(set) var burstCostLimit: Double = UserDefaults.standard.double(forKey: "burstCostLimit")
     @Published var notificationNotice: String?
     let notificationSender = NotificationSender()
     var burstMonitor = UsageBurstMonitor()
     private var burstTimer: Timer?
 
     func setBurstLimit(_ value: Int64) {
-        notificationSender.cancel(prefix: "burstAlert-")
+        notificationSender.cancel(prefix: "burstAlert-tokens-")
         burstLimit = max(0, value)
         UserDefaults.standard.set(burstLimit, forKey: "burstLimit")
         burstMonitor = UsageBurstMonitor()
@@ -204,10 +211,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func setBurstCostLimit(_ value: Double) {
+        notificationSender.cancel(prefix: "burstAlert-cost-")
+        let clean = (value.isFinite && value > 0) ? value : 0
+        burstCostLimit = clean
+        UserDefaults.standard.set(clean, forKey: "burstCostLimit")
+        burstMonitor = UsageBurstMonitor()
+        notificationNotice = nil
+        updateBurstTimer()
+        if clean > 0 && startServices {
+            requestNotificationAuth()
+            refresh()
+        }
+    }
+
     private func updateBurstTimer() {
         burstTimer?.invalidate()
         burstTimer = nil
-        guard startServices, burstLimit > 0 else { return }
+        guard startServices, (burstLimit > 0 || burstCostLimit > 0) else { return }
         // 用户主动打开提醒时才维持观察窗口。已有事件触发过扫描则跳过。
         burstTimer = Timer.scheduledTimer(withTimeInterval: 240, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -247,57 +268,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func isSubscription(_ tool: String) -> Bool { subscriptionTools.contains(tool) }
-
-    func toggleSubscription(_ tool: String) {
-        if subscriptionTools.contains(tool) { subscriptionTools.remove(tool) }
-        else { subscriptionTools.insert(tool) }
-    }
-
-    func subscriptionFee(for tool: String) -> Double { subscriptionFees[tool] ?? 0 }
-
-    func setSubscriptionFee(_ fee: Double, for tool: String) {
-        if fee <= 0 { subscriptionFees.removeValue(forKey: tool) }
-        else { subscriptionFees[tool] = fee }
-    }
-
-    func costBreakdown(for s: Summary) -> (payg: Double, subscription: Double) {
-        guard !subscriptionTools.isEmpty else { return (s.cost, 0) }
-        var sub = 0.0
-        for t in s.tools where subscriptionTools.contains(t.tool) {
-            sub += t.cost
-        }
-        let payg = max(0, s.cost - sub)
-        return (payg, sub)
-    }
-
-    func effectiveCost(for s: Summary) -> Double {
-        excludeSubscriptionFromBudget ? costBreakdown(for: s).payg : s.cost
-    }
-
-    func filteredSummary(tool: String?, project: String?) -> Summary? {
-        guard tool != nil || project != nil else { return summary }
-        guard lastFullScanAt != nil else { return nil }
-        // 记忆化：body 每次求值都会调这里（hover 是 60–120Hz），不缓存的话
-        // 鼠标在面板上移动的每一帧都要重跑一遍 1.5 万桶过滤 + 完整聚合。
-        let key = FilterKey(tool: tool, project: project, range: range, scanAt: lastFullScanAt)
-        if let hit = filteredCache, hit.key == key { return hit.value }
-        let filtered = UsageScope(tool: tool, project: project).filter(lastBuckets)
-        let statuses = summary?.sourceStatuses ?? []
-        let value = Aggregator.summarize(buckets: filtered, range: range, pricing: lastPricing, statuses: statuses,
-                                         now: summary?.generatedAt ?? Date())
-        filteredCache = (key, value)
-        return value
-    }
-
-    /// filteredSummary 的记忆化键：范围或扫描结果变了就重算
-    private struct FilterKey: Equatable {
-        let tool: String?
-        let project: String?
-        let range: RangeKind
-        let scanAt: Date?
-    }
-    private var filteredCache: (key: FilterKey, value: Summary?)?
+    var filteredCache: (key: FilterKey, value: Summary?)?
     /// 面板外观：auto（跟随系统）/ dark / light
     @Published var panelAppearance: String = UserDefaults.standard.string(forKey: "panelAppearance") ?? "auto" {
         didSet { UserDefaults.standard.set(panelAppearance, forKey: "panelAppearance") }
@@ -331,47 +302,7 @@ final class AppModel: ObservableObject {
     }
     /// harness 真实 App 图标（本机装了 .app 的源）；其余用品牌色字母徽章
     @Published var harnessIcons: [String: NSImage] = [:]
-    private static let harnessAppPaths: [String: String] = [
-        "WorkBuddy": "/Applications/WorkBuddy.app",
-    ]
-    /// 内置品牌 logo 资源名（官网 favicon/官方 logo 打包）
-    private static let harnessBundledIcons: [String: String] = [
-        "Claude Code": "claude",      // Anthropic spark
-        "Codex": "codex",              // OpenAI knot
-        "DSH": "deepseek",             // DeepSeek whale
-        "OpenCode": "opencode",        // opencode block glyph
-        "Hermes": "hermes",            // 用户提供：黑白女孩标
-        "ZCode": "zcode",              // 用户提供：黑底白 Z
-        "Reasonix": "reasonix",        // reasonix.io favicon
-        "Droid": "droid",              // Factory AI 官方 avatar
-        "Kiro": "kiro",                // kiro.dev favicon（紫底幽灵）
-        "Copilot CLI": "copilot",      // GitHub Copilot 官方 mark（反白）
-        "MiniMax Code": "minimax",     // minimax.io favicon
-        "Qoder": "qoder",              // Qoder 官方 avatar
-        "OpenMausBot": "openmausbot",  // 用户提供：黑白幽灵标
-        "Antigravity": "antigravity",  // 官方 app 图标（/Applications/Antigravity.app icon.icns 提取）
-    ]
-    private var harnessIconsLoaded = false
-    func loadHarnessIcons() {
-        guard !harnessIconsLoaded else { return }
-        harnessIconsLoaded = true
-        var icons: [String: NSImage] = [:]
-        for (name, res) in Self.harnessBundledIcons {
-            if let url = Bundle.module.url(forResource: res, withExtension: "png", subdirectory: "harness"),
-               let img = NSImage(contentsOf: url), img.size.width > 0 {
-                icons[name] = img
-            }
-        }
-        for (name, path) in Self.harnessAppPaths where FileManager.default.fileExists(atPath: path) {
-            let img = NSWorkspace.shared.icon(forFile: path)
-            if img.size.width > 0 { icons[name] = img }
-        }
-        // 调试：TOKENMETER_HIDE_ICON=Qoder 临时去掉某个图标，用来验证「缺图标」时的回退样式
-        if let hide = ProcessInfo.processInfo.environment["TOKENMETER_HIDE_ICON"] {
-            icons[hide] = nil
-        }
-        harnessIcons = icons
-    }
+    var harnessIconsLoaded = false
 
     /// 侧边坞是否展示 harness 状态条（总开关）
     @Published var dockShowHarness: Bool = UserDefaults.standard.object(forKey: "dockShowHarness") == nil ? true : UserDefaults.standard.bool(forKey: "dockShowHarness") {
@@ -390,30 +321,6 @@ final class AppModel: ObservableObject {
     /// 菜单栏与悬浮坞共用速度设置，延用原有的持久化键。
     @Published var rateDisplayMode: String = UserDefaults.standard.string(forKey: "menuBarRateMode") ?? "auto" {
         didSet { UserDefaults.standard.set(rateDisplayMode, forKey: "menuBarRateMode") }
-    }
-
-    func menuBarText(_ s: Summary, includeRate: Bool = true) -> String {
-        let shown = includeCache ? s.counts.total : s.counts.input + s.counts.output
-        // 速率段不再用 figure space 补成定宽。
-        // 补位是为了避免数字位数变化让图标左右挪，但代价是低速时（如 923/s）
-        // 会留下一大段看不见的空白，看起来像「速度和用量之间隔了很远」。
-        // 现在只在菜单栏拥挤时整体收起速率，宁可接受几 pt 的位数抖动。
-        let value = burnRate ?? (Self.forceBurn ? 29_500 : 0)
-        let wantsRate = includeRate && isBurning && (rateDisplayMode == "always" || Self.forceBurn || value > 0)
-        let rate = wantsRate ? "\(Fmt.compactTokens(value))/s · " : ""
-        switch menuBarStyle {
-        // 与面板、坞保持一致：用 Fmt.tokens（亿两位小数）。
-        // compactTokens 只保留一位小数，会把 6.99亿 显示成 7.0亿，和别处对不上。
-        case "tokens": return rate + Fmt.tokens(shown)
-        case "cost": return rate + Fmt.cost(s.cost)
-        case "icon": return ""
-        default: return rate + "\(Fmt.tokens(shown)) · \(Fmt.cost(s.cost))"
-        }
-    }
-
-    func setRange(_ r: RangeKind) {
-        guard r != range else { return }
-        range = r   //  summariesByRange 已预计算，直接查表，无需重扫
     }
 
     private static let flameFPS = 30.0
@@ -648,6 +555,7 @@ final class AppModel: ObservableObject {
         maybeDailyUpdateCheck()
         pollActivity()
         Self.cleanupOldBackups()
+        SummaryCache.cleanupLegacyFiles()
         startWatcher()
         updateBurstTimer()
         startDebugMeter()
@@ -801,51 +709,6 @@ final class AppModel: ObservableObject {
         }
         debouncedRefresh = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
-    /// 已读闩锁：记录每个源「已查看到的完成时间」，避免切走后绿灯又亮
-    func markRead(name: String, completedAt: Date) {
-        let key = "readUpTo-\(name)"
-        let value = completedAt.timeIntervalSince1970
-        if abs(UserDefaults.standard.double(forKey: key) - value) > 1 {
-            UserDefaults.standard.set(value, forKey: key)
-        }
-    }
-
-    /// 手动把所有源当前的结果标记为已读（CLI 类工具没有宿主 App，只能手动消灯）
-    func markAllRead() {
-        // 用当前时间作为已读水位：此刻之前的完成结果全部视为已读
-        let now = Date()
-        for (name, _) in sourceStates {
-            markRead(name: name, completedAt: now)
-        }
-        // 立即刷新三态，让灯马上变灰
-        pollActivity()
-    }
-
-    func isRead(name: String, completedAt: Date) -> Bool {
-        let stored = UserDefaults.standard.double(forKey: "readUpTo-\(name)")
-        return stored > 0 && completedAt.timeIntervalSince1970 <= stored + 1
-    }
-
-    /// 速率 = 今日总量在滑动窗口内的平均增速（采样来自统计刷新，无额外扫描开销）
-    ///
-    /// 窗口必须覆盖至少两轮刷新，否则算不出速率：
-    /// 面板打开时 20s 一轮、燃烧中 60s、空闲 180s。之前窗口只有 25s，
-    /// 于是「面板收起 + 正在跑 agent」时旧的采样点刚加进来就被清掉，
-    /// burnRate 永远是 0，菜单栏和坞里都看不到速度。
-    func updateRate(todayTotal: Int64, at now: Date) {
-        burnRate = rateSampler.push(total: todayTotal, at: now)
-        if burnRate == 0 && !isBurning { burnRate = nil }
-        if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
-            FileHandle.standardError.write(Data("DBG rate=\(burnRate ?? -1) samples=\(rateSampler.sampleCount) total=\(todayTotal) burning=\(isBurning)\n".utf8))
-        }
-    }
-
-    /// 停止燃烧时清空速率
-    func clearRate() {
-        rateSampler.reset()
-        burnRate = nil
     }
 
     func pollActivity() {
@@ -1014,28 +877,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 悬浮坞回到默认位置（右键菜单用，等价于双击坞）
-    func resetDockPosition() {
-        dockController.resetPosition(mode: sideDock == "left" ? "left" : "right")
-    }
-
-    /// 隐藏坞里的某个工具（右键该工具行）
-    func hideDockSource(_ name: String) {
-        hiddenDockSources.insert(name)
-    }
-
-    /// 语言变化：同步数字单位并重建界面（面板标题、菜单栏文案都受影响）
-    func languageChanged() {
-        Fmt.english = L10n.isEnglish
-        objectWillChange.send()
-        refresh()
-    }
-
-    /// 退出时记录时间，供下次启动判断「关机前已完成」
-    func noteRunEnd() {
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastRunEndAt")
-    }
-
     func refresh() {
         if ProcessInfo.processInfo.environment["TOKENMETER_NO_SCAN"] != nil { return }
         debouncedRefresh?.cancel()
@@ -1153,6 +994,8 @@ final class AppModel: ObservableObject {
         if refreshRequested {
             refreshRequested = false
             refresh()
+        } else {
+            scheduleIdleSessionTrimIfNeeded()
         }
     }
 }

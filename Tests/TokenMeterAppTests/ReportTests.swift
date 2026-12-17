@@ -68,5 +68,35 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(attempts, 2)
         XCTAssertEqual(delivered, [false, true])
     }
+
+    @MainActor func testPriceEditorTrackingPreservesTemplateVersionAndOverrides() async throws {
+        typealias Row = PriceEditorView.Row
+        let rows = [
+            Row(pattern: "gpt-6.2-sol", input: "3.5", output: "10", cr: "0.1", cw: "2.5"),
+            Row(pattern: "gpt-6.1-sol", input: "2", output: "10", cr: "0.1", cw: "2.5"),
+        ]
+        let table = try PriceEditorView.validated(rows, trackingBuiltinOverrides: true)
+        XCTAssertEqual(table.templateVersion, PricingTable.builtinVersion)
+        XCTAssertEqual(table.customizedPatterns, Set(["gpt-6.2-sol"]))
+    }
+
+    func testReceiptDataProjectBreakdownGroupsAndSortsByCost() {
+        let now = DayKey.date(from: "2026-12-15")!
+        let buckets = [
+            UsageBucket(day: "2026-12-15", tool: "Codex", model: "gpt-6.2-sol", project: "Alpha",
+                        counts: TokenCounts(input: 1_000_000), requests: 1),
+            UsageBucket(day: "2026-12-15", tool: "DSH", model: "gpt-6.2-sol", project: "Alpha",
+                        counts: TokenCounts(input: 2_000_000), requests: 2),
+            UsageBucket(day: "2026-12-15", tool: "Codex", model: "gpt-6.2-sol", project: "Beta",
+                        counts: TokenCounts(input: 500_000), requests: 1),
+        ]
+        let summary = Aggregator.summarize(buckets: buckets, range: .all, pricing: PricingTable(prices: PricingTable.builtin),
+                                           statuses: [], now: now)
+        let byProject = ReceiptData(summary: summary, now: now, breakdown: .project)
+        XCTAssertEqual(byProject.breakdown, .project)
+        XCTAssertEqual(byProject.tools.map(\.tool), ["Alpha", "Beta"])
+        XCTAssertEqual(byProject.tools.first?.cost ?? 0, 6.0, accuracy: 1e-9)
+        XCTAssertEqual(byProject.tools.first?.models.first?.model, "gpt-6.2-sol")
+    }
 }
 #endif

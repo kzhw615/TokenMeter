@@ -13,6 +13,11 @@ public struct ModelPrice: Codable, Equatable, Sendable {
         [input, output, cacheRead, cacheWrite].compactMap { $0 }.allSatisfy { $0.isFinite && $0 >= 0 }
     }
 
+    /// 是否为仅靠“家族兜底”推算的估算单价（高用量命中时提示补充明细）
+    public var isFallbackEstimate: Bool {
+        note?.contains("家族兜底") == true
+    }
+
     public init(pattern: String, input: Double, output: Double, cacheRead: Double? = nil, cacheWrite: Double? = nil, note: String? = nil) {
         self.pattern = pattern
         self.input = input
@@ -29,15 +34,18 @@ public struct PricingTable: Codable, Sendable {
     }
     /// 自动生成的模板版本；内置表更新后据此判断是否需要用新价目覆盖旧模板
     public var templateVersion: Int?
+    /// 用户在编辑器里主动修改过的内置型号（小写）；升级内置/在线价目时保留这些覆盖
+    public var customizedPatterns: Set<String>?
     private var loweredPatterns: [String]
 
     private enum CodingKeys: String, CodingKey {
-        case prices, templateVersion
+        case prices, templateVersion, customizedPatterns
     }
 
-    public init(prices: [ModelPrice], templateVersion: Int? = nil) {
+    public init(prices: [ModelPrice], templateVersion: Int? = nil, customizedPatterns: Set<String>? = nil) {
         self.prices = prices
         self.templateVersion = templateVersion
+        self.customizedPatterns = customizedPatterns
         self.loweredPatterns = prices.map { $0.pattern.lowercased() }
     }
 
@@ -46,6 +54,7 @@ public struct PricingTable: Codable, Sendable {
         let decodedPrices = try c.decode([ModelPrice].self, forKey: .prices)
         self.prices = decodedPrices
         self.templateVersion = try c.decodeIfPresent(Int.self, forKey: .templateVersion)
+        self.customizedPatterns = try c.decodeIfPresent(Set<String>.self, forKey: .customizedPatterns)
         self.loweredPatterns = decodedPrices.map { $0.pattern.lowercased() }
     }
 
@@ -138,9 +147,83 @@ public struct PricingTable: Codable, Sendable {
 
     /// 内置默认表 + 用户覆盖（~/Library/Application Support/TokenMeter/pricing.json）
     /// 内置价目版本号：更新内置表时递增，用于把旧的自动生成模板升级到新价目
-    public static let builtinVersion = 12   // v12: subq-savant-1.4-free 记为免费模型；v11 补 gpt-6.3-astra 官方价
+    public static let builtinVersion = 13   // v13: 补 12 月 minimax-m4 / qwen4-max / gemini-4-neon & hydrogen，更新 argon 常规价
 
     private static let legacyPatterns: Set<String> = ["auto-gpt-6-1-sol"]
+
+    /// 按新版内置表刷新旧模板，同时保留用户新增型号与 customizedPatterns 标记的自定义修改
+    private static func upgradedTemplate(from decoded: PricingTable) -> PricingTable {
+        let builtinMap: [String: ModelPrice] = Dictionary(
+            uniqueKeysWithValues: Self.builtin.map { ($0.pattern.lowercased(), $0) }
+        )
+        let customOverrides = Set((decoded.customizedPatterns ?? []).map { $0.lowercased() })
+        var userPricesByKey: [String: ModelPrice] = [:]
+        for p in decoded.prices where p.validRates {
+            userPricesByKey[p.pattern.lowercased()] = p
+        }
+        let mergedBuiltin: [ModelPrice] = Self.builtin.map { item in
+            let key = item.pattern.lowercased()
+            if customOverrides.contains(key), let userCopy = userPricesByKey[key] {
+                return userCopy
+            }
+            return item
+        }
+        let custom = decoded.prices.filter { p in
+            let key = p.pattern.lowercased()
+            return builtinMap[key] == nil && !legacyPatterns.contains(key)
+        }
+        let validOverrides = customOverrides.filter { builtinMap[$0] != nil }
+        return PricingTable(
+            prices: mergedBuiltin + custom,
+            templateVersion: builtinVersion,
+            customizedPatterns: validOverrides.isEmpty ? nil : validOverrides
+        )
+    }
+
+    /// 将在线只读价目目录合并到本地表，跳过 customizedPatterns 中用户手动锁定的型号
+    public func applyingCatalog(_ catalog: PricingCatalog) -> (table: PricingTable, added: Int, updated: Int) {
+        let validCatalog = catalog.prices.filter {
+            !$0.pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.validRates
+        }
+        guard !validCatalog.isEmpty else {
+            return (self, 0, 0)
+        }
+        let locked = Set((customizedPatterns ?? []).map { $0.lowercased() })
+        var currentByKey: [String: ModelPrice] = [:]
+        var orderKeys: [String] = []
+        for p in prices {
+            let key = p.pattern.lowercased()
+            if currentByKey[key] == nil { orderKeys.append(key) }
+            currentByKey[key] = p
+        }
+        var added = 0
+        var updated = 0
+        var catalogOrder: [String] = []
+        var catalogByKey: [String: ModelPrice] = [:]
+        for item in validCatalog {
+            let key = item.pattern.lowercased()
+            if catalogByKey[key] == nil { catalogOrder.append(key) }
+            catalogByKey[key] = item
+            if let existing = currentByKey[key] {
+                if !locked.contains(key) && existing != item {
+                    currentByKey[key] = item
+                    updated += 1
+                }
+            } else {
+                currentByKey[key] = item
+                added += 1
+            }
+        }
+        // 保持目录标准顺序在前，其余用户扩展项在后，避免新加条目落到家族兜底之后
+        var seen = Set<String>()
+        var merged: [ModelPrice] = []
+        for key in catalogOrder + orderKeys where seen.insert(key).inserted {
+            if let p = currentByKey[key] { merged.append(p) }
+        }
+        let nextVersion = max(templateVersion ?? Self.builtinVersion, catalog.catalogVersion)
+        let table = PricingTable(prices: merged, templateVersion: nextVersion, customizedPatterns: customizedPatterns)
+        return (table, added, updated)
+    }
 
     public static func load() -> PricingTable {
         guard let data = try? Data(contentsOf: overrideURL) else {
@@ -149,18 +232,10 @@ public struct PricingTable: Codable, Sendable {
         if let decoded = try? JSONDecoder().decode(PricingTable.self, from: data) {
             // 无版本号 = 用户自己维护的表，完全以它为准
             guard let v = decoded.templateVersion else {
-                return PricingTable(prices: decoded.prices)
+                return decoded
             }
-            if v >= builtinVersion { return PricingTable(prices: decoded.prices) }
-            // 旧模板：换上新的内置价目，但保留用户自行添加（不在内置表中）的型号
-            let builtinPatterns = Set(Self.builtin.map { $0.pattern })
-            // 旧模板里已经删掉的条目（如 auto-gpt-6-1-sol）要一并清掉：
-            // 它们只存在于旧版本的内置表里，不是用户自己加的，
-            // 留在覆盖表里会让「设置 → 价目」出现一条永远匹配不上的无效规则。
-            let custom = decoded.prices.filter {
-                !builtinPatterns.contains($0.pattern) && !legacyPatterns.contains($0.pattern)
-            }
-            return PricingTable(prices: Self.builtin + custom, templateVersion: builtinVersion)
+            if v >= builtinVersion { return decoded }
+            return upgradedTemplate(from: decoded)
         }
         if let arr = try? JSONDecoder().decode([ModelPrice].self, from: data) {
             return PricingTable(prices: arr)
@@ -168,7 +243,7 @@ public struct PricingTable: Codable, Sendable {
         return PricingTable(prices: Self.builtin)
     }
 
-    /// 首次运行写出模板；内置表升级后自动刷新旧模板（保留用户自定义型号）
+    /// 首次运行写出模板；内置表升级后自动刷新旧模板（保留用户自定义型号与覆盖）
     public static func writeTemplateIfMissing() {
         let fm = FileManager.default
         try? fm.createDirectory(at: supportDir, withIntermediateDirectories: true)
@@ -179,11 +254,7 @@ public struct PricingTable: Codable, Sendable {
         guard let data = try? Data(contentsOf: overrideURL),
               let decoded = try? JSONDecoder().decode(PricingTable.self, from: data),
               let v = decoded.templateVersion, v < builtinVersion else { return }
-        let builtinPatterns = Set(builtin.map { $0.pattern })
-        let custom = decoded.prices.filter {
-            !builtinPatterns.contains($0.pattern) && !legacyPatterns.contains($0.pattern)
-        }
-        try? save(PricingTable(prices: builtin + custom, templateVersion: builtinVersion))
+        try? save(upgradedTemplate(from: decoded))
     }
 
     /// 把价格表写入用户覆盖文件 pricing.json
@@ -267,9 +338,11 @@ public struct PricingTable: Codable, Sendable {
         .init(pattern: "o3", input: 2, output: 8, cacheRead: 0.5),
 
         // ── Google Gemini ─────────────────────────────────────────
-        .init(pattern: "gemini-4-argon", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2),
+        .init(pattern: "gemini-4-argon", input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4),
+        .init(pattern: "gemini-4-neon", input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3),
+        .init(pattern: "gemini-4-hydrogen", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2),
         .init(pattern: "gemini-4-carbon", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2),
-        .init(pattern: "gemini-4", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2),
+        .init(pattern: "gemini-4", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2, note: "estimate: 家族兜底"),
         .init(pattern: "gemini-3.8-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75),
         .init(pattern: "gemini-3.7-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75),
         .init(pattern: "gemini-3.6-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75),
@@ -282,10 +355,15 @@ public struct PricingTable: Codable, Sendable {
         .init(pattern: "gemini-2.5-flash", input: 0.3, output: 2.5, cacheRead: 0.03),
 
         // ── 智谱 GLM ──────────────────────────────────────────────
+        .init(pattern: "glm-5.3-flashx", input: 0.37, output: 1.25, cacheRead: 0.075, cacheWrite: 0.37),
         .init(pattern: "glm-5-3-flashx", input: 0.37, output: 1.25, cacheRead: 0.075, cacheWrite: 0.37),
+        .init(pattern: "glm-5.3-flash", input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0.15),
         .init(pattern: "glm-5-3-flash", input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0.15),
+        .init(pattern: "glm-5.3", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4),
         .init(pattern: "glm-5-3", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4),
+        .init(pattern: "glm-5.2", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4),
         .init(pattern: "glm-5-2", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4),
+        .init(pattern: "glm-5.1", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4),
         .init(pattern: "glm-5-1", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4),
         .init(pattern: "glm-5", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4, note: "estimate: 家族兜底"),
         .init(pattern: "glm-4.7-flash", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, note: "免费"),
@@ -300,7 +378,8 @@ public struct PricingTable: Codable, Sendable {
         .init(pattern: "deepseek-chat", input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0.28),
         .init(pattern: "deepseek", input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3, note: "estimate: 家族兜底"),
 
-        // ── 通义千问（国际站美元官价：2 / 6 / cacheRead 0.25 / cacheWrite 2.5）──
+        // ── 通义千问（国际站美元官价）────────────────────────────────
+        .init(pattern: "qwen4-max", input: 1.5, output: 4.5, cacheRead: 0.075, cacheWrite: 1.875),
         .init(pattern: "qwen3.8-max", input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5),
         .init(pattern: "qwen3.7-max", input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5),
         .init(pattern: "qwen3-max", input: 2, output: 6, cacheRead: 0.25, cacheWrite: 2.5, note: "estimate: 同 qwen3.8-max"),
@@ -319,6 +398,7 @@ public struct PricingTable: Codable, Sendable {
         .init(pattern: "kimi", input: 0.95, output: 4, cacheRead: 0.16, cacheWrite: 0.95, note: "estimate: 家族兜底"),
 
         // ── MiniMax ──────────────────────────────────────────────
+        .init(pattern: "minimax-m4", input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0.8),
         .init(pattern: "minimax-m3.1-flash", input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0.15),
         .init(pattern: "minimax-m3", input: 0.3, output: 1.2, cacheRead: 0.06, cacheWrite: 0.3),
         .init(pattern: "minimax-m2.7-highspeed", input: 0.6, output: 2.4, cacheRead: 0.06, cacheWrite: 0.375),
@@ -362,4 +442,19 @@ public struct PricingTable: Codable, Sendable {
         // ── 美团 LongCat ─────────────────────────────────────────
         .init(pattern: "longcat", input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3),
     ]
+}
+
+/// 在线只读价目目录清单（用于免发版同步新增模型官价）
+public struct PricingCatalog: Codable, Sendable, Equatable {
+    public var schemaVersion: Int
+    public var catalogVersion: Int
+    public var updatedAt: String
+    public var prices: [ModelPrice]
+
+    public init(schemaVersion: Int = 1, catalogVersion: Int, updatedAt: String, prices: [ModelPrice]) {
+        self.schemaVersion = schemaVersion
+        self.catalogVersion = catalogVersion
+        self.updatedAt = updatedAt
+        self.prices = prices
+    }
 }

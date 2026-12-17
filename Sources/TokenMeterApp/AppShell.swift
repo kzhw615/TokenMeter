@@ -120,8 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             func render(model: AppModel, range: RangeKind) {
                 guard let s = model.summariesByRange[range] else { return }
+                let group = ProcessInfo.processInfo.environment["TOKENMETER_RECEIPT_GROUP"] == "project"
+                    ? ReceiptData.BreakdownMode.project : .tool
                 let data = ReceiptData(summary: s, now: s.generatedAt, topModelsPerTool: compact ? 5 : .max,
-                                       scope: UsageScope(includeCache: model.includeCache))
+                                       scope: UsageScope(includeCache: model.includeCache), breakdown: group)
                 let img = ReceiptRenderer.render(data, icons: model.harnessIcons)
                 if let png = ReceiptRenderer.draw(img) {
                     try? png.write(to: URL(fileURLWithPath: out))

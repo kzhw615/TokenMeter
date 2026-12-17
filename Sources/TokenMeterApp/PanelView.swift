@@ -429,6 +429,10 @@ struct PanelView: View {
             .popover(item: $detailRequest) { request in
                 UsageDetailView(request: request).environmentObject(model)
             }
+            .onChange(of: detailRequest == nil) { _, closed in
+                model.detailSheetOpen = !closed
+                if closed { model.scheduleIdleSessionTrimIfNeeded() }
+            }
             .animation(.easeInOut(duration: 0.3), value: s.counts.total)
         }
     }

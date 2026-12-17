@@ -75,5 +75,30 @@ enum SummaryCache {
         let target = url
         queue.sync { try? FileManager.default.removeItem(at: target) }
     }
+
+    /// 清理已废弃的旧版摘要缓存与长期未用的其它语言快照（不动 scan-v1.json 扫描缓存）
+    static func cleanupLegacyFiles(now: Date = Date()) {
+        let activeName = url.lastPathComponent
+        let dir = url.deletingLastPathComponent()
+        queue.async {
+            let fm = FileManager.default
+            guard let items = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
+            for name in items {
+                guard name == "summary-v1.json" || (name.hasPrefix("summary-v1-") && name.hasSuffix(".json") && name != activeName) else {
+                    continue
+                }
+                let path = dir.appendingPathComponent(name)
+                if name == "summary-v1.json" {
+                    try? fm.removeItem(at: path)
+                    continue
+                }
+                if let attrs = try? fm.attributesOfItem(atPath: path.path),
+                   let mtime = attrs[.modificationDate] as? Date,
+                   now.timeIntervalSince(mtime) > 7 * 86400 {
+                    try? fm.removeItem(at: path)
+                }
+            }
+        }
+    }
 }
 #endif

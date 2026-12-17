@@ -45,13 +45,18 @@ struct UsageDetailView: View {
     @State private var grouping: Grouping = .project
     @State private var insights: UsageInsights?
     @State private var ranking: SessionRanking?
+    @State private var sessionIndex: SessionIndex
+    @State private var snippets: [String: String] = [:]
+    @State private var copiedSessionID: String?
     @State private var byCost: Bool
     @State private var limitText = ""
+    @State private var costLimitText = ""
 
     init(request: DetailRequest) {
         self.request = request
         _tab = State(initialValue: request.tab)
         _byCost = State(initialValue: request.byCost)
+        _sessionIndex = State(initialValue: request.sessions)
     }
 
     private var en: Bool { L10n.isEnglish }
@@ -98,14 +103,29 @@ struct UsageDetailView: View {
         }
         .task(id: tab == .sessions ? byCost : nil) {
             guard tab == .sessions, ranking?.byCost != byCost else { return }
-            let data = snapshot, sort = byCost, index = request.sessions
+            let idx: SessionIndex
+            if sessionIndex.isEmpty {
+                let loaded = await model.loadSessionsIfNeeded()
+                guard !Task.isCancelled else { return }
+                sessionIndex = loaded
+                idx = loaded
+            } else {
+                idx = sessionIndex
+            }
+            let data = snapshot, sort = byCost
             let result = await Task.detached(priority: .userInitiated) {
-                SessionRanking(index: index, buckets: data.buckets, pricing: data.pricing, range: data.range,
+                SessionRanking(index: idx, buckets: data.buckets, pricing: data.pricing, range: data.range,
                                scope: data.scope, now: data.asOf, byCost: sort, limit: 30)
             }.value
-            if !Task.isCancelled { ranking = result }
+            if !Task.isCancelled {
+                ranking = result
+                loadSnippets(for: result.sessions, index: idx)
+            }
         }
-        .onAppear { limitText = model.burstLimit == 0 ? "" : String(model.burstLimit) }
+        .onAppear {
+            limitText = model.burstLimit == 0 ? "" : String(model.burstLimit)
+            costLimitText = model.burstCostLimit == 0 ? "" : String(format: "%g", model.burstCostLimit)
+        }
     }
 
     private func money(_ value: Double, signed: Bool = false) -> String {
@@ -204,6 +224,36 @@ struct UsageDetailView: View {
         }
     }
 
+    private func daySpan(_ row: SessionRanking.Row) -> String? {
+        guard let f = row.firstDay else { return nil }
+        func short(_ key: String) -> String {
+            let p = key.split(separator: "-")
+            guard p.count == 3 else { return key }
+            return "\(Int(p[1]) ?? 0)/\(Int(p[2]) ?? 0)"
+        }
+        if let l = row.lastDay, l != f { return "\(short(f))–\(short(l))" }
+        return short(f)
+    }
+
+    private func loadSnippets(for rows: [SessionRanking.Row], index: SessionIndex) {
+        let missing = rows.filter { snippets[$0.id] == nil }
+        guard !missing.isEmpty else { return }
+        let items = missing.map { (id: $0.id, tool: $0.tool, paths: index.localPaths(forShortID: $0.id, tool: $0.tool)) }
+        Task.detached(priority: .utility) {
+            var loaded: [String: String] = [:]
+            for item in items where !item.paths.isEmpty {
+                if let text = SessionPreviewLoader.snippet(tool: item.tool, paths: item.paths) {
+                    loaded[item.id] = text
+                }
+            }
+            guard !loaded.isEmpty else { return }
+            let result = loaded
+            await MainActor.run {
+                snippets.merge(result) { old, _ in old }
+            }
+        }
+    }
+
     @ViewBuilder private var sessions: some View {
         Picker("", selection: $byCost) {
             Text(L10n.t("按用量")).tag(false)
@@ -217,43 +267,150 @@ struct UsageDetailView: View {
             }
             ForEach(ranking.sessions, id: \.id) { row in
                 Divider()
-                HStack {
-                    Text(row.tool).fontWeight(.medium)
-                    Text(String(row.id.prefix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    Spacer(minLength: 5)
-                    Text(Fmt.tokens(row.usage.tokens)).monospacedDigit()
-                    Text(money(row.usage.cost)).monospacedDigit()
-                }.font(.callout)
-                note(row.projects.map { $0 == "-" ? L10n.t("未归属") : $0 }.joined(separator: ", ")
-                     + " · " + row.models.joined(separator: ", "))
-                if row.usage.unpricedRequests > 0 {
-                    note(en ? "Contains requests without prices" : "含未定价的请求")
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(row.tool).fontWeight(.medium)
+                        Text(String(row.id.prefix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        if let span = daySpan(row) {
+                            Text(span).font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
+                        }
+                        Spacer(minLength: 4)
+                        Text(Fmt.tokens(row.usage.tokens)).monospacedDigit()
+                        Text(money(row.usage.cost)).monospacedDigit()
+                        let paths = sessionIndex.localPaths(forShortID: row.id, tool: row.tool)
+                        if !paths.isEmpty {
+                            Button {
+                                let urls = paths.prefix(1).map { URL(fileURLWithPath: $0) }
+                                NSWorkspace.shared.activateFileViewerSelecting(urls)
+                            } label: {
+                                Image(systemName: "folder")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help(en ? "Reveal log file in Finder" : "在 Finder 中显示日志")
+                        }
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(row.id, forType: .string)
+                            copiedSessionID = row.id
+                        } label: {
+                            Image(systemName: copiedSessionID == row.id ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10))
+                                .foregroundStyle(copiedSessionID == row.id ? Color.green : Color.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(en ? "Copy session ID" : "复制会话标识")
+                    }.font(.callout)
+                    if let snippet = snippets[row.id] {
+                        Text("“\(snippet)”")
+                            .font(.caption)
+                            .foregroundStyle(.primary.opacity(0.82))
+                            .lineLimit(1)
+                    }
+                    note(row.projects.map { $0 == "-" ? L10n.t("未归属") : $0 }.joined(separator: ", ")
+                         + " · " + row.models.joined(separator: ", "))
+                    if row.usage.unpricedRequests > 0 {
+                        note(en ? "Contains requests without prices" : "含未定价的请求")
+                    }
                 }
             }
         } else { ProgressView() }
     }
 
+    private static func parseTokensInput(_ raw: String) -> Int64 {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !s.isEmpty else { return 0 }
+        if s.hasSuffix("亿"), let v = Double(s.dropLast()) { return Int64(v * 100_000_000) }
+        if s.hasSuffix("万"), let v = Double(s.dropLast()) { return Int64(v * 10_000) }
+        if s.hasSuffix("m"), let v = Double(s.dropLast()) { return Int64(v * 1_000_000) }
+        if s.hasSuffix("b"), let v = Double(s.dropLast()) { return Int64(v * 1_000_000_000) }
+        return Int64(s) ?? 0
+    }
+
     @ViewBuilder private var alerts: some View {
         Text(en ? "Usage spike per tool" : "单个工具用量突增").font(.headline)
-        note(en ? "Notify when new tokens observed in 10 minutes reach this amount. Applies to all projects, including cache. At most once per tool every 20 minutes."
-             : "最近 10 分钟内观察到的新增量达到阈值时提醒。覆盖所有项目，包含缓存。每个工具 20 分钟内至多提醒一次。")
-        HStack {
-            TextField(en ? "Enter tokens" : "输入 token 数", text: $limitText)
-                .textFieldStyle(.roundedBorder)
-            Text("tokens").font(.caption).foregroundStyle(.secondary)
-            let value = Int64(limitText.trimmingCharacters(in: .whitespaces)) ?? 0
-            Button(model.burstLimit == 0 ? (en ? "Enable" : "开启") : L10n.t("保存")) {
-                model.setBurstLimit(value)
+        note(en ? "Notify when new tokens or estimated cost in 10 minutes reaches a threshold. Applies to all projects, at most once per tool every 20 minutes."
+             : "最近 10 分钟内观察到的新增用量或预估费用达到阈值时提醒。覆盖所有项目，每个工具 20 分钟内至多提醒一次。")
+
+        // 按费用阈值（推荐）
+        VStack(alignment: .leading, spacing: 5) {
+            Text(en ? "10-minute cost spike (USD)" : "10 分钟新增费用阈值（USD）")
+                .font(.caption.weight(.medium))
+            HStack(spacing: 6) {
+                Text("$").font(.caption).foregroundStyle(.secondary)
+                TextField(en ? "e.g. 10" : "如 10", text: $costLimitText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 90)
+                let costVal = Double(costLimitText.trimmingCharacters(in: .whitespaces)) ?? 0
+                Button(model.burstCostLimit == 0 ? (en ? "Enable" : "开启") : L10n.t("保存")) {
+                    model.setBurstCostLimit(costVal)
+                }
+                .disabled(!costVal.isFinite || costVal <= 0 || costVal == model.burstCostLimit)
+                if model.burstCostLimit > 0 {
+                    Button(en ? "Off" : "关闭") { model.setBurstCostLimit(0); costLimitText = "" }
+                        .controlSize(.small)
+                }
             }
-            .disabled(value <= 0 || value == model.burstLimit)
+            HStack(spacing: 6) {
+                ForEach([5.0, 10.0, 25.0, 50.0], id: \.self) { preset in
+                    Button("$\(Int(preset))") {
+                        costLimitText = String(Int(preset))
+                        model.setBurstCostLimit(preset)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            if model.burstCostLimit > 0 {
+                Text((en ? "Active · " : "已开启 · ") + Fmt.cost(model.burstCostLimit))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
-        if model.burstLimit > 0 {
+
+        Divider()
+
+        // 按 tokens 阈值
+        VStack(alignment: .leading, spacing: 5) {
+            Text(en ? "10-minute token spike (incl. cache)" : "10 分钟新增 Token 阈值（含缓存）")
+                .font(.caption.weight(.medium))
             HStack {
-                Text((en ? "Active · " : "已开启 · ") + "\(model.burstLimit) tokens").font(.caption)
-                Spacer()
-                Button(en ? "Turn off" : "关闭提醒") { model.setBurstLimit(0); limitText = "" }
+                TextField(en ? "e.g. 50M or 1亿" : "支持 50M / 1亿", text: $limitText)
+                    .textFieldStyle(.roundedBorder)
+                let value = Self.parseTokensInput(limitText)
+                Button(model.burstLimit == 0 ? (en ? "Enable" : "开启") : L10n.t("保存")) {
+                    model.setBurstLimit(value)
+                }
+                .disabled(value <= 0 || value == model.burstLimit)
+                if model.burstLimit > 0 {
+                    Button(en ? "Off" : "关闭") { model.setBurstLimit(0); limitText = "" }
+                        .controlSize(.small)
+                }
             }
-        } else { note(en ? "Off" : "当前已关闭") }
+            HStack(spacing: 6) {
+                ForEach([(50_000_000 as Int64, "50M"), (100_000_000, en ? "100M" : "1亿"), (300_000_000, en ? "300M" : "3亿")], id: \.0) { val, label in
+                    Button(label) {
+                        limitText = String(val)
+                        model.setBurstLimit(val)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            if model.burstLimit > 0 {
+                Text((en ? "Active · " : "已开启 · ") + "\(Fmt.tokens(model.burstLimit)) tokens")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+
+        Divider()
+        HStack {
+            Button(en ? "Send test notification" : "发送测试通知") {
+                model.sendTestNotification()
+            }
+            .controlSize(.small)
+            Spacer()
+        }
         if let notice = model.notificationNotice { note(notice) }
         note(en ? "This uses changes between complete scans. A new baseline is taken on start and after long pauses."
              : "根据相邻完整统计的差值判断。启动和长时间暂停后，从首次完整统计重新开始观察。")

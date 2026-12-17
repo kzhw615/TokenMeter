@@ -15,7 +15,7 @@ enum SessionIdentity {
         #endif
     }
 
-    static func key(for file: SessionIndex.File, tool: String) -> String? {
+    static func key(for file: SessionIndex.File, tool: String, project: String? = nil) -> String? {
         let path = file.path as NSString
         let parent = path.deletingLastPathComponent
         let value: String
@@ -33,6 +33,9 @@ enum SessionIdentity {
             guard WorkBuddySource.isSessionLog(file.path) else { return nil }
             value = file.path
         case "Antigravity": value = parent
+        case "OpenMausBot":
+            guard let project else { return nil }
+            value = file.path + "\u{0}" + project
         default: return nil
         }
         return tool + "\u{0}" + value
@@ -46,6 +49,8 @@ public struct SessionRanking: Codable, Sendable {
         public let projects: [String]
         public let models: [String]
         public let usage: UsageTotals
+        public let firstDay: String?
+        public let lastDay: String?
     }
     public let range: RangeKind
     public let includeCache: Bool
@@ -71,10 +76,14 @@ public struct SessionRanking: Codable, Sendable {
             var projects = Set<String>()
             var models = Set<String>()
             var usage = UsageTotals()
+            var firstDay: String?
+            var lastDay: String?
             mutating func add(_ b: UsageBucket, _ quote: BucketPricing.Quote, scope: UsageScope) {
                 projects.insert(b.project)
                 models.insert(quote.model)
                 usage.add(b, quote: quote, scope: scope)
+                if let cur = firstDay { if b.day < cur { firstDay = b.day } } else { firstDay = b.day }
+                if let cur = lastDay { if b.day > cur { lastDay = b.day } } else { lastDay = b.day }
             }
         }
         var totals: [String: Int64] = [:], covered: [String: Int64] = [:]
@@ -86,9 +95,19 @@ public struct SessionRanking: Codable, Sendable {
         var prices = BucketPricing(pricing)
         var groups: [String: Accumulator] = [:]
         for file in index.files {
-            var key: String?
+            var cachedKey: String?
+            var unkeyedFile = false
             for b in file.buckets where include(b) {
-                if key == nil { key = SessionIdentity.key(for: file, tool: b.tool) }
+                let key: String?
+                if b.tool == "OpenMausBot" {
+                    key = SessionIdentity.key(for: file, tool: b.tool, project: b.project)
+                } else {
+                    if !unkeyedFile && cachedKey == nil {
+                        cachedKey = SessionIdentity.key(for: file, tool: b.tool)
+                        if cachedKey == nil { unkeyedFile = true }
+                    }
+                    key = cachedKey
+                }
                 guard let key else { continue }
                 let quote = prices.quote(b)
                 groups[key, default: .init(tool: b.tool)].add(b, quote, scope: scope)
@@ -108,7 +127,8 @@ public struct SessionRanking: Codable, Sendable {
         }
         sessions = ranked.prefix(max(1, limit)).map { key, value in
             Row(id: SessionIdentity.short(key), tool: value.tool,
-                projects: value.projects.sorted(), models: value.models.sorted(), usage: value.usage)
+                projects: value.projects.sorted(), models: value.models.sorted(), usage: value.usage,
+                firstDay: value.firstDay, lastDay: value.lastDay)
         }
     }
 }

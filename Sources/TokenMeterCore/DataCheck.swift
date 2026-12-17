@@ -103,29 +103,54 @@ public enum DataCheck {
 
     /// 价格覆盖检查（需要 PricingTable，单独一步，避免和分桶检查耦合）
     public static func pricingIssues(buckets: [UsageBucket], pricing: PricingTable) -> [DataIssue] {
-        var missing: [String: Int64] = [:]
-        var checked: [String: String?] = [:]
+        var missing: [String: (label: String, tokens: Int64)] = [:]
+        var fallback: [String: (label: String, tokens: Int64)] = [:]
+        enum MatchResult { case exact, missing(String, String), fallback(String, String) }
+        var checked: [String: MatchResult] = [:]
         for b in buckets {
-            // 必须用归一后的模型名：中转的 auto-gpt-6-1-terra 实际就是 gpt-6.1-terra，
-            // 直接用原始名去查价格会误报「没有价格」（面板按模型列表里显示的是归一后的名字，
-            // 两处不一致就出现了「明明有价格却报警」）。
             guard b.counts.total > 0 else { continue }
-            let model: String?
+            let result: MatchResult
             if let cached = checked[b.model] {
-                model = cached
+                result = cached
             } else {
                 let name = Aggregator.normalizedModel(b.model)
-                model = pricing.price(for: name) == nil ? (name.isEmpty ? "未知模型" : name) : nil
-                checked.updateValue(model, forKey: b.model)
+                let label = name.isEmpty ? "未知模型" : name
+                let key = label.lowercased()
+                if let matched = pricing.price(for: name) {
+                    result = matched.isFallbackEstimate ? .fallback(key, label) : .exact
+                } else {
+                    result = .missing(key, label)
+                }
+                checked[b.model] = result
             }
-            guard let model else { continue }
-            missing[model, default: 0] += b.counts.total
+            switch result {
+            case .exact:
+                break
+            case .missing(let key, let label):
+                var cur = missing[key] ?? (label, 0)
+                cur.tokens += b.counts.total
+                missing[key] = cur
+            case .fallback(let key, let label):
+                var cur = fallback[key] ?? (label, 0)
+                cur.tokens += b.counts.total
+                fallback[key] = cur
+            }
         }
-        guard !missing.isEmpty else { return [] }
-        let top = missing.sorted { $0.value > $1.value }.prefix(3)
-            .map { "\($0.key)（\(format($0.value))）" }.joined(separator: "、")
-        return [.init(level: .warning, title: "\(missing.count) 个模型没有价格",
-                      detail: "这些模型的费用被记为 0，会让预估费用偏低：\(top)。可在设置里补价格，或等待价格表更新")]
+        var out: [DataIssue] = []
+        if !missing.isEmpty {
+            let top = missing.values.sorted { $0.tokens > $1.tokens }.prefix(3)
+                .map { "\($0.label)（\(format($0.tokens))）" }.joined(separator: "、")
+            out.append(.init(level: .warning, title: "\(missing.count) 个模型没有价格",
+                             detail: "这些模型的费用被记为 0，会让预估费用偏低：\(top)。可在设置里补价格，或等待价格表更新"))
+        }
+        let heavyFallback = fallback.values.filter { $0.tokens >= 10_000_000 }
+        if !heavyFallback.isEmpty {
+            let top = heavyFallback.sorted { $0.tokens > $1.tokens }.prefix(3)
+                .map { "\($0.label)（\(format($0.tokens))）" }.joined(separator: "、")
+            out.append(.init(level: .info, title: "\(heavyFallback.count) 个高用量模型使用家族兜底价",
+                             detail: "以下模型暂无明细单价，当前按家族估算价计费：\(top)。可在设置里补充或同步最新价目"))
+        }
+        return out
     }
 
     static func format(_ n: Int64) -> String {

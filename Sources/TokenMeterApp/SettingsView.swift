@@ -421,9 +421,11 @@ struct SettingsView: View {
     private var healthCard: some View {
         card(L10n.t("数据体检")) {
             let issues = model.dataIssues
+            let hasAlert = issues.contains { $0.level != .info }
             HStack(spacing: 6) {
-                Image(systemName: issues.isEmpty ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(issues.isEmpty ? Color.green : Color.orange)
+                Image(systemName: issues.isEmpty ? "checkmark.seal.fill"
+                                                 : (hasAlert ? "exclamationmark.triangle.fill" : "info.circle.fill"))
+                    .foregroundStyle(issues.isEmpty ? Color.green : (hasAlert ? Color.orange : Color.accentColor))
                 Text(issues.isEmpty ? L10n.t("未发现异常") : "\(issues.count)" + L10n.t(" 项需要留意"))
                     .font(.caption.weight(.medium))
                 Spacer()

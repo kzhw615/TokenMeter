@@ -307,5 +307,9 @@ enum L10n {
         "结束日期": "End date",
         "完成": "Done",
         "自定义区间": "Custom range",
+        "近期用到": "Recent",
+        "筛选模型": "Filter models",
+        "同步在线价目": "Sync catalog",
+        "PROJECT / 模型": "PROJECT / MODEL",
     ]
 }

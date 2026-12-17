@@ -219,4 +219,99 @@ final class UsageInsightsTests: XCTestCase {
             XCTAssertTrue(try XCTUnwrap(info.models.first).isNew)
         }
     }
+
+    func testDecember2026ModelPricesAndFallbackInfoNotice() {
+        let table = PricingTable(prices: PricingTable.builtin)
+        XCTAssertEqual(table.price(for: "minimax-m4")?.input, 0.8)
+        XCTAssertEqual(table.price(for: "minimax-m4")?.output, 3.1)
+        XCTAssertEqual(table.price(for: "qwen4-max")?.input, 1.5)
+        XCTAssertEqual(table.price(for: "qwen4-max")?.output, 4.5)
+        XCTAssertEqual(table.price(for: "gemini-4-argon")?.input, 4.0)
+        XCTAssertEqual(table.price(for: "gemini-4-neon")?.input, 3.0)
+        XCTAssertEqual(table.price(for: "gemini-4-hydrogen")?.input, 2.0)
+
+        let smallFallback = bucket(500_000, model: "minimax-m99-unknown")
+        XCTAssertTrue(DataCheck.pricingIssues(buckets: [smallFallback], pricing: table).isEmpty,
+                      "低于 10M 用量的家族兜底模型不应刷屏提示")
+
+        let heavyFallback = bucket(15_000_000, model: "minimax-m99-unknown")
+        let issues = DataCheck.pricingIssues(buckets: [heavyFallback], pricing: table)
+        XCTAssertEqual(issues.count, 1)
+        XCTAssertEqual(issues.first?.level, .info)
+        XCTAssertTrue(issues.first?.detail.contains("minimax-m99-unknown") == true)
+    }
+
+    func testPricingCatalogMergeAndFileSyncWithBuiltin() throws {
+        let base = PricingTable(
+            prices: [
+                .init(pattern: "gpt-6.2-sol", input: 9.9, output: 10),
+                .init(pattern: "custom-local-x", input: 1, output: 2),
+            ],
+            templateVersion: 12,
+            customizedPatterns: ["gpt-6.2-sol"]
+        )
+        let catalog = PricingCatalog(
+            schemaVersion: 1,
+            catalogVersion: 14,
+            updatedAt: "2026-12-17",
+            prices: [
+                .init(pattern: "gpt-6.2-sol", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5),
+                .init(pattern: "brand-new-model", input: 3, output: 12, cacheRead: 0.3, cacheWrite: 3.75),
+                .init(pattern: "invalid-neg", input: -1, output: 1),
+            ]
+        )
+        let merged = base.applyingCatalog(catalog)
+        XCTAssertEqual(merged.added, 1)
+        XCTAssertEqual(merged.updated, 0)
+        XCTAssertEqual(merged.table.templateVersion, 14)
+        XCTAssertEqual(merged.table.price(for: "gpt-6.2-sol")?.input, 9.9, "用户显式定制的内置型号不能被覆盖")
+        XCTAssertEqual(merged.table.price(for: "brand-new-model")?.input, 3)
+        XCTAssertEqual(merged.table.price(for: "custom-local-x")?.input, 1)
+        XCTAssertNil(merged.table.price(for: "invalid-neg"))
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let catalogURL = repoRoot.appendingPathComponent("pricing-catalog.json")
+        let data = try Data(contentsOf: catalogURL)
+        let decoded = try JSONDecoder().decode(PricingCatalog.self, from: data)
+        XCTAssertEqual(decoded.schemaVersion, 1)
+        XCTAssertEqual(decoded.catalogVersion, PricingTable.builtinVersion)
+        XCTAssertEqual(decoded.prices, PricingTable.builtin)
+    }
+
+    func testBurstMonitorCostThresholdAlongsideTokens() {
+        var monitor = UsageBurstMonitor()
+        // model-pro: $2/1M input
+        let first = [bucket(1_000_000, model: "model-pro", hour: 11)]
+        let second = [bucket(4_000_000, model: "model-pro", hour: 11)] // +3M tokens = +$6
+        XCTAssertTrue(monitor.observe(buckets: first, pricing: prices, now: now,
+                                      tokenThreshold: 10_000_000, costThreshold: 5.0).isEmpty)
+        let alerts = monitor.observe(buckets: second, pricing: prices, now: now.addingTimeInterval(120),
+                                     tokenThreshold: 10_000_000, costThreshold: 5.0)
+        XCTAssertEqual(alerts.count, 1)
+        XCTAssertEqual(alerts.first?.kind, .cost)
+        XCTAssertEqual(alerts.first?.tokens, 3_000_000)
+        XCTAssertEqual(alerts.first?.cost ?? 0, 6.0, accuracy: 1e-9)
+    }
+
+    func testSessionRankingOpenMausBotDaySpanAndLocalPaths() throws {
+        var cache = ScanCache()
+        let p = "/private/openmausbot/2026-12.jsonl"
+        let b1 = bucket(1_000_000, tool: "OpenMausBot", project: "BotAlpha", day: "2026-12-10")
+        let b2 = bucket(2_000_000, tool: "OpenMausBot", project: "BotAlpha", day: "2026-12-14")
+        let b3 = bucket(500_000, tool: "OpenMausBot", project: "BotBeta", day: "2026-12-12")
+        cache.put(.init(size: 100, mtime: 10, buckets: [b1, b2, b3]), for: p)
+        cache.sessionPaths = [p]
+        let index = SessionIndex(cache: cache)
+        let ranking = SessionRanking(index: index, buckets: [b1, b2, b3], pricing: prices, range: .all, now: now)
+        XCTAssertEqual(ranking.sessionCount, 2)
+        XCTAssertTrue(ranking.unattributedTools.isEmpty)
+        let top = try XCTUnwrap(ranking.sessions.first)
+        XCTAssertEqual(top.projects, ["BotAlpha"])
+        XCTAssertEqual(top.firstDay, "2026-12-10")
+        XCTAssertEqual(top.lastDay, "2026-12-14")
+        XCTAssertEqual(index.localPaths(forShortID: top.id, tool: "OpenMausBot"), [p])
+        let json = String(decoding: try JSONEncoder().encode(ranking), as: UTF8.self)
+        XCTAssertFalse(json.contains("/private"))
+    }
 }

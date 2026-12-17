@@ -79,19 +79,50 @@ extension AppModel {
     }
 
     func evaluateBurst(at now: Date) {
-        guard burstLimit > 0 else { return }
-        for alert in burstMonitor.observe(buckets: lastBuckets, now: now, threshold: burstLimit) {
-            let key = "burstAlert-\(alert.tool)"
+        guard burstLimit > 0 || burstCostLimit > 0 else { return }
+        let alerts = burstMonitor.observe(buckets: lastBuckets, pricing: lastPricing, now: now,
+                                          tokenThreshold: burstLimit, costThreshold: burstCostLimit)
+        for alert in alerts {
+            let key = "burstAlert-\(alert.kind.rawValue)-\(alert.tool)"
             let last = UserDefaults.standard.double(forKey: key)
             guard now.timeIntervalSince1970 - last >= UsageBurstMonitor.cooldown else { continue }
-            let body = L10n.isEnglish
-                ? "\(alert.tool) · \(Fmt.tokens(alert.tokens)) new tokens observed in 10 minutes, including cache."
-                : "\(alert.tool) 近 10 分钟新增 \(Fmt.tokens(alert.tokens)) tokens（含缓存）。"
+            let body: String
+            switch alert.kind {
+            case .tokens:
+                body = L10n.isEnglish
+                    ? "\(alert.tool) · \(Fmt.tokens(alert.tokens)) new tokens observed in 10 minutes, including cache."
+                    : "\(alert.tool) 近 10 分钟新增 \(Fmt.tokens(alert.tokens)) tokens（含缓存）。"
+            case .cost:
+                body = L10n.isEnglish
+                    ? "\(alert.tool) · est. +\(Fmt.cost(alert.cost)) in 10 minutes (\(Fmt.tokens(alert.tokens)) tokens)."
+                    : "\(alert.tool) 近 10 分钟预估新增 \(Fmt.cost(alert.cost))（\(Fmt.tokens(alert.tokens)) tokens）。"
+            }
             notificationSender.submit(id: key, title: L10n.isEnglish ? "TokenMeter · Usage spike" : "TokenMeter · 用量突增",
                                       body: body) { [weak self] accepted in
                 guard accepted else { self?.notificationNotice = Self.notificationFailure; return }
                 UserDefaults.standard.set(now.timeIntervalSince1970, forKey: key)
                 self?.notificationNotice = nil
+            }
+        }
+    }
+
+    func sendTestNotification() {
+        let title = L10n.isEnglish ? "TokenMeter · Test alert" : "TokenMeter · 测试通知"
+        let body = L10n.isEnglish
+            ? "Notifications are working. Budget and spike alerts will appear here."
+            : "系统通知权限正常，预算与用量突增提醒会以横幅形式送达。"
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true
+            guard granted else {
+                self.notificationNotice = Self.notificationFailure
+                return
+            }
+            self.notificationSender.submit(id: "test-alert-\(Int(Date().timeIntervalSince1970))",
+                                           title: title, body: body) { [weak self] accepted in
+                self?.notificationNotice = accepted
+                    ? (L10n.isEnglish ? "Test notification sent." : "已发送测试通知")
+                    : Self.notificationFailure
             }
         }
     }

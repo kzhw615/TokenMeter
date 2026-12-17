@@ -34,6 +34,8 @@ public struct SessionIndex: Sendable {
     }
     let files: [File]
 
+    public var isEmpty: Bool { files.isEmpty }
+
     public init() { files = [] }
 
     public init(cache: ScanCache) {
@@ -41,5 +43,36 @@ public struct SessionIndex: Sendable {
             guard let entry = cache.entries[path], !entry.buckets.isEmpty else { return nil }
             return File(path: path, threadID: entry.threadID, buckets: entry.buckets)
         }
+    }
+
+    /// 内存闲置释放后按需从磁盘缓存快照重建（仅收仍存在于磁盘且有分桶的日志）
+    public init(existingEntriesIn cache: ScanCache) {
+        let fm = FileManager.default
+        files = cache.entries.compactMap { path, entry in
+            guard !entry.buckets.isEmpty, fm.fileExists(atPath: path) else { return nil }
+            return File(path: path, threadID: entry.threadID, buckets: entry.buckets)
+        }
+    }
+
+    /// 仅供本机 UI 使用：按排行短标识反查对应日志路径（绝不进序列化或外部报告）
+    public func localPaths(forShortID id: String, tool: String) -> [String] {
+        var matched: [String] = []
+        for file in files {
+            guard file.buckets.contains(where: { $0.tool == tool }) else { continue }
+            if tool == "OpenMausBot" {
+                let projects = Set(file.buckets.filter { $0.tool == tool }.map(\.project))
+                for project in projects {
+                    if let key = SessionIdentity.key(for: file, tool: tool, project: project),
+                       SessionIdentity.short(key) == id {
+                        matched.append(file.path)
+                        break
+                    }
+                }
+            } else if let key = SessionIdentity.key(for: file, tool: tool),
+                      SessionIdentity.short(key) == id {
+                matched.append(file.path)
+            }
+        }
+        return matched
     }
 }
