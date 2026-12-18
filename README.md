@@ -2,7 +2,7 @@
 
 macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn.app/zh-CN/docs/menubar)：
 常驻菜单栏显示**当日含缓存 token 总量 + 预估费用**，左键点开完整面板，右键出功能菜单。
-支持 **15 个 AI 编程工具**（含 Google Antigravity）的用量统计与实时任务状态，**纯本地运行**：只读本机会话日志，不上传任何数据。
+支持 **16 个 AI 编程工具**（含 Google Antigravity、oh-my-pi）的用量统计与实时任务状态，**纯本地运行**：只读本机会话日志，不上传任何数据。
 
 ## 功能
 
@@ -16,7 +16,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
   - 范围切换：今天 / 昨天 / 近 7 天 / 近 30 天 / 本月 / 上月 / 全部（一行分段选择器，带弹性滑块，按系统本地时区）
   - 口径切换：含缓存 / 不含缓存（影响用量与占比；费用按分量计价不受影响），选择会记住
   - **总览明细**　标题旁有小箭头的三栏都可以点。鼠标移入时，当前栏会高亮。点击后可在弹窗顶部切换明细和异常提醒。
-  - **点击用量**查看会话排行，按用量或费用排序。顶部显示可归属用量与所选总量。支持 Codex、DSH、Claude Code、新版 WorkBuddy 和 Antigravity。Claude Code 子代理文件单列，旧版 WorkBuddy traces 等无法可靠识别会话的记录仍计入总量。界面只显示会话短标识，不展示对话正文或日志路径。
+  - **点击用量**查看会话排行，按用量或费用排序。顶部显示可归属用量与所选总量。支持 Codex、DSH、Claude Code、新版 WorkBuddy、Antigravity 和 Oh My Pi。Claude Code 子代理文件单列，旧版 WorkBuddy traces 等无法可靠识别会话的记录仍计入总量。界面只显示会话短标识，不展示对话正文或日志路径。
   - **点击预估费用**查看比上期多花或少花在哪。按项目、工具、模型或三者组合查看增减额，按变化的绝对值排序，展开可以核对输入、输出、缓存读写。两期都按当前价目表计算。今天只比较双方已结束的小时，凌晨不足一小时不计算变化。全部历史没有上期。
   - **点击缓存命中率**查看缓存读写带来的预估净节省。范围以打开弹窗时左上角的日期、工具和项目为准。「今天」从本地零点算起，包含本小时已统计的用量。选「全部」才累计所有已记录的历史。计算时先假设缓存读写都按普通输入单价计费，再减去实际采用的缓存估价。结果可为负，缺价部分单独提示。命中率本身仍为缓存读 /（输入 + 缓存读）。
   - **右键任一总览卡片**可打开「异常提醒」。默认关闭。设定阈值后，按工具观察最近 10 分钟新增的含缓存用量，覆盖全部项目。每个工具 20 分钟内最多提醒一次。增量来自连续的完整扫描，启动、长时间暂停或读取失败后重新取基准。日志批量落盘时，观察时间可能晚于实际调用时间。
@@ -69,6 +69,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
 | MiniMax Code | `~/.minimax/runtime-state.sqlite` | `token_usage` 表 |
 | Qoder | 旧版 `~/.qoder*/db.sqlite`；macOS Electron 版 `~/Library/Application Support/com.qoder{c,n}*.../main.sqlite` | 旧布局取 `chat_message.token_info/model_info`；Electron 布局取 `chat_session_messages.payload_json` 里的 usage（**实测该版本本地不写用量**，面板会提示） |
 | OpenMausBot | `~/.openmausbot/usage/*.jsonl` | 每行 usage 字段（模型名去掉 `chatgpt-http::` / `auto/` 等驱动前缀） |
+| oh-my-pi（omp） | `~/.omp/agent/sessions/**/*.jsonl` | 主对话取 `message.usage{input,output,cacheRead,cacheWrite}`（role=assistant）；标题生成、补全预测等辅助调用取 `model_usage` 行的 `usage`（单独计费，同样计入）。项目取会话 `cwd` 的目录名。 |
 | Antigravity（Google） | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/brain/*/.system_generated/logs/` | 读取 `PLANNER_RESPONSE` 的模型和用量，项目取自 `conversation_summaries.workspace_uris`。优先使用 `transcript_full.jsonl`，缺失时读取 `transcript.jsonl`，跳过 `chunks/` 切片。 |
 | Reasonix | `~/.reasonix/usage.jsonl` | 每行 usage 字段 |
 | Droid | `~/.factory/sessions/**` | 会话 JSON 的 `tokenUsage` 字段 |
@@ -178,7 +179,7 @@ tokenmeter sources                # 查看数据源状态
 - 费用为**估算**：按官方公开单价 × 本地日志口径折算，不等于实际账单（折扣、Batch、区域加价、高峰时段等未计入）
 - Codex `token_count` 为会话内增量事件，极早期版本日志若无该事件则统计不到
 - 首次扫描大日志（数 GB + 数千个压缩会话）需要几分钟，面板显示真实进度与骨架屏；之后为秒级增量
-- **任务状态是估算**：15 个工具里只有 WorkBuddy 提供真实已读回执（`sessions.unread`）；DSH 用日志尾部事件（`turn/end` 表示结束）判定；其余数据源只能靠「日志新鲜度 + 最近 10 分钟」启发式，长工具执行期间可能提前判定为结束
+- **任务状态是估算**：16 个工具里只有 WorkBuddy 提供真实已读回执（`sessions.unread`）；DSH 用日志尾部事件（`turn/end` 表示结束）判定；其余数据源只能靠「日志新鲜度 + 最近 10 分钟」启发式，长工具执行期间可能提前判定为结束
 - `codex-auto-review`（Codex 内部自动审查模型）官方无公开单价，默认记 0，可在 pricing.json 补
 
 ## 跨平台状态

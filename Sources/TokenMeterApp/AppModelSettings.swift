@@ -24,6 +24,7 @@ extension AppModel {
         "Qoder": "qoder",
         "OpenMausBot": "openmausbot",
         "Antigravity": "antigravity",
+        "Oh My Pi": "ohmy_pi",
     ]
 
     struct FilterKey: Equatable {

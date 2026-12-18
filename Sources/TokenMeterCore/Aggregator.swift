@@ -101,7 +101,7 @@ public enum Aggregator {
     public static func allSources() -> [UsageSource] {
         var list: [UsageSource] = [ClaudeCodeSource(), CodexSource(), DshSource(), WorkBuddySource()]
         #if os(macOS)
-        list += [OpenCodeSource(), HermesSource(), ZCodeSource(), OpenMausBotSource()]
+        list += [OpenCodeSource(), HermesSource(), ZCodeSource(), OpenMausBotSource(), OhMyPiSource()]
         #endif
         return list + ExtraSources.all()
     }

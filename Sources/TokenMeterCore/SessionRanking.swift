@@ -36,6 +36,7 @@ enum SessionIdentity {
         case "OpenMausBot":
             guard let project else { return nil }
             value = file.path + "\u{0}" + project
+        case "Oh My Pi": value = file.path
         default: return nil
         }
         return tool + "\u{0}" + value

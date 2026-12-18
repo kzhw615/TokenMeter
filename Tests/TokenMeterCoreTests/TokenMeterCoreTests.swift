@@ -495,6 +495,68 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertTrue(PricingTable.supportsOpenAILongContextTier("gpt-6.3-astra"))
     }
 
+    /// oh-my-pi（omp）会话日志：主对话 message.usage + 辅助 model_usage 都要计入
+    func testOhMyPiSessionUsage() {
+        let dir = tmp + "/omp/sessions/--Users-x-Documents-MyProj--"
+        try! FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let session = #"{"type":"session","version":3,"id":"s1","timestamp":"2026-12-18T10:00:00.000Z","cwd":"/Users/x/Documents/MyProj"}"#
+        let user = #"{"type":"message","timestamp":"2026-12-18T10:04:08.917Z","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"#
+        // 主对话：input 不含 cacheRead（totalTokens = 14711+78+1024+0）
+        let assistant = #"{"type":"message","timestamp":"2026-12-18T10:04:11.521Z","message":{"role":"assistant","model":"deepseek-v4.1-flash","provider":"opencode-go","usage":{"input":14711,"output":78,"cacheRead":1024,"cacheWrite":0,"totalTokens":15813,"reasoningTokens":71}}}"#
+        // 辅助调用（标题生成）：与 message 不重复，单独一小时便于断言
+        let aux = #"{"type":"model_usage","purpose":"title","timestamp":"2026-12-18T11:04:12.657Z","model":"deepseek-v4.1-flash","usage":{"input":330,"output":20,"cacheRead":256,"cacheWrite":0,"totalTokens":606}}"#
+        // 无 usage 的 noise 行必须被跳过
+        let noise = #"{"type":"custom","timestamp":"2026-12-18T10:04:13.000Z","data":{"note":"ok"}}"#
+        let path = dir + "/2026-12-18T09-47-25-322Z_s1.jsonl"
+        try! ([session, user, assistant, aux, noise].joined(separator: "\n") + "\n")
+            .write(toFile: path, atomically: true, encoding: .utf8)
+
+        let b = OhMyPiSource().parseFile(path: path)
+        XCTAssertEqual(b.count, 2, "主对话 + 辅助调用各一条（不同小时）")
+        // 注意 hour/day 都是本地时区，不按 UTC 小时断言，按用量区分两条
+        let main = b.first { $0.counts.input == 14711 }
+        let extra = b.first { $0.counts.input == 330 }
+        XCTAssertEqual(main?.tool, "Oh My Pi")
+        XCTAssertEqual(main?.model, "deepseek-v4.1-flash")
+        XCTAssertEqual(main?.project, "MyProj", "项目名取会话 cwd 的目录名")
+        XCTAssertEqual(main?.counts.input, 14711, "input 不含 cacheRead，不能再减")
+        XCTAssertEqual(main?.counts.output, 78)
+        XCTAssertEqual(main?.counts.cacheRead, 1024)
+        XCTAssertEqual(main?.counts.cacheWrite, 0)
+        XCTAssertEqual(main?.requests, 1)
+        XCTAssertEqual(extra?.counts.input, 330, "model_usage 是独立计费，不能漏")
+        XCTAssertEqual(extra?.counts.cacheRead, 256)
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let d = f.date(from: "2026-12-18T10:04:11.521Z")!
+        XCTAssertEqual(main?.day, DayKey.key(for: d))
+    }
+
+    /// 会话启动目录是 /tmp 这类临时目录时不算项目；usage 全 0 时返回 nil
+    func testOhMyPiProjectAndCountsEdgeCases() {
+        let dir = tmp + "/omp/sessions/--private-tmp--"
+        try! FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let session = #"{"type":"session","version":3,"id":"s2","timestamp":"2026-12-18T10:00:00.000Z","cwd":"/tmp"}"#
+        let msg = #"{"type":"message","timestamp":"2026-12-18T10:04:11.521Z","message":{"role":"assistant","model":"minimax-m4","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":110}}}"#
+        let path = dir + "/s2.jsonl"
+        try! ([session, msg].joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        let b = OhMyPiSource().parseFile(path: path)
+        XCTAssertEqual(b.count, 1)
+        XCTAssertEqual(b[0].project, "-", "临时目录不算项目")
+        XCTAssertEqual(b[0].counts.total, 110)
+        XCTAssertNil(OhMyPiSource.counts(from: ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0]))
+        XCTAssertNil(OhMyPiSource.counts(from: [:]))
+    }
+
+    func testOhMyPiInActivitySnapshot() {
+        let snap = ActivityDetector.activitySnapshot()
+        XCTAssertTrue(snap.contains { $0.name == "Oh My Pi" }, "活动快照缺少 Oh My Pi")
+    }
+
+    func testOhMyPiRegisteredInSources() {
+        XCTAssertTrue(Aggregator.allSources().contains { $0.id == "oh-my-pi" && $0.displayName == "Oh My Pi" })
+    }
+
     // MARK: - 版本比较
 
     /// 版本比较要正确处理多位数字段（0.9.10 > 0.9.9，字符串比较会得出相反结果）

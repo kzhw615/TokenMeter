@@ -168,6 +168,7 @@ public enum ActivityDetector {
             return (newer(previous.0, value.0), newer(previous.1, value.1))
         }
         let omb = walk("~/.openmausbot/usage", [".jsonl"])
+        let ohMyPi = walk("~/.omp/agent/sessions", [".jsonl"])
         let reasonix = walk("~/.reasonix", ["usage.jsonl"])
         let droid = walk("~/.factory/sessions", [".jsonl", ".json"])
 
@@ -196,6 +197,7 @@ public enum ActivityDetector {
             SourceActivity(name: "Hermes", lastActive: hermes, topLevel: hermes),
             SourceActivity(name: "ZCode", lastActive: zcode, topLevel: zcode),
             SourceActivity(name: "OpenMausBot", lastActive: omb.0, topLevel: omb.1, lastLogWrite: omb.0),
+            SourceActivity(name: "Oh My Pi", lastActive: ohMyPi.0, topLevel: ohMyPi.1, lastLogWrite: ohMyPi.0),
             SourceActivity(name: "Reasonix", lastActive: reasonix.0, topLevel: reasonix.1, lastLogWrite: reasonix.0),
             SourceActivity(name: "Droid", lastActive: droid.0, topLevel: droid.1, lastLogWrite: droid.0),
             SourceActivity(name: "Kiro", lastActive: kiro, topLevel: kiro),
