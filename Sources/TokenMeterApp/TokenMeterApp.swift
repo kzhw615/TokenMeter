@@ -532,6 +532,8 @@ final class AppModel: ObservableObject {
     private var lastRefreshAt: Date = .distantPast
     private var panelOpenedAt: Date = .distantPast
     private var lastPollAt: Date = .distantPast
+    /// watcher 报告过写入、等下一次活动轮询（把空闲 45 秒门限降到 5 秒）
+    private var activityPollPending = false
     private var lastRunEndSaveAt: Date = .distantPast
     private var lastPruneAt: Date = .distantPast
     private var dayChangeObserver: NSObjectProtocol?
@@ -585,9 +587,13 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 // 面板展开时 5 秒一次，收起活跃时 20 秒，空闲时 45 秒。
                 // 单次活动检测约 0.11s CPU，5s 一次等于白白吃掉 2%+ 单核。
+                // 但 watcher 报告过目录写入时要快：pending 时 5 秒即可再查一次，
+                // 否则新开的工具会话最长要等 45 秒才亮呼吸灯。
                 let now = Date()
                 let minGap: TimeInterval = self.panelOpen ? 0 : (self.isBurning ? 20 : 45)
-                if now.timeIntervalSince(self.lastPollAt) < minGap { return }
+                let gap = self.activityPollPending ? min(5, minGap) : minGap
+                if now.timeIntervalSince(self.lastPollAt) < gap { return }
+                self.activityPollPending = false
                 self.pollActivity()
             }
         }
@@ -668,12 +674,27 @@ final class AppModel: ObservableObject {
             "~/Library/Application Support/KiroUser/globalStorage/kiro.kiroagent/dev_data",
             "~/.copilot", "~/.minimax",
             "~/.gemini/antigravity/brain", "~/.gemini/antigravity-ide/brain", "~/.gemini/antigravity-cli/brain",
+            "~/.omp/agent/sessions",
         ]).map { SourcePaths.expand($0) }
         watcher = FolderWatcher(paths: roots, hermesRoot: hermes) { [weak self] in
             self?.dbgWatcherEvents += 1
             self?.scheduleDebouncedRefresh()
+            // 目录有写入就尽快刷新活动状态（坞呼吸灯）——
+            // 以前只能等 5 秒定时器里的空闲 45 秒门限，新开一个工具的会话要近 45 秒才亮灯。
+            self?.noteLogWriteEvent()
         }
         watcher?.start()
+    }
+
+    /// watcher 报告目录有写入：尽快刷新活动状态（坞呼吸灯）。
+    /// 节流规则：距上次轮询 ≥5 秒、且没有轮询在跑时立即查；否则记一个待办，
+    /// 由 5 秒定时器在满足 5 秒间隔后立刻补查（绕过空闲 45 秒门限）。
+    private func noteLogWriteEvent() {
+        activityPollPending = true
+        if !pollingActivity, Date().timeIntervalSince(lastPollAt) >= 5 {
+            activityPollPending = false
+            pollActivity()
+        }
     }
 
     /// 有新事件时的扫描间隔。打开面板时待执行的请求会提前。
