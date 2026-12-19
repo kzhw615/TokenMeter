@@ -89,12 +89,14 @@ extension AppModel {
         for (name, res) in Self.harnessBundledIcons {
             if let url = Bundle.module.url(forResource: res, withExtension: "png", subdirectory: "harness"),
                let img = NSImage(contentsOf: url), img.size.width > 0 {
-                icons[name] = img
+                // 统一裁掉透明边距并按同一占比缩放：各 PNG 自带 padding 不同（81%–100%）
+                icons[name] = HarnessIconNormalizer.normalize(img) ?? img
             }
         }
         for (name, path) in Self.harnessAppPaths where FileManager.default.fileExists(atPath: path) {
             let img = NSWorkspace.shared.icon(forFile: path)
-            if img.size.width > 0 { icons[name] = img }
+            // App 图标（WorkBuddy）内容只占 ~84%，归一化后才和 CodeBuddy 等内置图标一样大
+            if img.size.width > 0 { icons[name] = HarnessIconNormalizer.normalize(img) ?? img }
         }
         if let hide = ProcessInfo.processInfo.environment["TOKENMETER_HIDE_ICON"] {
             icons[hide] = nil
