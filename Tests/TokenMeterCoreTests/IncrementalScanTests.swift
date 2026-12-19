@@ -8,7 +8,8 @@ final class IncrementalScanTests: XCTestCase {
     private var log: URL!
     private var frames: URL!
     private var cache = ScanCache()
-    private let meta = #"{"type":"session_meta","payload":{"model":"gpt-6.1-sol","id":"test-session","cwd":"/tmp/ProjectA"}}"# + "\n"
+    // cwd 用普通项目路径：/tmp 下的目录现在按未归属处理（临时目录不算项目）
+    private let meta = #"{"type":"session_meta","payload":{"model":"gpt-6.1-sol","id":"test-session","cwd":"/Users/x/ProjectA"}}"# + "\n"
 
     override func setUpWithError() throws {
         let tmp = FileManager.default.temporaryDirectory

@@ -2,7 +2,7 @@
 import Foundation
 
 enum DockSignal: Sendable {
-    case timestamp, turnDatabase, sessionLock, sessionEvent, hook, workBuddy, bot
+    case timestamp, turnDatabase, sessionLock, sessionEvent, hook, workBuddy, bot, process
 
     private var label: String {
         let en = L10n.isEnglish
@@ -14,6 +14,7 @@ enum DockSignal: Sendable {
         case .hook: return en ? "Claude Code hook" : "Claude Code 钩子事件"
         case .workBuddy: return en ? "WorkBuddy task and unread status" : "WorkBuddy 任务状态与未读回执"
         case .bot: return en ? "Local activity and unread receipts" : "本地事件与未读回执"
+        case .process: return en ? "CLI process is running" : "CLI 进程正在运行"
         }
     }
 

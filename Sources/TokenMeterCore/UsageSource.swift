@@ -77,7 +77,8 @@ public enum ProjectName {
         raw.hasPrefix("--") ? decodeDsh(raw) : raw
     }
 
-    public static func decodeDsh(_ raw: String) -> String {
+    /// DSH 目录名 → 完整解码路径（/Users/kzhw/Documents/...）
+    public static func decodeDshPath(_ raw: String) -> String {
         var s = raw
         while s.hasPrefix("-") { s.removeFirst() }
         while s.hasSuffix("-") { s.removeLast() }
@@ -101,7 +102,19 @@ public enum ProjectName {
                 i = s.index(after: i)
             }
         }
-        return (out.split(separator: "/").last.map(String.init)) ?? raw
+        return "/" + out
+    }
+
+    public static func decodeDsh(_ raw: String) -> String {
+        let path = decodeDshPath(raw)
+        return (path.split(separator: "/").last.map(String.init)) ?? raw
+    }
+
+    /// DSH 目录名 → 项目名：解码出完整路径后按通用规则取项目名。
+    /// 之前直接取路径最后一段，会把 OpenMausBot 的 task-workspaces UUID 尾段
+    /// （cb93debe99db…）当成项目名。
+    public static func fromDshDir(_ raw: String) -> String {
+        fromPath(decodeDshPath(raw))
     }
 
     /// Claude 项目目录名：-Users-kzhw-Documents-foo → foo（取最后一段）；
@@ -117,15 +130,82 @@ public enum ProjectName {
         return comps.last.map(String.init) ?? path
     }
 
-    /// 目录 → 项目名；cwd 是家目录/临时目录时不算项目（返回 "-"），
-    /// 否则会出现一个叫「kzhw」的假项目（Hermes 的 cwd 就常常是 ~）。
+    /// 自动化/任务工具在项目里生成的子目录名；从路径里选项目名时跳过这些段
+    static let generatedContainers: Set<String> = [
+        "runs", "run", "workspaces", "workspace", "tasks", "task", "worktrees", "worktree",
+    ]
+    /// 只是容器、不能当项目名的目录
+    static let containerDirs: Set<String> = [
+        "documents", "desktop", "downloads", "library", "applications", "users", "home",
+        "volumes", "private", "var", "tmp", "temp",
+    ]
+
+    /// 生成的请求 / 会话 ID：纯 hex（22695d9ffc58bfe9、cb93debe99db、0123456789abcdef）、
+    /// 纯数字时间戳（1795013388、20261118）、带连字符的 UUID。
+    public static func isGeneratedID(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespaces)
+        guard s.count >= 8 else { return false }
+        if s.allSatisfy({ $0.isNumber }) { return true }
+        if s.allSatisfy({ $0.isHexDigit }) { return true }
+        let parts = s.split(separator: "-")
+        if parts.count >= 4, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isHexDigit) }),
+           parts.reduce(0, { $0 + $1.count }) >= 24 { return true }
+        return false
+    }
+
+    private static func isEphemeralPath(_ path: String) -> Bool {
+        let tmp = NSTemporaryDirectory()
+        let tmpDir = tmp.hasSuffix("/") ? String(tmp.dropLast()) : tmp
+        let prefixes = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp",
+                        "/var/folders", "/private/var/folders", "/dev", tmpDir]
+        for prefix in prefixes where !prefix.isEmpty {
+            if path == prefix || path.hasPrefix(prefix + "/") { return true }
+        }
+        return false
+    }
+
+    /// 目录 → 项目名；规则：
+    /// - 家目录、/tmp、/private/var/folders 等临时目录、家目录下的隐藏工具目录 → "-"（未归属）
+    /// - 项目里的生成目录 `<项目>/runs/<flow>/<请求 id>` → 归回 `<项目>`
+    /// - 路径尾部的生成 ID（hex / 时间戳 / UUID）跳过，取最近一个像项目名的段
     public static func fromPath(_ path: String) -> String {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "-" }
-        let name = basename(trimmed)
+        var p = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.hasPrefix("file://") { p = String(p.dropFirst("file://".count)) }
+        if let decoded = p.removingPercentEncoding, !decoded.isEmpty { p = decoded }
+        guard !p.isEmpty else { return "-" }
+        while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let trivial: Set<String> = [basename(home), "tmp", "private", "var", "Volumes", "/", "~"]
-        return (name.isEmpty || trivial.contains(name)) ? "-" : name
+        let comps = p.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+        guard !comps.isEmpty else { return "-" }
+        if p == "/" || p == "~" || p == home || isEphemeralPath(p) { return "-" }
+
+        // 家目录下的隐藏目录是工具数据目录（~/.openmausbot/task-workspaces/...、~/.t3/...），不算用户项目
+        let homeComps = home.split(separator: "/").map(String.init)
+        if comps.count > homeComps.count, Array(comps.prefix(homeComps.count)) == homeComps {
+            if let first = comps.dropFirst(homeComps.count).first, first.hasPrefix(".") { return "-" }
+        }
+
+        // `<项目>/runs/<flow>/<请求 id>`：自动化运行目录，归回 runs 前的项目目录
+        if let i = comps.lastIndex(where: { $0 == "runs" || $0 == "run" }), i > 0 {
+            let before = comps[i - 1]
+            let lower = before.lowercased()
+            if !before.hasPrefix("."), !trivial.contains(before), !containerDirs.contains(lower),
+               !isGeneratedID(before) {
+                return before
+            }
+        }
+
+        // 从后往前：跳过生成 ID / 容器目录 / 隐藏段，取第一个像项目名的段
+        for seg in comps.reversed() {
+            if seg.hasPrefix(".") { continue }
+            let lower = seg.lowercased()
+            if generatedContainers.contains(lower) || containerDirs.contains(lower) { continue }
+            if isGeneratedID(seg) { continue }
+            if trivial.contains(seg) { return "-" }
+            return seg
+        }
+        return "-"
     }
 }
 

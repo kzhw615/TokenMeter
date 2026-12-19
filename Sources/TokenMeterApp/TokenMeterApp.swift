@@ -674,7 +674,7 @@ final class AppModel: ObservableObject {
             "~/Library/Application Support/KiroUser/globalStorage/kiro.kiroagent/dev_data",
             "~/.copilot", "~/.minimax",
             "~/.gemini/antigravity/brain", "~/.gemini/antigravity-ide/brain", "~/.gemini/antigravity-cli/brain",
-            "~/.omp/agent/sessions",
+            "~/.omp/agent/sessions", "~/.codebuddy/traces",
         ]).map { SourcePaths.expand($0) }
         watcher = FolderWatcher(paths: roots, hermesRoot: hermes) { [weak self] in
             self?.dbgWatcherEvents += 1
@@ -760,6 +760,9 @@ final class AppModel: ObservableObject {
             let claudeHook = ActivityDetector.claudeHookState(now: now)
             let claudeRunning = claudeHook == nil
                 ? snapshot.first(where: { $0.name == "Claude Code" })?.taskRunning(now: now) : nil
+            // Antigravity CLI / CodeBuddy CLI 只有结束时才落盘或写入间隔可超过 60 秒：
+            // 进程还在跑就按「运行中」算
+            let cliProc = ActivityDetector.runningCLIs()
             let frontSource = ActivityDetector.sourceName(matching: frontName, bundleID: frontBundle)
             let claudeInObsidian = ActivityDetector.claudeViewedInObsidian(
                 frontName: frontName, frontBundle: frontBundle)
@@ -771,16 +774,22 @@ final class AppModel: ObservableObject {
             let dbgElapsed = Date().timeIntervalSince(dbgT0)
             await MainActor.run { [weak self] in self?.dbgPollSeconds += dbgElapsed }
             let states: [(name: String, st: Int, done: Date?, signal: DockSignal)] = snapshot.compactMap { item in
-                guard let last = item.lastActive else { return nil }   // 无日志 = 未安装
+                let procRunning: Bool
+                switch item.name {
+                case "Antigravity": procRunning = cliProc.antigravity
+                case "CodeBuddy": procRunning = cliProc.codebuddy
+                default: procRunning = false
+                }
+                guard let last = item.lastActive ?? (procRunning ? now : nil) else { return nil }   // 无日志且没在跑 = 未安装
                 let top = item.topLevel ?? last
                 let age = now.timeIntervalSince(top)
                 let fresh = now.timeIntervalSince(last) <= ActivityDetector.defaultWindow
                 // 能判断「是否正在看」的源给 3 分钟；其余（如通过 Obsidian 插件驱动的
                 // Claude Code，前台永远是 Obsidian）无法感知已读，绿灯只保留 90 秒。
                 let readWindow: TimeInterval = ActivityDetector.hasHostAppSignal(for: item.name) ? 180 : 90
-                var st = fresh ? 0 : (age < readWindow ? 1 : 2)
+                var st = procRunning ? 0 : (fresh ? 0 : (age < readWindow ? 1 : 2))
                 var done: Date? = top
-                var signal = DockSignal.timestamp
+                var signal: DockSignal = procRunning ? .process : .timestamp
 
                 switch item.name {
                 case "DSH":

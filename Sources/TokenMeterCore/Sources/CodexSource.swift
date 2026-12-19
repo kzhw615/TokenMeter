@@ -236,7 +236,7 @@ public struct CodexSource: UsageSource {
                     }
                     if builder.project == "-",
                        let cwd = JSONUtil.string(payload, "cwd"), !cwd.isEmpty {
-                        builder.project = ProjectName.basename(cwd)
+                        builder.project = ProjectName.fromPath(cwd)
                     }
                 }
                 if !line.contains("\"token_count\"") { return }

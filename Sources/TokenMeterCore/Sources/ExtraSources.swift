@@ -259,7 +259,7 @@ struct QoderSource: UsageSource {
             let cwd = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
             let sessionModel = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
             let model = Self.electronModel(root) ?? (sessionModel.isEmpty ? "unknown" : sessionModel)
-            if !cwd.isEmpty { builder.project = ProjectName.basename(cwd) }
+            if !cwd.isEmpty { builder.project = ProjectName.fromPath(cwd) }
             builder.add(date: date, model: model, counts: counts)
         }
         return found

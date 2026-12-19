@@ -25,6 +25,7 @@ extension AppModel {
         "OpenMausBot": "openmausbot",
         "Antigravity": "antigravity",
         "Oh My Pi": "ohmy_pi",
+        "CodeBuddy": "codebuddy",
     ]
 
     struct FilterKey: Equatable {

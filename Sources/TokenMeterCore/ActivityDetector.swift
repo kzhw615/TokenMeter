@@ -4,6 +4,7 @@ import AppKit
 #endif
 #if os(macOS)
 import SQLite3
+import Darwin
 #endif
 
 /// 会话活跃度检测：某 harness 的日志文件在最近 window 秒内被写入 ⇒ 视为「正在燃烧 token」。
@@ -24,6 +25,8 @@ public enum ActivityDetector {
         case "WorkBuddy": return "依据：WorkBuddy 真实已读状态"
         case "Codex": return "依据：Codex 任务状态库"
         case "DSH": return "依据：DSH 会话锁 + 日志事件"
+        case "Antigravity": return "依据：Antigravity CLI 进程 + 日志写入"
+        case "CodeBuddy": return "依据：CodeBuddy CLI 进程 + 日志写入"
         default: return "依据：日志写入时间（推断）"
         }
     }
@@ -34,6 +37,7 @@ public enum ActivityDetector {
         case "WorkBuddy": return "真实已读"
         case "Codex": return "任务状态库"
         case "DSH": return "会话锁"
+        case "Antigravity", "CodeBuddy": return "进程+日志"
         default: return "日志时间"
         }
     }
@@ -169,6 +173,7 @@ public enum ActivityDetector {
         }
         let omb = walk("~/.openmausbot/usage", [".jsonl"])
         let ohMyPi = walk("~/.omp/agent/sessions", [".jsonl"])
+        let codeBuddy = walk("~/.codebuddy/traces", [".jsonl"])
         let reasonix = walk("~/.reasonix", ["usage.jsonl"])
         let droid = walk("~/.factory/sessions", [".jsonl", ".json"])
 
@@ -198,6 +203,7 @@ public enum ActivityDetector {
             SourceActivity(name: "ZCode", lastActive: zcode, topLevel: zcode),
             SourceActivity(name: "OpenMausBot", lastActive: omb.0, topLevel: omb.1, lastLogWrite: omb.0),
             SourceActivity(name: "Oh My Pi", lastActive: ohMyPi.0, topLevel: ohMyPi.1, lastLogWrite: ohMyPi.0),
+            SourceActivity(name: "CodeBuddy", lastActive: codeBuddy.0, topLevel: codeBuddy.1, lastLogWrite: codeBuddy.0),
             SourceActivity(name: "Reasonix", lastActive: reasonix.0, topLevel: reasonix.1, lastLogWrite: reasonix.0),
             SourceActivity(name: "Droid", lastActive: droid.0, topLevel: droid.1, lastLogWrite: droid.0),
             SourceActivity(name: "Kiro", lastActive: kiro, topLevel: kiro),
@@ -279,13 +285,91 @@ public enum ActivityDetector {
 
     /// 兼容旧接口：是否正在燃烧
     public static func activeSources(now: Date = Date(), window: TimeInterval = defaultWindow) -> [String] {
-        activitySnapshot(now: now).compactMap { item in
+        let cli = runningCLIs()
+        return activitySnapshot(now: now).compactMap { item in
             if item.name == "WorkBuddy", let st = workBuddyState(now: now) {
                 return st == 0 ? item.name : nil
             }
+            if item.name == "Antigravity", cli.antigravity { return item.name }
+            if item.name == "CodeBuddy", cli.codebuddy { return item.name }
             if let d = item.lastActive, now.timeIntervalSince(d) <= window { return item.name }
             return nil
         }
+    }
+
+    /// 正在运行的 CLI 进程状态。有些工具只在整轮结束时才落盘（Antigravity CLI 的 transcript
+    /// 在回复完成后才写），或者一次生成可以超过 60 秒没有新写入（CodeBuddy CLI），
+    /// 只看日志 mtime 会「跑完才亮灯」或中途熄灯；进程在才算真正在跑。
+    public struct CLIProcessState: Sendable {
+        public var antigravity = false
+        public var codebuddy = false
+    }
+
+    /// 扫描进程表：`agy`（Antigravity CLI）与带 codebuddy 脚本参数的 node（CodeBuddy Code CLI）。
+    /// 实测 600+ 进程约 3–6ms，只在活动轮询里调用。
+    public static func runningCLIs() -> CLIProcessState {
+        #if os(macOS)
+        var out = CLIProcessState()
+        var pids = [pid_t](repeating: 0, count: 4096)
+        let n = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
+        guard n > 0 else { return out }
+        var pathBuf = [CChar](repeating: 0, count: 4096)
+        for i in 0..<min(n, pids.count) {
+            let pid = pids[i]
+            guard pid > 0 else { continue }
+            let len = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
+            guard len > 0 else { continue }
+            let path = String(cString: pathBuf)
+            if path.hasSuffix("/agy") {
+                out.antigravity = true
+            } else {
+                let base = (path as NSString).lastPathComponent.lowercased()
+                if base.contains("node") || base.contains("codebuddy") || base.contains("bun") {
+                    if processArguments(pid: pid).contains(where: { $0.lowercased().contains("codebuddy") }) {
+                        out.codebuddy = true
+                    }
+                }
+            }
+            if out.antigravity && out.codebuddy { break }
+        }
+        return out
+        #else
+        return CLIProcessState()
+        #endif
+    }
+
+    /// 读取进程命令行参数（KERN_PROCARGS2）。读不到（权限/已退出）返回空数组。
+    static func processArguments(pid: pid_t) -> [String] {
+        #if os(macOS)
+        var mib: [Int32] = [CTL_KERN, 49 /* KERN_PROCARGS2 */, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return [] }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size >= MemoryLayout<Int32>.size else { return [] }
+        let argc = Int(buf.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        guard argc > 0, argc < 4096 else { return [] }
+        let bytes = buf.prefix(size)
+        var idx = MemoryLayout<Int32>.size
+        func skipZeros() { while idx < bytes.count, bytes[idx] == 0 { idx += 1 } }
+        func readCString() -> String? {
+            let start = idx
+            while idx < bytes.count, bytes[idx] != 0 { idx += 1 }
+            guard idx > start else { return nil }
+            let s = String(decoding: bytes[start..<idx], as: UTF8.self)
+            idx += 1
+            return s
+        }
+        _ = readCString()   // exec_path
+        skipZeros()
+        var args: [String] = []
+        for _ in 0..<argc {
+            guard let a = readCString() else { break }
+            args.append(a)
+        }
+        return args
+        #else
+        return []
+        #endif
     }
 
     /// Codex 精确 turn 状态：新版 Codex（CLI/Desktop）把每轮对话记在 thread_history sqlite 里，

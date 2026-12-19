@@ -8,7 +8,7 @@ public struct DshSource: UsageSource {
     public var enabledByDefault: Bool { true }
 
     private let directory: String
-    private static let revision = 1
+    private static let revision = 2   // v2: 项目名按完整解码路径解析（OpenMausBot 任务工作区不再取 UUID 尾段）
 
     public init(baseDir: String? = nil) { directory = baseDir ?? "~/.dsh/sessions" }
 
@@ -89,7 +89,7 @@ public struct DshSource: UsageSource {
         let builder = BucketBuilder(tool: "DSH")
         let comps = path.split(separator: "/")
         if comps.count >= 3 {
-            builder.project = ProjectName.decodeDsh(String(comps[comps.count - 3]))
+            builder.project = ProjectName.fromDshDir(String(comps[comps.count - 3]))
         }
         return builder
     }

@@ -136,18 +136,22 @@ public struct AntigravitySource: UsageSource {
 
         // 第一轮：直接能从 workspace 得到名字的会话，并按 project_id 汇总
         var out: [String: String] = [:]
-        var projectName: [String: String] = [:]     // project_id → 已知项目名
+        // project_id → 已知项目名集合。Antigravity CLI 的会话常共用 default-cli-project，
+        // 同一个 project_id 下可能对应多个不同工作区：只有唯一名字时才允许借名。
+        var projectNames: [String: Set<String>] = [:]
         var projectHasBrowser: Set<String> = []
         for r in rows {
             if let name = workspaceName(r.workspace) {
                 out[r.id] = name
-                if !r.project.isEmpty { projectName[r.project] = name }
+                if !r.project.isEmpty, name != "-" {
+                    projectNames[r.project, default: []].insert(name)
+                }
             }
             if r.agent == "browser" && !r.project.isEmpty { projectHasBrowser.insert(r.project) }
         }
-        // 第二轮：没名字的会话借同项目的名字；整个项目只有浏览器会话就归到「浏览器会话」
+        // 第二轮：没 workspace 的会话借同项目唯一的名字；整个项目只有浏览器会话就归到「浏览器会话」
         for r in rows where out[r.id] == nil {
-            if let name = projectName[r.project] {
+            if let names = projectNames[r.project], names.count == 1, let name = names.first {
                 out[r.id] = name
             } else if r.agent == "browser" || projectHasBrowser.contains(r.project) {
                 out[r.id] = "浏览器会话"
@@ -162,8 +166,9 @@ public struct AntigravitySource: UsageSource {
               let list = (try? JSONSerialization.jsonObject(with: data)) as? [String],
               let first = list.first else { return nil }
         let path = first.hasPrefix("file://") ? String(first.dropFirst(7)) : first
-        let name = ProjectName.basename(path.removingPercentEncoding ?? path)
-        return (name.isEmpty || name == "-") ? nil : name
+        // 通用路径解析：/项目/runs/<flow>/<请求 id> 归回项目；临时目录返回 "-"（未归属）
+        let name = ProjectName.fromPath(path.removingPercentEncoding ?? path)
+        return name.isEmpty ? nil : name
     }
 
     /// 读表的列名（老库缺列时用来降级）
@@ -181,9 +186,10 @@ public struct AntigravitySource: UsageSource {
 
     /// 会话现在能归属了、但缓存里还是未归属 → 这一份要重算
     /// （浏览器会话是新加的分类，老缓存不会自动更新）
+    /// 另外项目名规则升级后（runs 目录归回项目、临时目录改未归属），与缓存不一致也要重算。
     static func needsRecompute(_ cached: [UsageBucket], path: String, projects: [String: String]) -> Bool {
-        guard let id = conversationID(path: path), projects[id] != nil else { return false }
-        return cached.contains { $0.project == "-" }
+        guard let id = conversationID(path: path), let want = projects[id] else { return false }
+        return cached.contains { $0.project != want }
     }
 
     /// 路径里的会话 id：.../brain/<id>/.system_generated/logs/xxx.jsonl
