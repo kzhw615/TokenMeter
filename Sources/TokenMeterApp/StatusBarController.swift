@@ -438,11 +438,6 @@ final class StatusBarController: NSObject {
 
     private func rebuildPanel() {
         panel?.orderOut(nil)
-        let hosting = NSHostingView(rootView:
-            PanelView()
-                .environmentObject(model)
-                .environmentObject(actions)
-                .liquidGlass(cornerRadius: 24, tint: model.theme.primary, opacity: model.glassOpacity))
         let p = KeyablePanel(
             contentRect: NSRect(origin: .zero, size: Self.panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -456,7 +451,11 @@ final class StatusBarController: NSObject {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hidesOnDeactivate = false
-        p.contentView = hosting
+        // 面板启动时是收起状态，这里**不**建 SwiftUI 树。
+        // 建了就会一直活着：header 里的 FlameIcon 订阅 30fps 的 FlameTicker，
+        // 面板没打开也会每帧标脏整棵 NSHostingView（实测白花约 10% 单核）。
+        // 第一次 showPanel() 会自己建（panel.contentView == nil 那条分支）。
+        p.contentView = nil
         p.isReleasedWhenClosed = false
         p.onEscape = { [weak self] in self?.hidePanel() }
         p.onRefresh = { [weak self] in self?.model.refresh() }

@@ -289,8 +289,8 @@ public enum Zstd {
         do { try p.run() } catch { return nil }
         let reader = LineReader(handle: pipe.fileHandleForReading)
         reader.forEachLine(where: keep, handler)
-        p.waitUntilExit()
-        guard reader.readSucceeded, p.terminationStatus == 0 else { return nil }
+        let status = waitForExit(p)
+        guard reader.readSucceeded, status == 0 else { return nil }
         return reader.endedOnNewline
     }
 
@@ -305,11 +305,20 @@ public enum Zstd {
         do {
             try p.run()
             let data = out.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            return p.terminationStatus == 0 ? data : nil
+            let status = waitForExit(p)
+            return status == 0 ? data : nil
         } catch {
             return nil
         }
+    }
+
+    /// 等 zstd 子进程退出并返回 terminationStatus。
+    /// 不能用 `Process.waitUntilExit()`：读完管道 EOF 之后（子进程其实已经退出）它还会空等
+    /// 约 60ms —— 实测 `zstd -dc` 本身只花 5ms，poll 掉的是整个尾部分析循环的 8 成时间。
+    /// 轮询 isRunning 直到退出只要 ~1ms，语义一样（stdout 已读到 EOF，没有死锁风险）。
+    static func waitForExit(_ p: Process) -> Int32 {
+        while p.isRunning { usleep(500) }
+        return p.terminationStatus
     }
 }
 

@@ -153,8 +153,8 @@ public enum ActivityDetector {
         let recentCutoff = now.addingTimeInterval(-600)
         // 同一棵目录树只走一遍：latest 与 topLevel 一起算出来。
         // 原来 latestMtime / latestTopLevelMtime 各遍历一次，等于每次轮询把上万文件 stat 两遍。
-        func walk(_ dir: String, _ suffixes: [String]) -> (Date?, Date?) {
-            let r = latestBoth(under: dir, suffixes: suffixes, recentCutoff: recentCutoff)
+        func walk(_ dir: String, _ suffixes: [String], skipDirs: Set<String> = []) -> (Date?, Date?) {
+            let r = latestBoth(under: dir, suffixes: suffixes, recentCutoff: recentCutoff, skipDirs: skipDirs)
             return (r.latest, r.top)
         }
 
@@ -168,7 +168,8 @@ public enum ActivityDetector {
                 ($0.hasSuffix(".jsonl.zstd") || $0.hasSuffix(".jsonl"))
         }
         let wb = WorkBuddySource.logDirectories.reduce((nil as Date?, nil as Date?)) { previous, root in
-            let value = walk(root, [".jsonl"])
+            // tool-results 下是上千个 .txt 工具输出，没有 .jsonl 会话日志 —— 不进去
+            let value = walk(root, [".jsonl"], skipDirs: ["tool-results"])
             return (newer(previous.0, value.0), newer(previous.1, value.1))
         }
         let omb = walk("~/.openmausbot/usage", [".jsonl"])
@@ -240,19 +241,25 @@ public enum ActivityDetector {
     public static func openMausBotLastTouch() -> Date? {
         #if os(macOS)
         let base = SourcePaths.expand("~/.openmausbot")
-        var candidates: [String] = []
-        for dir in ["native", "usage", "decisions"] {
-            candidates += SourcePaths.files(under: base + "/" + dir, suffix: ".ndjson")
-            candidates += SourcePaths.files(under: base + "/" + dir, suffix: ".jsonl")
-        }
-        candidates += [base + "/messages.db-wal", base + "/runtime.db-wal",
-                       base + "/messages.db", base + "/runtime.db"]
-        var newest: Date?
         let fm = FileManager.default
-        for path in candidates {
-            guard let attrs = try? fm.attributesOfItem(atPath: path),
-                  let d = attrs[.modificationDate] as? Date else { continue }
-            if newest == nil || d > newest! { newest = d }
+        var newest: Date?
+        // 每个子目录一次遍历（以前是「3 个目录 × 2 个后缀」= 6 次全树枚举，
+        // 再对每个文件 attributesOfItem —— 实测 ~7ms，占 pollActivity 的 1/8）。
+        for dir in ["native", "usage", "decisions"] {
+            let root = base + "/" + dir
+            guard fm.fileExists(atPath: root),
+                  let enumerator = fm.enumerator(at: URL(fileURLWithPath: root),
+                                                 includingPropertiesForKeys: [.contentModificationDateKey]) else { continue }
+            for case let url as URL in enumerator {
+                let p = url.path
+                guard p.hasSuffix(".ndjson") || p.hasSuffix(".jsonl") else { continue }
+                if let d = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                   newest == nil || d > newest! { newest = d }
+            }
+        }
+        for p in [base + "/messages.db-wal", base + "/runtime.db-wal",
+                  base + "/messages.db", base + "/runtime.db"] {
+            if let d = fileMtime(p), newest == nil || d > newest! { newest = d }
         }
         return newest
         #else
@@ -779,8 +786,10 @@ public enum ActivityDetector {
     /// 一次遍历同时算出「最新活动时间」和「最新顶层时间」。
     /// 原来 latestMtime / latestTopLevelMtime 各走一遍目录树，
     /// 而 activitySnapshot 对每个源都两个都要 —— 等于每次轮询把上万个文件 stat 两遍。
+    /// skipDirs：不进这些名字的子目录（如 WorkBuddy 的 tool-results 下上千个 .txt）。
     private static func latestBoth(under dir: String, suffixes: [String],
-                                   recentCutoff: Date, candidate: ((String) -> Bool)? = nil)
+                                   recentCutoff: Date, skipDirs: Set<String> = [],
+                                   candidate: ((String) -> Bool)? = nil)
             -> (latest: Date?, top: Date?, file: (path: String, mtime: Date)?) {
         let fm = FileManager.default
         let path = SourcePaths.expand(dir)
@@ -794,6 +803,10 @@ public enum ActivityDetector {
         var olderMax: Date?
         var recent: [(String, Date)] = []
         for case let url as URL in enumerator {
+            if !skipDirs.isEmpty, url.hasDirectoryPath, skipDirs.contains(url.lastPathComponent) {
+                enumerator.skipDescendants()
+                continue
+            }
             let p = url.path
             guard suffixes.contains(where: p.hasSuffix) else { continue }
             guard let v = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
