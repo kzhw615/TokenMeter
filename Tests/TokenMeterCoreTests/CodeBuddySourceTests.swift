@@ -156,7 +156,7 @@ final class ProjectNamePathTests: XCTestCase {
         XCTAssertEqual(ProjectName.fromPath("/private/tmp/workbuddy-cli-login.8qNZ3h"), "-")
         XCTAssertEqual(ProjectName.fromPath("/tmp/foo/bar"), "-")
         XCTAssertEqual(ProjectName.fromPath(NSHomeDirectory()), "-")
-        XCTAssertEqual(ProjectName.fromPath(NSHomeDirectory() + "/.openmausbot/task-workspaces/edbfa6e3/735964dc/cb93debe99db"), "-", "工具数据目录不算项目")
+        XCTAssertEqual(ProjectName.fromPath("/Users/x/.openmausbot/task-workspaces/edbfa6e3/735964dc/cb93debe99db"), "OpenMausBot 任务", "OpenMausBot 任务工作区归到显式标签，不显示 UUID")
         XCTAssertEqual(ProjectName.fromPath(""), "-")
     }
 
@@ -164,7 +164,7 @@ final class ProjectNamePathTests: XCTestCase {
         // 普通 DSH 项目目录仍取项目名
         XCTAssertEqual(ProjectName.fromDshDir("--Users-kzhw-Documents-deepseek-harness-token~7EDF~8BA1~63D2~4EF6--"), "token统计插件")
         // OpenMausBot 任务工作区：不再把 UUID 尾段当项目名
-        XCTAssertEqual(ProjectName.fromDshDir("--Users-kzhw-.openmausbot-task-workspaces-edbfa6e3-f341-4538-9b38-e1d68342556d-735964dc-9b52-455b-8f8d-cb93debe99db--"), "-")
+        XCTAssertEqual(ProjectName.fromDshDir("--Users-kzhw-.openmausbot-task-workspaces-edbfa6e3-f341-4538-9b38-e1d68342556d-735964dc-9b52-455b-8f8d-cb93debe99db--"), "OpenMausBot 任务")
         XCTAssertEqual(ProjectName.fromDshDir("--tmp-acp-probe-1795013388--"), "-")
         XCTAssertEqual(ProjectName.decodeDsh("--Users-kzhw-Documents-deepseek-harness-token~7EDF~8BA1~63D2~4EF6--"), "token统计插件")
     }

@@ -62,9 +62,11 @@ public struct ZCodeSource: UsageSource {
             )
             guard counts.total > 0 else { continue }
             let date = startedAt > 0 ? JSONUtil.dateFromMillis(startedAt) : Date()
-            let project = sqlite3_column_text(stmt, 7).map { ProjectName.fromPath(String(cString: $0)) } ?? "-"
-            let builder = builders[project] ?? {
-                let b = BucketBuilder(tool: "ZCode"); b.project = project; builders[project] = b; return b
+            let resolution = sqlite3_column_text(stmt, 7).map { ProjectName.resolve(String(cString: $0)) }
+                ?? ProjectName.Resolution(name: "-", unassigned: .unknown)
+            let key = resolution.name + "|" + (resolution.unassigned?.rawValue ?? "")
+            let builder = builders[key] ?? {
+                let b = BucketBuilder(tool: "ZCode"); b.setProject(resolution); builders[key] = b; return b
             }()
             builder.add(date: date, model: model, counts: counts)
         }

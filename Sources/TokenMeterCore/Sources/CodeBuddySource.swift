@@ -59,7 +59,7 @@ public struct CodeBuddySource: UsageSource {
         guard let reader = LineReader(path: path) else { return [] }
         let builder = BucketBuilder(tool: displayName)
         var sessionId: String?
-        var project: String?
+        var project: ProjectName.Resolution?
         var seenSpans = Set<String>()
 
         reader.forEachLine(where: { buf in
@@ -73,8 +73,8 @@ public struct CodeBuddySource: UsageSource {
                     let agent = JSONUtil.dict(trace, "agent")
                     sessionId = agent.flatMap { JSONUtil.string($0, "sessionId") }
                     if let sid = sessionId {
-                        project = Self.project(root: root, sessionId: sid,
-                                               startedAt: JSONUtil.date(trace, "startedAt"))
+                        project = Self.projectResolution(root: root, sessionId: sid,
+                                                         startedAt: JSONUtil.date(trace, "startedAt"))
                     }
                 }
                 return
@@ -85,9 +85,11 @@ public struct CodeBuddySource: UsageSource {
             if !spanId.isEmpty, !seenSpans.insert(spanId).inserted { return }
             guard let counts = Self.counts(from: span) else { return }
             if project == nil, let sid = sessionId {
-                project = Self.project(root: root, sessionId: sid, startedAt: nil)
+                project = Self.projectResolution(root: root, sessionId: sid, startedAt: nil)
             }
-            if let project, builder.project != project { builder.project = project }
+            if let project, builder.project != project.name || builder.unassigned != project.unassigned {
+                builder.setProject(project)
+            }
             let model = JSONUtil.string(span, "model").flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
             let date = JSONUtil.date(span, "endedAt") ?? JSONUtil.date(span, "startedAt") ?? Date()
             builder.add(date: date, model: model, counts: counts)
@@ -141,11 +143,12 @@ public struct CodeBuddySource: UsageSource {
         return ws.isEmpty ? nil : ws
     }
 
-    /// sessionId → 日志文件 → Workspace Path → 项目名；找不到返回 "-"
-    static func project(root: String, sessionId: String, startedAt: Date?) -> String {
+    /// sessionId → 日志文件 → Workspace Path → 项目解析结果；找不到返回 "-"（未知原因）
+    static func projectResolution(root: String, sessionId: String, startedAt: Date?) -> ProjectName.Resolution {
+        let unknown = ProjectName.Resolution(name: "-", unassigned: .unknown)
         let base = SourcePaths.expand(root) + "/logs"
         let fm = FileManager.default
-        guard let days = try? fm.contentsOfDirectory(atPath: base), !days.isEmpty else { return "-" }
+        guard let days = try? fm.contentsOfDirectory(atPath: base), !days.isEmpty else { return unknown }
         let wanted = startedAt.map { localDay($0) }
         // 优先 trace 当天的日志目录，其次由新到旧
         let ordered = days.sorted { a, b in
@@ -161,11 +164,11 @@ public struct CodeBuddySource: UsageSource {
                 guard let data = fm.contents(atPath: dir + "/" + name) else { continue }
                 guard data.range(of: needle) != nil else { continue }
                 if let ws = workspacePath(fromLogData: data) {
-                    return ProjectName.fromPath(ws)
+                    return ProjectName.resolve(ws)
                 }
             }
         }
-        return "-"
+        return unknown
     }
 
     static func localDay(_ date: Date) -> String {

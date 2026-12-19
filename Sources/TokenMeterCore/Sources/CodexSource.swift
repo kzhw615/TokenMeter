@@ -133,7 +133,7 @@ public struct CodexSource: UsageSource {
     }
 
     /// 从文件首行（session_meta）取模型与线程归属；只读开头一段，成本可忽略
-    static func headMeta(path: String) -> (model: String?, threadID: String?, parentID: String?, project: String?) {
+    static func headMeta(path: String) -> (model: String?, threadID: String?, parentID: String?, project: ProjectName.Resolution?) {
         guard let reader = LineReader(path: path, offset: 0, endOffset: 256 * 1024) else {
             return (nil, nil, nil, nil)
         }
@@ -141,7 +141,10 @@ public struct CodexSource: UsageSource {
         reader.forEachLine(where: { JSONUtil.bytesContain($0, "\"session_meta\"") }) { line in
             if state.threadID == nil { state.consume(line) }
         }
-        return (state.model == "unknown" ? nil : state.model, state.threadID, state.parentID, state.builder.project)
+        let proj: ProjectName.Resolution? = state.builder.project == "-"
+            ? ProjectName.Resolution(name: "-", unassigned: state.builder.unassigned ?? .unknown)
+            : ProjectName.Resolution(name: state.builder.project)
+        return (state.model == "unknown" ? nil : state.model, state.threadID, state.parentID, proj)
     }
 
     /// 从 session_meta / thread_settings_applied / turn_context 事件里提取模型名。
@@ -188,12 +191,15 @@ public struct CodexSource: UsageSource {
                 state.parentID = old.parentID
                 state.lastTotalSig = old.lastTotalSig
                 state.builder.project = old.project ?? old.buckets.first?.project ?? "-"
+                if state.builder.project == "-" {
+                    state.builder.unassigned = old.buckets.first?.unassigned ?? .unknown
+                }
                 if state.model == "unknown" || state.threadID == nil || old.project == nil && old.buckets.isEmpty {
                     let head = Self.headMeta(path: path)
                     if state.model == "unknown" { state.model = head.model ?? "unknown" }
                     state.threadID = state.threadID ?? head.threadID
                     state.parentID = state.parentID ?? head.parentID
-                    if state.builder.project == "-" { state.builder.project = head.project ?? "-" }
+                    if state.builder.project == "-", let res = head.project { state.builder.setProject(res) }
                 }
             }
             guard let reader = LineReader(path: path, offset: UInt64(start), endOffset: UInt64(end)) else { return failed }
@@ -236,7 +242,7 @@ public struct CodexSource: UsageSource {
                     }
                     if builder.project == "-",
                        let cwd = JSONUtil.string(payload, "cwd"), !cwd.isEmpty {
-                        builder.project = ProjectName.fromPath(cwd)
+                        builder.setProject(path: cwd)
                     }
                 }
                 if !line.contains("\"token_count\"") { return }

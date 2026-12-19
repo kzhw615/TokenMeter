@@ -38,10 +38,25 @@ func printInsights(_ result: UsageInsights) {
     if !result.unpricedModels.isEmpty { print("未定价，未计入估算 · \(result.unpricedModels.joined(separator: "、"))") }
 }
 
+func unassignedReasonTitle(_ r: UnassignedReason?) -> String {
+    switch r ?? .unknown {
+    case .ephemeral: return "临时目录"
+    case .home: return "家目录"
+    case .toolDir: return "工具/任务目录"
+    case .unknown: return "未知项目"
+    }
+}
+
 func printSessions(_ result: SessionRanking) {
     print("TokenMeter · \(result.range.label) · \(result.sessionCount) 个可识别会话 · 覆盖 \(result.attributedTokens)/\(result.totalTokens) tokens")
     for row in result.sessions {
-        let label = row.projects.joined(separator: ", ")
+        var label: String
+        if row.projects == ["-"] {
+            label = unassignedReasonTitle(row.unassigned)
+        } else {
+            label = row.projects.map { $0 == "-" ? "未归属" : $0 }.joined(separator: ", ")
+        }
+        if row.inferred == true { label += "（推断）" }
         let unpriced = row.usage.unpricedRequests > 0 ? "（含未定价请求）" : ""
         print("  \(row.id)  \(row.tool) · \(label)  \(row.usage.tokens) tokens  \(Fmt.cost(row.usage.cost))\(unpriced)  \(row.usage.requests) 次")
         print("                \(row.models.joined(separator: ", "))")

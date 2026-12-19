@@ -51,23 +51,39 @@ public struct OhMyPiSource: UsageSource {
     private func parse(path: String) -> [UsageBucket] {
         let builder = BucketBuilder(tool: displayName)
         guard let reader = LineReader(path: path) else { return [] }
+        struct UsageEvent { let date: Date; let model: String; let counts: TokenCounts }
+        var events: [UsageEvent] = []
+        events.reserveCapacity(64)
+        var sessionCwd: String?
+        var workdirs: [String] = []
+
         reader.forEachLine(where: { buf in
-            // 字节层先过滤：只有带用量或会话头的行才值得解析 JSON
-            JSONUtil.bytesContain(buf, "\"usage\"") || JSONUtil.bytesContain(buf, "\"session\"")
+            // 字节层先过滤：用量行 / 会话头 / 工具结果里带 cwd 的行才值得解析 JSON
+            JSONUtil.bytesContain(buf, "\"usage\"")
+                || JSONUtil.bytesContain(buf, "\"session\"")
+                || JSONUtil.bytesContain(buf, "\"cwd\"")
         }) { line in
             guard let o = JSONUtil.object(line) else { return }
             let type = JSONUtil.string(o, "type") ?? ""
 
             switch type {
             case "session":
-                // 项目归属：会话启动目录（/tmp、家目录这类不算项目，返回 "-"）
-                if let cwd = JSONUtil.string(o, "cwd"), !cwd.isEmpty {
-                    builder.project = ProjectName.fromPath(cwd)
+                // 会话启动目录：有真实项目直接用它；临时目录/家目录稍后尝试会话内推断
+                if sessionCwd == nil, let cwd = JSONUtil.string(o, "cwd"), !cwd.isEmpty {
+                    sessionCwd = cwd
                 }
-                return
             case "message":
-                guard let msg = JSONUtil.dict(o, "message"),
-                      JSONUtil.string(msg, "role") == "assistant",
+                guard let msg = JSONUtil.dict(o, "message") else { return }
+                let role = JSONUtil.string(msg, "role") ?? ""
+                if role == "toolResult" {
+                    // omp 的 bash 工具在结果 details.cwd 里记录实际执行目录（解析命令里的 cd / workdir）
+                    if let details = JSONUtil.dict(msg, "details"),
+                       let cwd = JSONUtil.string(details, "cwd"), !cwd.isEmpty {
+                        workdirs.append(cwd)
+                    }
+                    return
+                }
+                guard role == "assistant",
                       let usage = JSONUtil.dict(msg, "usage"),
                       let counts = Self.counts(from: usage) else { return }
                 // 外层 timestamp 是 ISO 字符串；缺失时退回 message.timestamp（毫秒数）
@@ -75,18 +91,58 @@ public struct OhMyPiSource: UsageSource {
                     ?? JSONUtil.intOrNil(msg, "timestamp").map(JSONUtil.dateFromMillis)
                     ?? Date()
                 let model = JSONUtil.string(msg, "model") ?? "unknown"
-                builder.add(date: date, model: model, counts: counts)
+                events.append(UsageEvent(date: date, model: model, counts: counts))
             case "model_usage":
                 guard let usage = JSONUtil.dict(o, "usage"),
                       let counts = Self.counts(from: usage) else { return }
                 let date = JSONUtil.date(o, "timestamp") ?? Date()
                 let model = JSONUtil.string(o, "model") ?? "unknown"
-                builder.add(date: date, model: model, counts: counts)
+                events.append(UsageEvent(date: date, model: model, counts: counts))
             default:
                 return
             }
         }
+
+        // 项目归属：
+        // 1) 会话 cwd 是真实项目 → 直接归属；
+        // 2) cwd 是临时目录 / 家目录 → 用该会话工具调用的实际工作目录投票推断（带 inferred 标记）；
+        // 3) 推不出来 → 保留 cwd 的未归属原因（临时目录 / 家目录 / 未知）。
+        var resolution: ProjectName.Resolution
+        var inferred = false
+        if let cwd = sessionCwd {
+            resolution = ProjectName.resolve(cwd)
+            if resolution.name == "-",
+               resolution.unassigned == .ephemeral || resolution.unassigned == .home,
+               let guess = Self.inferProject(workdirs: workdirs) {
+                resolution = guess
+                inferred = true
+            }
+        } else {
+            resolution = ProjectName.Resolution(name: "-", unassigned: .unknown)
+        }
+        builder.setProject(resolution)
+        if inferred { builder.projectInferred = true }
+        for e in events {
+            builder.add(date: e.date, model: e.model, counts: e.counts)
+        }
         return builder.buckets
+    }
+
+    /// 会话内推断（仅当会话 cwd 是临时目录 / 家目录时调用）：
+    /// 统计该会话工具调用实际执行过的工作目录（bash 的 details.cwd），按真实项目名投票。
+    /// 只有最高票达到 3 次，且 ≥ 次高票的 1.5 倍（明显领先）才采用；否则不猜（返回 nil）。
+    static func inferProject(workdirs: [String]) -> ProjectName.Resolution? {
+        var votes: [String: Int] = [:]
+        for cwd in workdirs where !cwd.isEmpty {
+            let res = ProjectName.resolve(cwd)
+            guard res.name != "-", res.unassigned == nil else { continue }
+            votes[res.name, default: 0] += 1
+        }
+        let ranked = votes.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+        guard let top = ranked.first, top.value >= 3 else { return nil }
+        let second = ranked.dropFirst().first?.value ?? 0
+        guard top.value * 2 >= second * 3 else { return nil }
+        return ProjectName.Resolution(name: top.key)
     }
 
     /// omp 的 usage → TokenCounts。

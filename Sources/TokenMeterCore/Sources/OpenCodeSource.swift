@@ -63,7 +63,7 @@ public struct OpenCodeSource: UsageSource {
                 model = JSONUtil.string(o, modelKey) ?? "unknown"
             }
             if let dir = directory, !dir.isEmpty {
-                builder.project = ProjectName.fromPath(dir)
+                builder.setProject(path: dir)
             }
             var date = Date()
             if let time = JSONUtil.dict(o, "time"), let created = JSONUtil.intOrNil(time, "created") {

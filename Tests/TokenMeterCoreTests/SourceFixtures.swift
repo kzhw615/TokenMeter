@@ -55,6 +55,37 @@ final class SourceFixtures: XCTestCase {
         XCTAssertEqual(b[0].project, "demo-app", "项目应取 cwd 的最后一段")
     }
 
+    func testHermesProfileCwdUsesProfileName() {
+        try? FileManager.default.createDirectory(atPath: tmp + "/profiles/yinshipin-zhuanlu",
+                                                 withIntermediateDirectories: true)
+        let db = makeDB("profiles/yinshipin-zhuanlu/state.db", [
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, git_repo_root TEXT);",
+            "CREATE TABLE session_model_usage (session_id TEXT, model TEXT, input_tokens INT, output_tokens INT, cache_read_tokens INT, cache_write_tokens INT, last_seen REAL);",
+            "INSERT INTO sessions VALUES ('s1', '/Users/x/.hermes/profiles/yinshipin-zhuanlu', NULL);",
+            "INSERT INTO session_model_usage VALUES ('s1','gpt-6.1-sol',1000,200,0,0,1794156000);",
+        ])
+        let b = HermesSource().parseForTest(dbPath: db)
+        XCTAssertEqual(b.first?.project, "yinshipin-zhuanlu", "profile 目录的 cwd 用 profile 名当项目")
+        XCTAssertNil(b.first?.unassigned)
+    }
+
+    func testHermesHomeCwdIsClassifiedAsHomeReason() {
+        let db = makeDB("hermes-home.db", [
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, git_repo_root TEXT);",
+            "CREATE TABLE session_model_usage (session_id TEXT, model TEXT, input_tokens INT, output_tokens INT, cache_read_tokens INT, cache_write_tokens INT, last_seen REAL);",
+            "INSERT INTO sessions VALUES ('s1', '" + NSHomeDirectory() + "', NULL);",
+            "INSERT INTO session_model_usage VALUES ('s1','gpt-6.1-sol',1000,200,0,0,1794156000);",
+        ])
+        let b = HermesSource().parseForTest(dbPath: db)
+        XCTAssertEqual(b.first?.project, "-")
+        if NSHomeDirectory().hasPrefix("/tmp") || NSHomeDirectory().hasPrefix("/private") {
+            // 隔离 HOME 测试里 home 在临时目录下，会先被判为临时目录
+            XCTAssertEqual(b.first?.unassigned, .ephemeral)
+        } else {
+            XCTAssertEqual(b.first?.unassigned, .home)
+        }
+    }
+
     // MARK: ZCode（model_usage + session），reasoning 计入 output
 
     func testZCodeFixture() {
@@ -155,10 +186,10 @@ final class SourceFixtures: XCTestCase {
         let files = AntigravitySource.transcriptFiles(base: tmp + "/antigravity")
         XCTAssertEqual(files.count, 1, "每个会话只应取一个 transcript，不能把 chunks 也算进来")
         let projects = AntigravitySource.projectMap(base: tmp + "/antigravity")
-        XCTAssertEqual(projects[conv], "antigravity-demo")
-        XCTAssertEqual(projects[browserConv], "浏览器会话", "浏览器会话没有 workspace，但不应算未归属")
-        XCTAssertEqual(projects[siblingConv], "浏览器会话", "同一项目的姊妹会话同样归到浏览器会话")
-        XCTAssertEqual(projects[inheritConv], "antigravity-demo", "同项目有 workspace 的会话时，空的应继承项目名")
+        XCTAssertEqual(projects[conv]?.name, "antigravity-demo")
+        XCTAssertEqual(projects[browserConv]?.name, "浏览器会话", "浏览器会话没有 workspace，但不应算未归属")
+        XCTAssertEqual(projects[siblingConv]?.name, "浏览器会话", "同一项目的姊妹会话同样归到浏览器会话")
+        XCTAssertEqual(projects[inheritConv]?.name, "antigravity-demo", "同项目有 workspace 的会话时，空的应继承项目名")
 
         let b = AntigravitySource().parseForTest(path: files[0], projects: projects)
         XCTAssertEqual(b.count, 1)

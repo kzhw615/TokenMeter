@@ -308,7 +308,9 @@ struct UsageDetailView: View {
                             .foregroundStyle(.primary.opacity(0.82))
                             .lineLimit(1)
                     }
-                    note(row.projects.map { $0 == "-" ? L10n.t("未归属") : $0 }.joined(separator: ", ")
+                    note(UnassignedReasonLabel.sessionProjects(projects: row.projects,
+                                                               unassigned: row.unassigned,
+                                                               inferred: row.inferred == true)
                          + " · " + row.models.joined(separator: ", "))
                     if row.usage.unpricedRequests > 0 {
                         note(en ? "Contains requests without prices" : "含未定价的请求")

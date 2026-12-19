@@ -200,6 +200,17 @@ if opts.command == "help" {
 }
 
 // 轻量命令无需触发全量扫描与汇总
+
+/// 非项目会话在终端报告里的显示名：单一原因直接显示原因，多原因显示总称
+func nonProjectLabel(_ s: Summary) -> String {
+    guard let np = s.nonProject, !np.isEmpty else { return "未归属" }
+    if np.count == 1 { return unassignedReasonTitle(np[0].reason) }
+    return "非项目会话（" + np.map { "\(unassignedReasonTitle($0.reason)) \(Fmt.tokens($0.counts.total))" }.joined(separator: "、") + "）"
+}
+func projectReportLabel(_ name: String, _ s: Summary) -> String {
+    name == "-" ? nonProjectLabel(s) : name
+}
+
 switch opts.command {
 case "activity":
     let active = ActivityDetector.activeSources()
@@ -344,7 +355,7 @@ case "top":
     print(String(repeating: "-", count: 64))
     let groups: [(String, [(String, TokenCounts, Double)])] = [
         ("模型", summary.models.map { ($0.model, $0.counts, $0.cost) }),
-        ("项目", summary.projects.map { ($0.project, $0.counts, $0.cost) }),
+        ("项目", summary.projects.map { (projectReportLabel($0.project, summary), $0.counts, $0.cost) }),
         ("工具", summary.tools.map { ($0.tool, $0.counts, $0.cost) }),
     ]
     for (title, items) in groups where !items.isEmpty {
@@ -407,7 +418,12 @@ case "report":
     print("按项目：")
     if summary.projects.isEmpty { print("  （无数据）") }
     for p in summary.projects.prefix(10) {
-        print("  \(pad(p.project, 28)) \(pad(Fmt.tokens(disp(p.counts)), 12)) \(pad(Fmt.percent(shareOf(p.counts)), 8)) \(Fmt.cost(p.cost))  [\(p.tools.joined(separator: ","))]")
+        let label = projectReportLabel(p.project, summary)
+        print("  \(pad(label, 28)) \(pad(Fmt.tokens(disp(p.counts)), 12)) \(pad(Fmt.percent(shareOf(p.counts)), 8)) \(Fmt.cost(p.cost))  [\(p.tools.joined(separator: ","))]")
+        if p.project == "-", let np = summary.nonProject, np.count == 1, let reason = np.first?.reason {
+            // 只有一个未归属原因时已经在标签里显示；多原因时补一行分布
+            _ = reason
+        }
     }
     print("")
     print("每日：")

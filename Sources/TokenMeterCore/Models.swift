@@ -38,9 +38,14 @@ public struct UsageBucket: Codable, Hashable, Sendable {
     public var requests: Int      // 模型调用次数
     /// 是否属于 >272K 长上下文调用（决定 OpenAI 等厂商的长上下文阶梯单价）
     public var longContext: Bool
+    /// project == "-" 时的原因分类（临时目录/家目录/工具目录/未知）；旧缓存为 nil，按 .unknown 处理
+    public var unassigned: UnassignedReason?
+    /// 项目名是否由会话内工具调用推断得出（UI 标「推断」，不当精确归属）
+    public var projectInferred: Bool
 
     public init(day: String, hour: Int = 0, tool: String, model: String, project: String = "-",
-                counts: TokenCounts, requests: Int, longContext: Bool = false) {
+                counts: TokenCounts, requests: Int, longContext: Bool = false,
+                unassigned: UnassignedReason? = nil, projectInferred: Bool = false) {
         self.day = day
         self.hour = hour
         self.tool = tool
@@ -49,10 +54,12 @@ public struct UsageBucket: Codable, Hashable, Sendable {
         self.counts = counts
         self.requests = requests
         self.longContext = longContext
+        self.unassigned = unassigned
+        self.projectInferred = projectInferred
     }
 
     private enum CodingKeys: String, CodingKey {
-        case day, hour, tool, model, project, counts, requests, longContext
+        case day, hour, tool, model, project, counts, requests, longContext, unassigned, projectInferred
     }
 
     public init(from decoder: Decoder) throws {
@@ -65,6 +72,8 @@ public struct UsageBucket: Codable, Hashable, Sendable {
         counts = try c.decode(TokenCounts.self, forKey: .counts)
         requests = try c.decodeIfPresent(Int.self, forKey: .requests) ?? 0
         longContext = try c.decodeIfPresent(Bool.self, forKey: .longContext) ?? false
+        unassigned = try c.decodeIfPresent(UnassignedReason.self, forKey: .unassigned)
+        projectInferred = try c.decodeIfPresent(Bool.self, forKey: .projectInferred) ?? false
     }
 }
 
@@ -323,6 +332,25 @@ public struct ProjectStat: Codable, Sendable {
     public var tools: [String]
 }
 
+/// 非项目会话（project == "-"）按原因分类的汇总，用于「按项目」下方分组展示。
+public struct NonProjectStat: Codable, Sendable {
+    public var reason: UnassignedReason
+    public var counts: TokenCounts
+    public var cost: Double
+    public var share: Double
+    /// 各工具用量（tokens），按用量降序的数组由使用处排序
+    public var toolCounts: [String: Int64]
+
+    public init(reason: UnassignedReason, counts: TokenCounts, cost: Double, share: Double,
+                toolCounts: [String: Int64]) {
+        self.reason = reason
+        self.counts = counts
+        self.cost = cost
+        self.share = share
+        self.toolCounts = toolCounts
+    }
+}
+
 public struct HourStat: Codable, Sendable {
     public var hour: Int
     public var counts: TokenCounts
@@ -384,6 +412,10 @@ public struct Summary: Codable, Sendable {
     public var projectModels: [ProjectModels]?
     /// 每个工具用了哪些模型（面板里点开工具看明细）
     public var toolModels: [ToolModels]?
+    /// 非项目会话（project == "-"）按原因拆分：临时目录 / 家目录 / 工具任务目录 / 未知项目
+    public var nonProject: [NonProjectStat]?
+    /// 项目名由会话内工具调用推断得出的项目（UI 加「推断」标记）
+    public var inferredProjects: [String]?
 }
 
 /// 某个工具的模型构成（parts 已按用量降序）

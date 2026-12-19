@@ -89,7 +89,7 @@ public struct DshSource: UsageSource {
         let builder = BucketBuilder(tool: "DSH")
         let comps = path.split(separator: "/")
         if comps.count >= 3 {
-            builder.project = ProjectName.fromDshDir(String(comps[comps.count - 3]))
+            builder.setProject(ProjectName.resolveDshDir(String(comps[comps.count - 3])))
         }
         return builder
     }

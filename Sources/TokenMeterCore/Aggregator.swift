@@ -113,6 +113,9 @@ public enum Aggregator {
                             recentOnlySince: Date? = nil) -> (buckets: [UsageBucket], statuses: [SourceStatus]) {
         SourcePaths.recentOnlyCutoff = recentOnlySince
         defer { SourcePaths.recentOnlyCutoff = nil }
+        // P0 迁移：旧缓存里 project=="-" 的桶没有未归属原因（unassigned == nil）。
+        // 只丢这些条目重解析（通常几十个文件），剩余缓存照常复用，不触发全量重扫。
+        cache.dropLegacyUnassignedEntries()
         let sources = allSources()
         cache.sessionPaths.removeAll(keepingCapacity: true)
         // 进度总数由调用方通过 progress.start(total:) 传入（上次扫描的文件数），
@@ -198,6 +201,10 @@ public enum Aggregator {
             var dayMap: [String: (counts: TokenCounts, cost: Double)] = [:]
             var projectModelMap: [String: [String: (TokenCounts, Double)]] = [:]
             var toolModelMap: [String: [String: (TokenCounts, Double)]] = [:]
+            /// 非项目会话按原因（临时目录 / 家目录 / 工具目录 / 未知）汇总
+            var nonProjectMap: [UnassignedReason: (counts: TokenCounts, cost: Double, tools: Set<String>, toolCounts: [String: Int64])] = [:]
+            /// 由会话内工具调用推断得出项目名的项目（UI 标「推断」）
+            var inferredProjects = Set<String>()
             var prevCounts = TokenCounts()
             var prevCost = 0.0
             var comparableCounts = TokenCounts()
@@ -317,6 +324,16 @@ public enum Aggregator {
                 pj.counts += b.counts; pj.cost += c; pj.tools.insert(b.tool)
                 accs[idx].projectMap[b.project] = pj
 
+                if b.project == "-" {
+                    let reason = b.unassigned ?? .unknown
+                    var np = accs[idx].nonProjectMap[reason]
+                        ?? (counts: TokenCounts(), cost: 0, tools: [], toolCounts: [:])
+                    np.counts += b.counts; np.cost += c; np.tools.insert(b.tool)
+                    np.toolCounts[b.tool, default: 0] += b.counts.total
+                    accs[idx].nonProjectMap[reason] = np
+                }
+                if b.projectInferred { accs[idx].inferredProjects.insert(b.project) }
+
                 var tm = accs[idx].toolModelMap[b.tool]?[model] ?? (TokenCounts(), 0)
                 tm.0 += b.counts; tm.1 += c
                 accs[idx].toolModelMap[b.tool, default: [:]][model] = tm
@@ -428,6 +445,10 @@ public enum Aggregator {
                             share: Double($0.value.counts.total) / Double(totalAll),
                             tools: Array($0.value.tools).sorted())
             }.sorted { $0.counts.total > $1.counts.total }
+            let nonProject: [NonProjectStat] = acc.nonProjectMap.map { reason, v in
+                NonProjectStat(reason: reason, counts: v.counts, cost: v.cost,
+                               share: Double(v.counts.total) / Double(totalAll), toolCounts: v.toolCounts)
+            }.sorted { $0.counts.total > $1.counts.total }
 
             let singleDay = (acc.range == .today || acc.range == .yesterday)
             let hours = (0..<24).map { h -> HourStat in
@@ -500,7 +521,9 @@ public enum Aggregator {
                 calendarByModel: series ? calendarByModel : nil,
                 habitGrid: series ? habitGrid : nil,
                 projectModels: projectModels,
-                toolModels: toolModels
+                toolModels: toolModels,
+                nonProject: nonProject.isEmpty ? nil : nonProject,
+                inferredProjects: acc.inferredProjects.isEmpty ? nil : acc.inferredProjects.sorted()
             )
         }
         return out

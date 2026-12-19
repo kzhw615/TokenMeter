@@ -43,7 +43,7 @@ public struct ClaudeCodeSource: UsageSource {
     static func project(path: String) -> String {
         let comps = path.split(separator: "/")
         if let idx = comps.firstIndex(of: "projects"), idx + 1 < comps.count {
-            return ProjectName.decodeClaude(String(comps[idx + 1]))
+            return ProjectName.resolveClaude(String(comps[idx + 1])).name
         }
         return "-"
     }
@@ -52,7 +52,7 @@ public struct ClaudeCodeSource: UsageSource {
         let builder = BucketBuilder(tool: "Claude Code")
         let comps = path.split(separator: "/")
         if let idx = comps.firstIndex(of: "projects"), idx + 1 < comps.count {
-            builder.project = ProjectName.decodeClaude(String(comps[idx + 1]))
+            builder.setProject(ProjectName.resolveClaude(String(comps[idx + 1])))
         }
         var seenMessageIDs = Set<String>()
         guard let reader = LineReader(path: path) else { return [] }

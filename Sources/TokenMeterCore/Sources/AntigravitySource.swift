@@ -30,7 +30,7 @@ public struct AntigravitySource: UsageSource {
             guard FileManager.default.fileExists(atPath: base) else { continue }
             let projects = Self.projectMap(base: base)
             if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
-                let browserCount = projects.values.filter { $0 == "浏览器会话" }.count
+                let browserCount = projects.values.filter { $0.name == "浏览器会话" }.count
                 let text = "DBG antigravity base=\(base) 映射=\(projects.count) 浏览器会话=\(browserCount)\n"
                 FileHandle.standardError.write(Data(text.utf8))
             }
@@ -99,7 +99,7 @@ public struct AntigravitySource: UsageSource {
     ///   - project_id：同一项目下所有会话共享。没有 workspace 的会话可以借同项目的
     ///     其他会话推断出项目名；整个项目都没 workspace 时，只要其中有浏览器会话，
     ///     就把它们都归到「浏览器会话」，避免看起来像解析失败。
-    static func projectMap(base: String) -> [String: String] {
+    static func projectMap(base: String) -> [String: ProjectName.Resolution] {
         let dbPath = base + "/conversation_summaries.db"
         guard FileManager.default.fileExists(atPath: dbPath) else { return [:] }
         var db: OpaquePointer?
@@ -135,16 +135,16 @@ public struct AntigravitySource: UsageSource {
         }
 
         // 第一轮：直接能从 workspace 得到名字的会话，并按 project_id 汇总
-        var out: [String: String] = [:]
+        var out: [String: ProjectName.Resolution] = [:]
         // project_id → 已知项目名集合。Antigravity CLI 的会话常共用 default-cli-project，
         // 同一个 project_id 下可能对应多个不同工作区：只有唯一名字时才允许借名。
         var projectNames: [String: Set<String>] = [:]
         var projectHasBrowser: Set<String> = []
         for r in rows {
-            if let name = workspaceName(r.workspace) {
-                out[r.id] = name
-                if !r.project.isEmpty, name != "-" {
-                    projectNames[r.project, default: []].insert(name)
+            if let res = workspaceResolution(r.workspace) {
+                out[r.id] = res
+                if !r.project.isEmpty, res.name != "-" {
+                    projectNames[r.project, default: []].insert(res.name)
                 }
             }
             if r.agent == "browser" && !r.project.isEmpty { projectHasBrowser.insert(r.project) }
@@ -152,23 +152,23 @@ public struct AntigravitySource: UsageSource {
         // 第二轮：没 workspace 的会话借同项目唯一的名字；整个项目只有浏览器会话就归到「浏览器会话」
         for r in rows where out[r.id] == nil {
             if let names = projectNames[r.project], names.count == 1, let name = names.first {
-                out[r.id] = name
+                out[r.id] = ProjectName.Resolution(name: name)
             } else if r.agent == "browser" || projectHasBrowser.contains(r.project) {
-                out[r.id] = "浏览器会话"
+                out[r.id] = ProjectName.Resolution(name: "浏览器会话")
             }
         }
         return out
     }
 
-    /// workspace_uris（file:// 数组）→ 项目名
-    static func workspaceName(_ raw: String) -> String? {
+    /// workspace_uris（file:// 数组）→ 项目解析结果（含「家目录 / 临时目录」等未归属原因）
+    static func workspaceResolution(_ raw: String) -> ProjectName.Resolution? {
         guard let data = raw.data(using: .utf8),
               let list = (try? JSONSerialization.jsonObject(with: data)) as? [String],
               let first = list.first else { return nil }
         let path = first.hasPrefix("file://") ? String(first.dropFirst(7)) : first
-        // 通用路径解析：/项目/runs/<flow>/<请求 id> 归回项目；临时目录返回 "-"（未归属）
-        let name = ProjectName.fromPath(path.removingPercentEncoding ?? path)
-        return name.isEmpty ? nil : name
+        // 通用路径解析：/项目/runs/<flow>/<请求 id> 归回项目；file://~ 归「家目录」；临时目录归「临时目录」
+        let res = ProjectName.resolve(path)
+        return res.name.isEmpty ? nil : res
     }
 
     /// 读表的列名（老库缺列时用来降级）
@@ -187,9 +187,14 @@ public struct AntigravitySource: UsageSource {
     /// 会话现在能归属了、但缓存里还是未归属 → 这一份要重算
     /// （浏览器会话是新加的分类，老缓存不会自动更新）
     /// 另外项目名规则升级后（runs 目录归回项目、临时目录改未归属），与缓存不一致也要重算。
-    static func needsRecompute(_ cached: [UsageBucket], path: String, projects: [String: String]) -> Bool {
+    static func needsRecompute(_ cached: [UsageBucket], path: String, projects: [String: ProjectName.Resolution]) -> Bool {
         guard let id = conversationID(path: path), let want = projects[id] else { return false }
-        return cached.contains { $0.project != want }
+        return cached.contains { b in
+            if b.project != want.name { return true }
+            // project == "-" 时原因变了也要重算（如家目录 / 临时目录分类）
+            if want.name == "-" { return (b.unassigned ?? .unknown) != (want.unassigned ?? .unknown) }
+            return false
+        }
     }
 
     /// 路径里的会话 id：.../brain/<id>/.system_generated/logs/xxx.jsonl
@@ -199,17 +204,17 @@ public struct AntigravitySource: UsageSource {
         return parts[1].components(separatedBy: "/").first
     }
 
-    public func parseForTest(path: String, projects: [String: String] = [:]) -> [UsageBucket] {
+    public func parseForTest(path: String, projects: [String: ProjectName.Resolution] = [:]) -> [UsageBucket] {
         parse(path: path, projects: projects)
     }
 
-    private func parse(path: String, projects: [String: String]) -> [UsageBucket] {
+    private func parse(path: String, projects: [String: ProjectName.Resolution]) -> [UsageBucket] {
         guard let reader = LineReader(path: path) else { return [] }
         let conversation = Self.conversationID(path: path) ?? ""
         let project = projects[conversation]
 
         let builder = BucketBuilder(tool: "Antigravity")
-        if let project { builder.project = project }
+        if let project { builder.setProject(project) }
         reader.forEachLine { line in
             // 先做便宜的过滤：只有带用量的 PLANNER_RESPONSE 行才值得解析 JSON
             guard line.count > 40,

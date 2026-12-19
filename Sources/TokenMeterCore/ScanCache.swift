@@ -172,6 +172,16 @@ public struct ScanCache: Codable, Sendable {
                   offset: offset, lastModel: lastModel, lastTotalSig: lastTotalSig), for: path)
     }
 
+    /// P0 迁移：旧缓存里 project == "-" 的桶没有未归属原因（unassigned == nil），
+    /// 丢掉这些条目让对应数据源重解析（只影响含未归属桶的少量文件，不是全量重扫）。
+    /// 迁移后的桶一定会带上原因（BucketBuilder 兜底为 .unknown），不会反复触发。
+    public mutating func dropLegacyUnassignedEntries() {
+        let stale = entries.filter { _, e in
+            e.buckets.contains { $0.project == "-" && $0.unassigned == nil }
+        }.keys
+        for path in stale { dropEntry(path: path) }
+    }
+
     /// 丢掉某个文件的缓存条目，强制下次重新解析。
     /// 用于「解析逻辑升级了，但文件本身没变」的情况——否则会一直用旧结果。
     public mutating func dropEntry(path: String) {

@@ -36,8 +36,15 @@ public struct HermesSource: UsageSource {
             guard FileManager.default.fileExists(atPath: dbPath) else { continue }
             files += 1
             if let cached = cache.cachedBuckets(dbPath: dbPath) {
-                builder.merge(cached)
-                continue
+                // 迁移：profile DB 的 cwd 就是 ~/.hermes/profiles/<name>；早期版本
+                // 把它当隐藏工具目录（toolDir）。命中这种旧桶时重解析该 profile 库。
+                let staleProfile = dbPath.contains("/profiles/")
+                    && cached.contains { $0.project == "-" && $0.unassigned == .toolDir }
+                if !staleProfile {
+                    builder.merge(cached)
+                    continue
+                }
+                cache.dropEntry(path: dbPath)
             }
             let buckets = parse(dbPath: dbPath)
             cache.store(dbPath: dbPath, buckets: buckets)
@@ -75,10 +82,20 @@ public struct HermesSource: UsageSource {
             guard counts.total > 0 else { continue }
             let ts = sqlite3_column_double(stmt, 5)
             let date = ts > 0 ? Date(timeIntervalSince1970: ts) : Date()
-            // cwd 常常是家目录，那种情况按未归属处理，别造出一个叫「kzhw」的项目
-            let project = sqlite3_column_text(stmt, 6).map { ProjectName.fromPath(String(cString: $0)) } ?? "-"
-            let builder = builders[project] ?? {
-                let b = BucketBuilder(tool: "Hermes"); b.project = project; builders[project] = b; return b
+            // cwd 常常是家目录：归「家目录」原因而不是造一个叫「kzhw」的项目；NULL → 未知
+            var resolution = sqlite3_column_text(stmt, 6).map { ProjectName.resolve(String(cString: $0)) }
+                ?? ProjectName.Resolution(name: "-", unassigned: .unknown)
+            // Hermes profile 是独立工作区：cwd 就是 ~/.hermes/profiles/<name> 时用 profile 名当项目
+            // （隐藏目录规则本会把它当工具目录，这里保留原来有意义的 yinshipin-zhuanlu 归属）
+            if resolution.name == "-", resolution.unassigned == .toolDir {
+                let parts = dbPath.split(separator: "/")
+                if let i = parts.firstIndex(of: "profiles"), i + 2 < parts.count, parts[i + 2] == "state.db" {
+                    resolution = ProjectName.Resolution(name: String(parts[i + 1]))
+                }
+            }
+            let key = resolution.name + "|" + (resolution.unassigned?.rawValue ?? "")
+            let builder = builders[key] ?? {
+                let b = BucketBuilder(tool: "Hermes"); b.setProject(resolution); builders[key] = b; return b
             }()
             builder.add(date: date, model: model, counts: counts)
         }

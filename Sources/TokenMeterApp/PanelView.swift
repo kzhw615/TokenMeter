@@ -201,7 +201,7 @@ struct PanelView: View {
         let label: String = {
             var parts: [String] = []
             if let t = filterTool { parts.append(t) }
-            if let p = filterProject { parts.append(p == "-" ? L10n.t("未归属") : p) }
+            if let p = filterProject { parts.append(p == "-" ? L10n.t("非项目会话") : p) }
             return parts.joined(separator: " · ")
         }()
         return HStack(spacing: 6) {
@@ -589,20 +589,38 @@ struct PanelView: View {
     private func projectsSection(_ s: Summary) -> some View {
         let totalDisp = s.projects.reduce(Int64(0)) { $0 + disp($1.counts) }
         let totalCost = s.projects.reduce(0.0) { $0 + $1.cost }
+        // 真实项目：不把 "-" 混进项目榜
+        let realProjects = s.projects.filter { $0.project != "-" }
         let sorted = sortByCost
-            ? s.projects.sorted { ($0.cost, disp($0.counts)) > ($1.cost, disp($1.counts)) }
-            : s.projects.sorted { disp($0.counts) > disp($1.counts) }
+            ? realProjects.sorted { ($0.cost, disp($0.counts)) > ($1.cost, disp($1.counts)) }
+            : realProjects.sorted { disp($0.counts) > disp($1.counts) }
         let list = Array(sorted.prefix(8))
+        let inferred = Set(s.inferredProjects ?? [])
+        // 非项目会话：按原因拆分（临时目录 / 家目录 / 工具任务目录 / 未知项目）；
+        // 旧缓存没有 nonProject 时，把 "-" 汇总退回为「未知项目」一行。
+        let reasons: [NonProjectStat] = {
+            if let np = s.nonProject, !np.isEmpty {
+                return np.sorted {
+                    sortByCost ? ($0.cost, disp($0.counts)) > ($1.cost, disp($1.counts))
+                               : disp($0.counts) > disp($1.counts)
+                }
+            }
+            guard let row = s.projects.first(where: { $0.project == "-" }) else { return [] }
+            return [NonProjectStat(reason: .unknown, counts: row.counts, cost: row.cost,
+                                   share: row.share, toolCounts: [:])]
+        }()
         return VStack(alignment: .leading, spacing: 8) {
             collapsibleTitle(L10n.t("按项目"), key: "projects")
             if !isCollapsed("projects") {
-                if list.isEmpty { emptyNote }
+                if list.isEmpty && reasons.isEmpty { emptyNote }
                 let projColors = seriesColors(list.map(\.project), globalOrder: list.map(\.project))
                 ForEach(Array(list.enumerated()), id: \.element.project) { _, p in
                     let share = metricShare(counts: p.counts, cost: p.cost, totalTokens: totalDisp, totalCost: totalCost)
+                    let isInferred = inferred.contains(p.project)
                     HStack(spacing: 10) {
-                        Text(p.project == "-" ? L10n.t("未归属") : p.project).font(.callout).frame(width: 110, alignment: .leading)
+                        Text((isInferred ? "≈ " : "") + p.project).font(.callout).frame(width: 110, alignment: .leading)
                             .lineLimit(1).truncationMode(.middle)
+                            .help(isInferred ? L10n.t("项目名由会话内工具调用推断得出，不是日志里的启动目录") : p.project)
                         bar(share: share, color: projColors[p.project] ?? palette[0])
                         Text(Fmt.tokens(disp(p.counts))).font(.callout).monospacedDigit()
                             .rolling(Fmt.tokens(disp(p.counts))).frame(width: 62, alignment: .trailing)
@@ -621,6 +639,10 @@ struct PanelView: View {
                     if expandedProject == p.project {
                         let pm = s.projectModels?.first(where: { $0.project == p.project })
                         VStack(alignment: .leading, spacing: 5) {
+                            if isInferred {
+                                Text(L10n.t("推断归属：项目名来自该会话工具调用的实际工作目录，不是日志里的启动目录"))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
                             HStack {
                                 Spacer()
                                 Button(filterProject == p.project ? L10n.t("清除") : L10n.t("仅看此项目")) {
@@ -642,6 +664,49 @@ struct PanelView: View {
                         .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
                         .transition(.opacity)
                     }
+                }
+                // 非项目会话（原「未归属」）：按原因拆分，放在真实项目下方
+                if !reasons.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "tray").font(.system(size: 10, weight: .semibold))
+                            Text(L10n.t("非项目会话")).font(.caption.weight(.semibold))
+                            Spacer()
+                            Text(Fmt.tokens(reasons.reduce(Int64(0)) { $0 + disp($1.counts) }))
+                                .font(.caption).monospacedDigit()
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                        .help(L10n.t("不在任何项目目录里启动的会话：按原因分为临时目录、家目录、工具/任务目录和未知项目"))
+                        ForEach(Array(reasons.enumerated()), id: \.element.reason) { i, np in
+                            let share = metricShare(counts: np.counts, cost: np.cost,
+                                                    totalTokens: totalDisp, totalCost: totalCost)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 10) {
+                                    Text(UnassignedReasonLabel.title(np.reason)).font(.callout)
+                                        .frame(width: 110, alignment: .leading)
+                                        .lineLimit(1).truncationMode(.middle)
+                                    bar(share: share, color: palette[(i + 1) % palette.count].opacity(0.75))
+                                    Text(Fmt.tokens(disp(np.counts))).font(.callout).monospacedDigit()
+                                        .rolling(Fmt.tokens(disp(np.counts))).frame(width: 62, alignment: .trailing)
+                                    Text(Fmt.percent(share)).font(.caption)
+                                        .foregroundStyle(.secondary).monospacedDigit().frame(width: 46, alignment: .trailing)
+                                    Text(Fmt.cost(np.cost)).font(.callout).monospacedDigit().frame(width: 58, alignment: .trailing)
+                                }
+                                .help(UnassignedReasonLabel.help(np.reason))
+                                if !np.toolCounts.isEmpty {
+                                    let parts = np.toolCounts.sorted {
+                                        $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
+                                    }
+                                    Text(parts.map { "\($0.key) \(Fmt.tokens($0.value))" }.joined(separator: " · "))
+                                        .font(.caption2).foregroundStyle(.tertiary)
+                                        .lineLimit(2)
+                                        .padding(.leading, 120)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
                 }
             }
         }

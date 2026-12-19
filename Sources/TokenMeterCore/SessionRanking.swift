@@ -53,6 +53,10 @@ public struct SessionRanking: Codable, Sendable {
         public let usage: UsageTotals
         public let firstDay: String?
         public let lastDay: String?
+        /// projects == ["-"] 时无法归属的原因（临时目录/家目录/工具目录/未知）；旧数据为 nil → unknown
+        public let unassigned: UnassignedReason?
+        /// 项目名由会话内工具调用推断得出（UI/CLI 标识「推断」）
+        public let inferred: Bool?
     }
     public let range: RangeKind
     public let includeCache: Bool
@@ -80,10 +84,16 @@ public struct SessionRanking: Codable, Sendable {
             var usage = UsageTotals()
             var firstDay: String?
             var lastDay: String?
+            var unassignedCounts: [UnassignedReason: Int64] = [:]
+            var inferred = false
             mutating func add(_ b: UsageBucket, _ quote: BucketPricing.Quote, scope: UsageScope) {
                 projects.insert(b.project)
                 models.insert(quote.model)
                 usage.add(b, quote: quote, scope: scope)
+                if b.project == "-" {
+                    unassignedCounts[b.unassigned ?? .unknown, default: 0] += scope.total(b.counts)
+                }
+                if b.projectInferred { inferred = true }
                 if let cur = firstDay { if b.day < cur { firstDay = b.day } } else { firstDay = b.day }
                 if let cur = lastDay { if b.day > cur { lastDay = b.day } } else { lastDay = b.day }
             }
@@ -128,9 +138,14 @@ public struct SessionRanking: Codable, Sendable {
             return a.key < b.key
         }
         sessions = ranked.prefix(max(1, limit)).map { key, value in
-            Row(id: SessionIdentity.short(key), tool: value.tool,
-                projects: value.projects.sorted(), models: value.models.sorted(), usage: value.usage,
-                firstDay: value.firstDay, lastDay: value.lastDay)
+            let onlyUnassigned = value.projects.count == 1 && value.projects.contains("-")
+            let reason: UnassignedReason? = onlyUnassigned
+                ? value.unassignedCounts.max { $0.value < $1.value }?.key
+                : nil
+            return Row(id: SessionIdentity.short(key), tool: value.tool,
+                       projects: value.projects.sorted(), models: value.models.sorted(), usage: value.usage,
+                       firstDay: value.firstDay, lastDay: value.lastDay,
+                       unassigned: reason, inferred: value.inferred ? true : nil)
         }
     }
 }

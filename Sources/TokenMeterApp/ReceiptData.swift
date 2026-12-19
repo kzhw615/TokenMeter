@@ -207,7 +207,17 @@ struct ReceiptData {
             let byProject: [String: [StackPart]] = Dictionary(
                 uniqueKeysWithValues: (s.projectModels ?? []).map { ($0.project, $0.parts) })
             return s.projects.filter { $0.cost > 0 || $0.counts.total > 0 }.map { p in
-                let label = p.project == "-" ? L10n.t("未归属") : p.project
+                let label: String
+                if p.project == "-" {
+                    // 非项目会话：按原因拆分后只有一类就用原因名，否则用总称
+                    if let np = s.nonProject, np.count == 1 {
+                        label = UnassignedReasonLabel.title(np[0].reason)
+                    } else {
+                        label = L10n.t("非项目会话")
+                    }
+                } else {
+                    label = p.project + (s.inferredProjects?.contains(p.project) == true ? " ≈" : "")
+                }
                 let (shown, more) = sliceModels(byProject[p.project])
                 return ToolLine(tool: label, cost: p.cost, models: shown, moreCount: more)
             }

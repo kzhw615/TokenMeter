@@ -70,7 +70,29 @@ public struct ScanResult {
     }
 }
 
+/// 没有项目（project == "-"）的原因分类：把原来混在一个「未归属」里的情况分开。
+/// - ephemeral：在 /tmp、/private/tmp、/var/folders/.../T 等临时目录启动
+/// - home：在用户主目录（~）启动
+/// - toolDir：在工具自己的数据/任务目录里（隐藏目录且不是 git 仓库）
+/// - unknown：日志里没有 cwd/工作区字段，或无法判断
+public enum UnassignedReason: String, Codable, Sendable, CaseIterable {
+    case ephemeral, home, toolDir, unknown
+}
+
 public enum ProjectName {
+    /// 路径解析结果：项目名（无法归属时为 "-"）+ 无法归属的原因。
+    public struct Resolution: Equatable, Sendable {
+        public var name: String
+        public var unassigned: UnassignedReason?
+        public init(name: String, unassigned: UnassignedReason? = nil) {
+            self.name = name
+            self.unassigned = unassigned
+        }
+    }
+
+    /// OpenMausBot 自动化子任务工作区（~/.openmausbot/task-workspaces/<uuid>/<uuid>）的显式归属名
+    public static let openMausBotTaskLabel = "OpenMausBot 任务"
+
     /// dsh 会话目录名形如 --Users-kzhw-Documents-foo--，非 ASCII 字符编码为 ~HEXHEXHEXHEX 连续段
     /// 通用目录名解码：DSH 的 --Users-xx-Projects-foo-- 或普通目录名都尽量还原
     public static func decodeGeneric(_ raw: String) -> String {
@@ -110,11 +132,14 @@ public enum ProjectName {
         return (path.split(separator: "/").last.map(String.init)) ?? raw
     }
 
-    /// DSH 目录名 → 项目名：解码出完整路径后按通用规则取项目名。
-    /// 之前直接取路径最后一段，会把 OpenMausBot 的 task-workspaces UUID 尾段
-    /// （cb93debe99db…）当成项目名。
+    /// DSH 目录名 → 解析结果（解码完整路径后按通用规则，带着未归属原因）
+    public static func resolveDshDir(_ raw: String) -> Resolution {
+        resolve(decodeDshPath(raw))
+    }
+
+    /// DSH 目录名 → 项目名（兼容旧调用）
     public static func fromDshDir(_ raw: String) -> String {
-        fromPath(decodeDshPath(raw))
+        resolveDshDir(raw).name
     }
 
     /// Claude 项目目录名：-Users-kzhw-Documents-foo → foo（取最后一段）；
@@ -123,6 +148,16 @@ public enum ProjectName {
         if raw.hasSuffix(".jsonl") { return "-" }
         let parts = raw.split(separator: "-")
         return parts.last.map(String.init) ?? raw
+    }
+
+    /// Claude 编码目录名 → 解析结果：家目录启动的会话（-Users-kzhw）归「家目录」，不再造一个叫 kzhw 的项目
+    public static func resolveClaude(_ raw: String) -> Resolution {
+        let name = decodeClaude(raw)
+        if name == "-" { return Resolution(name: "-", unassigned: .unknown) }
+        if name == basename(FileManager.default.homeDirectoryForCurrentUser.path) {
+            return Resolution(name: "-", unassigned: .home)
+        }
+        return Resolution(name: name)
     }
 
     public static func basename(_ path: String) -> String {
@@ -164,25 +199,73 @@ public enum ProjectName {
         return false
     }
 
-    /// 目录 → 项目名；规则：
-    /// - 家目录、/tmp、/private/var/folders 等临时目录、家目录下的隐藏工具目录 → "-"（未归属）
-    /// - 项目里的生成目录 `<项目>/runs/<flow>/<请求 id>` → 归回 `<项目>`
+    // MARK: 隐藏目录里的 git 仓库
+
+    private static let gitRepoCacheLock = NSLock()
+    nonisolated(unsafe) private static var gitRepoCache: [String: Bool] = [:]
+
+    static func isGitRepo(_ dir: String) -> Bool {
+        gitRepoCacheLock.lock()
+        if let hit = gitRepoCache[dir] { gitRepoCacheLock.unlock(); return hit }
+        gitRepoCacheLock.unlock()
+        // .git 可能是目录（普通仓库）也可能是文件（worktree/submodule）
+        let ok = FileManager.default.fileExists(atPath: dir + "/.git")
+        gitRepoCacheLock.lock()
+        if gitRepoCache.count > 512 { gitRepoCache.removeAll(keepingCapacity: true) }
+        gitRepoCache[dir] = ok
+        gitRepoCacheLock.unlock()
+        return ok
+    }
+
+    /// 隐藏目录之内的最深 git 仓库目录名（只在「路径含隐藏目录」分支调用）。
+    /// 例：~/.omp/local-plugins/omp-shortcut-hints/src/index.ts → omp-shortcut-hints。
+    /// 只在隐藏目录这一层及以下找：不往隐藏目录外面（上层项目/家目录 dotfiles 仓库）找，
+    /// 否则任何隐藏工具目录都会被算进所在的外层仓库。
+    static func nearestGitRepo(comps: [String], hiddenIndex: Int) -> String? {
+        var prefix = comps
+        while prefix.count > hiddenIndex {
+            let dir = "/" + prefix.joined(separator: "/")
+            if isGitRepo(dir) { return prefix.last }
+            prefix.removeLast()
+        }
+        return nil
+    }
+
+    /// 路径 → 解析结果（项目名 + 未归属原因）。规则：
+    /// - 空/根 → "-"（unknown）；家目录 → "-"（home）；/tmp、/var/folders/... → "-"（ephemeral）
+    /// - 含隐藏目录段：默认是工具数据目录（toolDir）；例外：
+    ///   ① 其中某层是 git 仓库（含 .git）→ 用仓库目录名当项目（omp 本地插件 omp-shortcut-hints）
+    ///   ② OpenMausBot 的 task-workspaces → 「OpenMausBot 任务」
+    /// - 项目里的自动生成目录 `<项目>/runs/<flow>/<请求 id>` → 归回 `<项目>`
     /// - 路径尾部的生成 ID（hex / 时间戳 / UUID）跳过，取最近一个像项目名的段
-    public static func fromPath(_ path: String) -> String {
+    public static func resolve(_ path: String) -> Resolution {
         var p = path.trimmingCharacters(in: .whitespacesAndNewlines)
         if p.hasPrefix("file://") { p = String(p.dropFirst("file://".count)) }
         if let decoded = p.removingPercentEncoding, !decoded.isEmpty { p = decoded }
-        guard !p.isEmpty else { return "-" }
+        guard !p.isEmpty else { return Resolution(name: "-", unassigned: .unknown) }
         while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if p == "~" { p = home }
+        else if p.hasPrefix("~/") { p = home + String(p.dropFirst(1)) }
         let trivial: Set<String> = [basename(home), "tmp", "private", "var", "Volumes", "/", "~"]
         let comps = p.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
-        guard !comps.isEmpty else { return "-" }
-        if p == "/" || p == "~" || p == home || isEphemeralPath(p) { return "-" }
+        guard !comps.isEmpty else { return Resolution(name: "-", unassigned: .unknown) }
+        if p == "/" { return Resolution(name: "-", unassigned: .unknown) }
+        if p == home { return Resolution(name: "-", unassigned: .home) }
+        if isEphemeralPath(p) { return Resolution(name: "-", unassigned: .ephemeral) }
 
-        // 路径里含隐藏目录段（~/.openmausbot/task-workspaces/...、~/.t3/... 等工具数据目录）→ 不算用户项目。
-        // 不依赖当前 $HOME：DSH 目录名里记的可能是别的用户名，CI 也用隔离主目录。
-        if comps.contains(where: { $0.hasPrefix(".") && $0 != "." && $0 != ".." }) { return "-" }
+        // 路径含隐藏目录段：默认是工具数据目录，不算项目。两个例外见上。
+        if let hiddenIndex = comps.firstIndex(where: { $0.hasPrefix(".") && $0 != "." && $0 != ".." }) {
+            if let repo = nearestGitRepo(comps: comps, hiddenIndex: hiddenIndex) { return Resolution(name: repo) }
+            if let idx = comps.firstIndex(of: ".openmausbot") {
+                // DSH 编码把 "-" 还原成 "/"：task-workspaces 会被拆成 task/workspaces 两段
+                let rest = Array(comps.dropFirst(idx + 1))
+                if rest.first == "task-workspaces" || (rest.first == "task" && rest.dropFirst().first == "workspaces") {
+                    return Resolution(name: openMausBotTaskLabel)
+                }
+            }
+            return Resolution(name: "-", unassigned: .toolDir)
+        }
 
         // `<项目>/runs/<flow>/<请求 id>`：自动化运行目录，归回 runs 前的项目目录
         if let i = comps.lastIndex(where: { $0 == "runs" || $0 == "run" }), i > 0 {
@@ -190,7 +273,7 @@ public enum ProjectName {
             let lower = before.lowercased()
             if !before.hasPrefix("."), !trivial.contains(before), !containerDirs.contains(lower),
                !isGeneratedID(before) {
-                return before
+                return Resolution(name: before)
             }
         }
 
@@ -200,11 +283,16 @@ public enum ProjectName {
             let lower = seg.lowercased()
             if generatedContainers.contains(lower) || containerDirs.contains(lower) { continue }
             if isGeneratedID(seg) { continue }
-            if trivial.contains(seg) { return "-" }
-            return seg
+            if trivial.contains(seg) {
+                return Resolution(name: "-", unassigned: seg == basename(home) ? .home : .ephemeral)
+            }
+            return Resolution(name: seg)
         }
-        return "-"
+        return Resolution(name: "-", unassigned: .unknown)
     }
+
+    /// 目录 → 项目名（兼容旧调用；需要原因时用 resolve）
+    public static func fromPath(_ path: String) -> String { resolve(path).name }
 }
 
 /// 把 (day, hour, model, project, session) 粒度的累加器转成 UsageBucket 列表
@@ -216,11 +304,35 @@ public final class BucketBuilder {
         let model: String
         let project: String
         let longContext: Bool
+        let unassigned: UnassignedReason?
+        let inferred: Bool
     }
     private var map: [Key: UsageBucket] = [:]
     private let tool: String
     public var project: String = "-"
+    /// project == "-" 时的原因；nil 在写入 bucket 时兜底成 .unknown（旧行为）
+    public var unassigned: UnassignedReason?
+    /// 项目名是否由「会话内工具调用」推断得出（UI 标记「推断」，不当精确归属）
+    public var projectInferred = false
     public init(tool: String) { self.tool = tool }
+
+    /// 用路径解析结果设置项目（同时记录未归属原因，清掉推断标记）
+    public func setProject(_ resolution: ProjectName.Resolution) {
+        project = resolution.name
+        unassigned = resolution.unassigned
+        projectInferred = false
+    }
+    public func setProject(path: String) { setProject(ProjectName.resolve(path)) }
+    /// 直接按名字设置（用于「浏览器会话」、推断出的项目、OpenMausBot 任务等）
+    public func setProject(name: String, unassigned: UnassignedReason? = nil, inferred: Bool = false) {
+        project = name
+        self.unassigned = unassigned ?? (name == "-" ? .unknown : nil)
+        projectInferred = inferred
+    }
+
+    private var effectiveUnassigned: UnassignedReason? {
+        project == "-" ? (unassigned ?? .unknown) : nil
+    }
 
     public func add(date: Date, model: String, counts: TokenCounts, longContext: Bool = false, calendar: Calendar = .current) {
         let day = DayKey.key(for: date, calendar: calendar)
@@ -234,14 +346,17 @@ public final class BucketBuilder {
 
     public func add(day: String, hour: Int, model: String, counts: TokenCounts, longContext: Bool = false) {
         let model = Self.normalizeModel(model)
-        let key = Key(day: day, hour: hour, model: model, project: project, longContext: longContext)
+        let reason = effectiveUnassigned
+        let key = Key(day: day, hour: hour, model: model, project: project, longContext: longContext,
+                      unassigned: reason, inferred: projectInferred)
         if var b = map[key] {
             b.counts += counts
             b.requests += 1
             map[key] = b
         } else {
             map[key] = UsageBucket(day: day, hour: hour, tool: tool, model: model, project: project,
-                                   counts: counts, requests: 1, longContext: longContext)
+                                   counts: counts, requests: 1, longContext: longContext,
+                                   unassigned: reason, projectInferred: projectInferred)
         }
     }
 
@@ -256,13 +371,17 @@ public final class BucketBuilder {
 
     public func merge(_ buckets: [UsageBucket]) {
         for b in buckets {
-            let key = Key(day: b.day, hour: b.hour, model: b.model, project: b.project, longContext: b.longContext)
+            let reason = b.project == "-" ? (b.unassigned ?? .unknown) : nil
+            let key = Key(day: b.day, hour: b.hour, model: b.model, project: b.project,
+                          longContext: b.longContext, unassigned: reason, inferred: b.projectInferred)
             if var e = map[key] {
                 e.counts += b.counts
                 e.requests += b.requests
                 map[key] = e
             } else {
-                map[key] = b
+                var nb = b
+                if nb.project == "-" { nb.unassigned = reason }
+                map[key] = nb
             }
         }
     }
