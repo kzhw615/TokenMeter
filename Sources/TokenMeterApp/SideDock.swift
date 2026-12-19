@@ -505,8 +505,14 @@ struct SideDockView: View {
     /// 会形成反馈回路（实测表现为位移减半 + 来回抖动）。
     @State private var dragStartMouse: NSPoint?
     @State private var dragStartOrigin: NSPoint?
-    /// 长按图标拖动排序：正在被拖动的工具名与上次换位时的累计位移
-    @State private var reorderSource: String?
+    /// 长按图标拖动排序状态：
+    /// - `dragLiftName`：被提起/拖动的工具名（nil = 未在排序）
+    /// - `dragY`：当前拖动累计位移（全局坐标，向下为正），被拖图标用它跟手
+    /// - `dragStartIndex`：提起时在可见序列里的下标，配合当前下标算出槽位移动量
+    /// - `reorderAnchor`：上一次换位时的累计位移（每过半行距换一位）
+    @State private var dragLiftName: String?
+    @State private var dragY: CGFloat = 0
+    @State private var dragStartIndex: Int?
     @State private var reorderAnchor: CGFloat = 0
     /// 长按触发后到松手后 0.25 秒内，屏蔽行单击（避免排序松手弹出面板）
     @State private var suppressTap = false
@@ -540,11 +546,27 @@ struct SideDockView: View {
     /// 图标行距：玻璃档 29pt 图标 + 11pt 间距，黑色档 26 + 6
     private var rowStep: CGFloat { controller.isGlassStyle ? 40 : 32 }
 
-    /// 长按（0.35s）图标后拖动排序：上下每过半个行距就与相邻可见工具交换位置。
-    /// - `LongPressGesture → DragGesture` 组合，快速点击/拖动不会进入排序。
-    /// - DragGesture 用屏幕全局坐标：行换位后自身局部坐标会跟着移动，位移会失真。
-    /// - 挂 `.simultaneousGesture`（不是 `.gesture`）：不抢占父视图原来的
-    ///   单击打开面板 / 快速拖动坞身；行的单击由 rowTap 补回。
+    /// 相邻图标让位用的弹簧（类似 macOS 程序坞：快而不硬、略带回弹）
+    private var layoutSpring: Animation { .spring(response: 0.30, dampingFraction: 0.78) }
+
+    /// 被拖起的行跟随指针：它的槽位因换位移动了 (cur - start) * step，
+    /// 用 offset 抵消这段槽位移动，剩下的就是指针位移（图标始终贴着指针）。
+    /// 其它行返回 0。
+    private func dragOffset(_ name: String) -> CGFloat {
+        guard dragLiftName == name, let start = dragStartIndex,
+              let cur = model.visibleDockSources.firstIndex(where: { $0.0 == name }) else { return 0 }
+        return dragY - CGFloat(cur - start) * rowStep
+    }
+
+    /// 长按（0.35s）图标后拖动排序：
+    /// - 提起：`withAnimation(.spring)` 放大 + 阴影淡入
+    /// - 拖动：`dragY` 连续更新，被拖行用 `dragOffset` 跟手；
+    ///   过半个行距就与相邻可见工具换位，其它行用 `layoutSpring` 平滑让位
+    /// - 松手：`withAnimation(.spring)` 让被拖行弹回就近槽位、缩放/阴影复原
+    /// 注意：
+    /// - `LongPressGesture` 的 `.first(true)` 按下就触发，只有 `.second(true, drag)` 才算长按完成
+    /// - DragGesture 必须用 `.global` 坐标，否则行换位后位移会失真
+    /// - 挂 `.simultaneousGesture` 不抢占父视图单击/拖动，行单击由 rowTap 补回
     private func reorderGesture(_ name: String) -> some Gesture {
         let step = rowStep
         return LongPressGesture(minimumDuration: 0.35, maximumDistance: 8)
@@ -553,18 +575,26 @@ struct SideDockView: View {
                 switch value {
                 case .second(true, let drag):
                     // 真正进入长按后的拖动阶段：此时才抑制单击并显示「提起」状态
-                    // （.first(true) 在按下瞬间就会触发，不能当作长按完成）
                     suppressTap = true
-                    if reorderSource == nil {
-                        reorderSource = name
+                    if dragLiftName == nil {
+                        dragStartIndex = model.visibleDockSources.firstIndex(where: { $0.0 == name })
                         reorderAnchor = 0
+                        dragY = 0
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.62)) {
+                            dragLiftName = name
+                        }
                     }
                     guard let drag else { return }
                     let dy = drag.translation.height
-                    if dy - reorderAnchor >= step * 0.55 {
+                    dragY = dy
+                    // 过半行距与相邻可见工具换位；快速拖动一帧跨多步时逐个换位
+                    while dy - reorderAnchor >= step * 0.55 {
+                        guard model.canMoveDockSource(name, by: 1) else { reorderAnchor = dy; break }
                         reorderAnchor += step
                         model.moveDockSource(name, by: 1)
-                    } else if reorderAnchor - dy >= step * 0.55 {
+                    }
+                    while reorderAnchor - dy >= step * 0.55 {
+                        guard model.canMoveDockSource(name, by: -1) else { reorderAnchor = dy; break }
                         reorderAnchor -= step
                         model.moveDockSource(name, by: -1)
                     }
@@ -573,7 +603,12 @@ struct SideDockView: View {
                 }
             }
             .onEnded { _ in
-                reorderSource = nil
+                // 松手：offset → 0、scale → 1、阴影淡出，全部由 spring 收尾（轻微回弹）
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.66)) {
+                    dragLiftName = nil
+                    dragY = 0
+                }
+                dragStartIndex = nil
                 reorderAnchor = 0
                 // 松手后稍等片刻再解除抑制，覆盖同一次松手可能触发的 tap
                 Task { @MainActor in
@@ -675,6 +710,8 @@ struct SideDockView: View {
     private var harnessRows: some View {
         VStack(spacing: controller.isGlassStyle ? 11 : 6) {
             ForEach(model.visibleDockSources, id: \.0) { name, state in
+                let isDragging = dragLiftName == name
+                let orderKey = model.visibleDockSources.map(\.0)
                 let detail = (model.sourceSignals[name] ?? .timestamp).description(
                     name: name, state: state, lastActive: model.sourceLastActive[name])
                     + "\n" + L10n.t("长按拖动可排序 · 右键可上移/下移")
@@ -708,13 +745,19 @@ struct SideDockView: View {
                 }
                 .padding(.trailing, 5)
                 // 玻璃上的品牌图标保留色彩，通过左侧圆点区分空闲状态。
-                // 长按排序时被拖起的一行保持不透明并略微放大。
-                .opacity(reorderSource == name ? 1 : (isGlassDock ? 1 : (state == 2 ? 0.45 : 1)))
-                .scaleEffect(reorderSource == name ? 1.16 : 1)
-                .shadow(color: reorderSource == name ? .black.opacity(0.5) : .clear, radius: 3, y: 1)
-                .animation(.easeOut(duration: 0.12), value: reorderSource)
+                // 长按排序时被拖起的一行保持不透明并略微放大、加投影（提起感）。
+                .opacity(isDragging ? 1 : (isGlassDock ? 1 : (state == 2 ? 0.45 : 1)))
+                .scaleEffect(isDragging ? 1.18 : 1)
+                .shadow(color: isDragging ? .black.opacity(0.55) : .clear,
+                        radius: isDragging ? 6 : 3, x: 0, y: isDragging ? 3 : 1)
                 .frame(width: 44)
                 .frame(width: 56)
+                // 被拖起时浮在其它行之上，并跟随指针连续位移；
+                // 其它行换位时用弹簧平滑让位，被拖行自身的槽位变化不做动画
+                // （offset 同帧抵消槽位位移，始终贴手不拖尾）。
+                .offset(y: dragOffset(name))
+                .zIndex(isDragging ? 1 : 0)
+                .animation(isDragging ? nil : layoutSpring, value: orderKey)
                 .contentShape(Rectangle())
                 .simultaneousGesture(reorderGesture(name))
                 .simultaneousGesture(TapGesture(count: 1).onEnded { rowTap(name) })
