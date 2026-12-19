@@ -1,6 +1,7 @@
 #if os(macOS)
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import TokenMeterCore
 
 /// 独立设置窗口内容（从状态栏面板拆出）
@@ -9,6 +10,9 @@ struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dockCaptureAllowed = CGPreflightScreenCaptureAccess()
+    /// 设置页拖动排序：正在拖的工具名 & 当前悬停的目标工具名
+    @State private var draggingDockSource: String?
+    @State private var dockDropTarget: String?
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -311,10 +315,21 @@ struct SettingsView: View {
                 .controlSize(.small)
                 .font(.caption)
             if model.dockShowHarness {
-                Text(L10n.t("点名称可隐藏，灰色为当前不显示。"))
-                    .font(.caption2).foregroundStyle(.tertiary)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(L10n.t("拖动排序，点名称隐藏（灰色为当前不显示）。"))
+                        .font(.caption2).foregroundStyle(.tertiary)
+                    Spacer(minLength: 4)
+                    if !model.dockSourceOrder.isEmpty {
+                        Button(L10n.t("恢复默认顺序")) { model.resetDockSourceOrder() }
+                            .buttonStyle(.plain)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(model.theme.primary)
+                            .help(L10n.t("恢复默认顺序"))
+                    }
+                }
+                // 顺序与坞内一致：拖动任意一项经过另一项时实时换位
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), spacing: 6) {
-                    ForEach(model.sourceStates, id: \.0) { name, _ in
+                    ForEach(model.orderedDockSourceNames, id: \.self) { name in
                         sourceChip(name)
                     }
                 }
@@ -324,27 +339,52 @@ struct SettingsView: View {
 
     private func sourceChip(_ name: String) -> some View {
         let hidden = model.hiddenDockSources.contains(name)
-        return Button {
+        let isDropTarget = draggingDockSource != nil && draggingDockSource != name && dockDropTarget == name
+        // 不用 Button：macOS 上 Button 会吞掉拖动（onDrag 不触发），
+        // 改成普通视图 + onTapGesture（点按隐藏/显示）+ onDrag/onDrop（拖动排序）。
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(hidden ? Color.secondary.opacity(0.35) : model.theme.primary)
+                .frame(width: 5, height: 5)
+            Text(name).font(.caption2).lineLimit(1)
+                .foregroundStyle(hidden ? Color.secondary.opacity(0.6) : Color.primary.opacity(0.85))
+            Spacer(minLength: 0)
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.tertiary.opacity(0.75))
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 7).padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isDropTarget ? model.theme.primary.opacity(0.26)
+                      : (hidden ? Color.primary.opacity(0.04) : model.theme.primary.opacity(0.12)))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(model.theme.primary.opacity(isDropTarget ? 0.7 : 0), lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 6))
+        .help(L10n.t(hidden ? "点击显示" : "点击隐藏"))
+        .onTapGesture {
             if hidden { model.hiddenDockSources.remove(name) }
             else { model.hiddenDockSources.insert(name) }
-        } label: {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(hidden ? Color.secondary.opacity(0.35) : model.theme.primary)
-                    .frame(width: 5, height: 5)
-                Text(name).font(.caption2).lineLimit(1)
-                    .foregroundStyle(hidden ? Color.secondary.opacity(0.6) : Color.primary.opacity(0.85))
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 7).padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(hidden ? Color.primary.opacity(0.04) : model.theme.primary.opacity(0.12))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
-        .help(L10n.t(hidden ? "点击显示" : "点击隐藏"))
+        .onDrag {
+            draggingDockSource = name
+            return NSItemProvider(object: name as NSString)
+        }
+        .onDrop(of: [UTType.plainText], delegate: DockSourceDropDelegate(
+            target: name, model: model, dragging: $draggingDockSource, dropTarget: $dockDropTarget))
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(Text(name))
+        .accessibilityAction {
+            if hidden { model.hiddenDockSources.remove(name) }
+            else { model.hiddenDockSources.insert(name) }
+        }
+        .accessibilityAction(named: Text(L10n.t("上移"))) { model.moveDockSource(name, by: -1) }
+        .accessibilityAction(named: Text(L10n.t("下移"))) { model.moveDockSource(name, by: 1) }
     }
 
     // MARK: - 价格
@@ -516,6 +556,33 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+    }
+}
+
+/// 设置页「悬浮坞显示的工具」拖动排序：拖到另一项上时实时换位（松手即生效）。
+private struct DockSourceDropDelegate: DropDelegate {
+    let target: String
+    let model: AppModel
+    @Binding var dragging: String?
+    @Binding var dropTarget: String?
+
+    func validateDrop(info: DropInfo) -> Bool {
+        guard let from = dragging else { return false }
+        return from != target
+    }
+    func dropEntered(info: DropInfo) {
+        guard let from = dragging, from != target else { return }
+        dropTarget = target
+        model.moveDockSource(from, to: target)
+    }
+    func dropExited(info: DropInfo) {
+        if dropTarget == target { dropTarget = nil }
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool {
+        dragging = nil
+        dropTarget = nil
+        return true
     }
 }
 

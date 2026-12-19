@@ -565,9 +565,14 @@ struct SideDockView: View {
         Button(L10n.t("退出 TokenMeter")) { AppActions.shared.quit() }
     }
 
-    /// 工具行右键：只针对这一个工具
+    /// 工具行右键：只针对这一个工具（可上下移动调整坞内顺序）
     @ViewBuilder
     private func rowMenu(_ name: String) -> some View {
+        Button(L10n.t("上移")) { model.moveDockSource(name, by: -1) }
+            .disabled(!model.canMoveDockSource(name, by: -1))
+        Button(L10n.t("下移")) { model.moveDockSource(name, by: 1) }
+            .disabled(!model.canMoveDockSource(name, by: 1))
+        Divider()
         Button(L10n.t("隐藏") + "「" + name + "」") { model.hideDockSource(name) }
         Divider()
         Button(L10n.t("设置…")) { AppActions.shared.openSettings() }

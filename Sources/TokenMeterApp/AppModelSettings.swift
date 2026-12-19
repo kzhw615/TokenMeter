@@ -166,6 +166,33 @@ extension AppModel {
         hiddenDockSources.insert(name)
     }
 
+    // MARK: - 悬浮坞工具排序
+
+    /// 上移 / 下移一格（delta = -1 / +1）：与相邻的可见项交换，跳过隐藏项。
+    func moveDockSource(_ name: String, by delta: Int) {
+        guard let next = DockSourceOrder.moving(orderedDockSourceNames, name: name, by: delta,
+                                                isHidden: { hiddenDockSources.contains($0) }) else { return }
+        if next != dockSourceOrder { dockSourceOrder = next }
+    }
+
+    /// 该工具在可见序列里还能否上移 / 下移（右键菜单禁用态）
+    func canMoveDockSource(_ name: String, by delta: Int) -> Bool {
+        DockSourceOrder.moving(orderedDockSourceNames, name: name, by: delta,
+                               isHidden: { hiddenDockSources.contains($0) }) != nil
+    }
+
+    /// 设置页拖动排序：把 name 放到 target 所在位置（向下拖落在 target 之后，向上拖落在之前）。
+    func moveDockSource(_ name: String, to target: String) {
+        guard let next = DockSourceOrder.moving(orderedDockSourceNames, name: name, to: target),
+              next != orderedDockSourceNames else { return }
+        dockSourceOrder = next
+    }
+
+    /// 清掉自定义排序，回到默认扫描顺序
+    func resetDockSourceOrder() {
+        dockSourceOrder = []
+    }
+
     func languageChanged() {
         Fmt.english = L10n.isEnglish
         objectWillChange.send()

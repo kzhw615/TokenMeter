@@ -304,6 +304,14 @@ final class AppModel: ObservableObject {
     @Published var harnessIcons: [String: NSImage] = [:]
     var harnessIconsLoaded = false
 
+    /// 侧边坞工具的自定义显示顺序（空 = 默认扫描顺序）。只存名字；
+    /// 已不存在的源自动忽略，新装的源补在末尾。排序只影响渲染顺序，高度不变。
+    @Published var dockSourceOrder: [String] = UserDefaults.standard.stringArray(forKey: "dockSourceOrder") ?? [] {
+        didSet {
+            guard dockSourceOrder != oldValue else { return }
+            UserDefaults.standard.set(dockSourceOrder, forKey: "dockSourceOrder")
+        }
+    }
     /// 侧边坞是否展示 harness 状态条（总开关）
     @Published var dockShowHarness: Bool = UserDefaults.standard.object(forKey: "dockShowHarness") == nil ? true : UserDefaults.standard.bool(forKey: "dockShowHarness") {
         didSet {
@@ -311,9 +319,19 @@ final class AppModel: ObservableObject {
             dockController.apply(mode: sideDock, model: self, useSaved: true)
         }
     }
+    /// 已安装数据源的显示顺序：自定义顺序优先，其余按默认扫描顺序补齐。
+    /// 隐藏的源也保留在序列里（只是不渲染），上下移动时才不会跟隐藏项错位。
+    var orderedDockSourceNames: [String] {
+        DockSourceOrder.ordered(installed: sourceStates.map(\.0), saved: dockSourceOrder)
+    }
     var visibleDockSources: [(String, Int)] {
         guard dockShowHarness else { return [] }
-        return sourceStates.filter { !hiddenDockSources.contains($0.0) }
+        var states: [String: Int] = [:]
+        for (name, st) in sourceStates where states[name] == nil { states[name] = st }
+        return orderedDockSourceNames.compactMap { name in
+            guard let st = states[name], !hiddenDockSources.contains(name) else { return nil }
+            return (name, st)
+        }
     }
 
     /// 菜单栏是否有空间显示速度。仅在自动模式下决定显隐。
