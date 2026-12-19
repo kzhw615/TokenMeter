@@ -505,6 +505,14 @@ struct SideDockView: View {
     /// 会形成反馈回路（实测表现为位移减半 + 来回抖动）。
     @State private var dragStartMouse: NSPoint?
     @State private var dragStartOrigin: NSPoint?
+    /// 长按图标拖动排序：正在被拖动的工具名与上次换位时的累计位移
+    @State private var reorderSource: String?
+    @State private var reorderAnchor: CGFloat = 0
+    /// 长按触发后到松手后 0.25 秒内，屏蔽行单击（避免排序松手弹出面板）
+    @State private var suppressTap = false
+    /// 行内双击回位：上一次单击的工具名与时刻
+    @State private var lastRowTapName = ""
+    @State private var lastRowTapAt: Date = .distantPast
 
     /// 显式拖拽：SwiftUI 的点击手势会让 isMovableByWindowBackground 失效，
     /// 因此自己按「鼠标屏幕位移」移动窗口（3pt 阈值，单击/双击不受影响）
@@ -529,8 +537,68 @@ struct SideDockView: View {
             }
     }
 
+    /// 图标行距：玻璃档 29pt 图标 + 11pt 间距，黑色档 26 + 6
+    private var rowStep: CGFloat { controller.isGlassStyle ? 40 : 32 }
 
+    /// 长按（0.35s）图标后拖动排序：上下每过半个行距就与相邻可见工具交换位置。
+    /// - `LongPressGesture → DragGesture` 组合，快速点击/拖动不会进入排序。
+    /// - DragGesture 用屏幕全局坐标：行换位后自身局部坐标会跟着移动，位移会失真。
+    /// - 挂 `.simultaneousGesture`（不是 `.gesture`）：不抢占父视图原来的
+    ///   单击打开面板 / 快速拖动坞身；行的单击由 rowTap 补回。
+    private func reorderGesture(_ name: String) -> some Gesture {
+        let step = rowStep
+        return LongPressGesture(minimumDuration: 0.35, maximumDistance: 8)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .onChanged { value in
+                switch value {
+                case .second(true, let drag):
+                    // 真正进入长按后的拖动阶段：此时才抑制单击并显示「提起」状态
+                    // （.first(true) 在按下瞬间就会触发，不能当作长按完成）
+                    suppressTap = true
+                    if reorderSource == nil {
+                        reorderSource = name
+                        reorderAnchor = 0
+                    }
+                    guard let drag else { return }
+                    let dy = drag.translation.height
+                    if dy - reorderAnchor >= step * 0.55 {
+                        reorderAnchor += step
+                        model.moveDockSource(name, by: 1)
+                    } else if reorderAnchor - dy >= step * 0.55 {
+                        reorderAnchor -= step
+                        model.moveDockSource(name, by: -1)
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                reorderSource = nil
+                reorderAnchor = 0
+                // 松手后稍等片刻再解除抑制，覆盖同一次松手可能触发的 tap
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    suppressTap = false
+                }
+            }
+    }
 
+    /// 图标行单击：打开面板（与坞空白处一致）。长按排序后的松手不触发。
+    /// 0.5 秒内再次点同一图标 → 视为双击，回到默认位置（与坞空白处双击一致）。
+    /// 注意：SwiftUI 回调里 NSApp.currentEvent 不是鼠标事件、clickCount 恒 0，只能自己计时。
+    private func rowTap(_ name: String) {
+        guard !suppressTap else { return }
+        let now = Date()
+        if lastRowTapName == name, now.timeIntervalSince(lastRowTapAt) < 0.5 {
+            lastRowTapAt = .distantPast
+            lastRowTapName = ""
+            controller.resetPosition(mode: model.sideDock == "left" ? "left" : "right")
+            return
+        }
+        lastRowTapName = name
+        lastRowTapAt = now
+        controller.showDetail(model: model)
+    }
 
     /// 坞空白处右键：坞自己的设置项（位置 / 材质 / 回位）+ 隐藏 + 通用操作
     @ViewBuilder
@@ -609,6 +677,7 @@ struct SideDockView: View {
             ForEach(model.visibleDockSources, id: \.0) { name, state in
                 let detail = (model.sourceSignals[name] ?? .timestamp).description(
                     name: name, state: state, lastActive: model.sourceLastActive[name])
+                    + "\n" + L10n.t("长按拖动可排序 · 右键可上移/下移")
                 HStack(spacing: 0) {
                     if state == 0 {
                         PulseDot()
@@ -639,10 +708,16 @@ struct SideDockView: View {
                 }
                 .padding(.trailing, 5)
                 // 玻璃上的品牌图标保留色彩，通过左侧圆点区分空闲状态。
-                .opacity(isGlassDock ? 1 : (state == 2 ? 0.45 : 1))
+                // 长按排序时被拖起的一行保持不透明并略微放大。
+                .opacity(reorderSource == name ? 1 : (isGlassDock ? 1 : (state == 2 ? 0.45 : 1)))
+                .scaleEffect(reorderSource == name ? 1.16 : 1)
+                .shadow(color: reorderSource == name ? .black.opacity(0.5) : .clear, radius: 3, y: 1)
+                .animation(.easeOut(duration: 0.12), value: reorderSource)
                 .frame(width: 44)
                 .frame(width: 56)
                 .contentShape(Rectangle())
+                .simultaneousGesture(reorderGesture(name))
+                .simultaneousGesture(TapGesture(count: 1).onEnded { rowTap(name) })
                 .help(detail)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(detail))

@@ -316,7 +316,7 @@ struct SettingsView: View {
                 .font(.caption)
             if model.dockShowHarness {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(L10n.t("拖动排序，点名称隐藏（灰色为当前不显示）。"))
+                    Text(L10n.t("拖动排序，点名称隐藏（灰色为当前不显示）；坞内长按图标也可拖动排序。"))
                         .font(.caption2).foregroundStyle(.tertiary)
                     Spacer(minLength: 4)
                     if !model.dockSourceOrder.isEmpty {
