@@ -32,7 +32,7 @@ final class RefreshTests: XCTestCase {
         func codex(_ id: String, _ project: String, _ n: Int, cached: Int = 0, at date: Date) throws {
             let stamp = ISO8601DateFormatter().string(from: date)
             try fixture(".codex/sessions/\(id).jsonl", """
-            {"type":"session_meta","payload":{"model":"test-model","id":"\(id)","cwd":"/tmp/\(project)"}}
+            {"type":"session_meta","payload":{"model":"test-model","id":"\(id)","cwd":"/Users/x/\(project)"}}
             {"timestamp":"\(stamp)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":\(n),"cached_input_tokens":\(cached)}}}}
             """, date)
         }

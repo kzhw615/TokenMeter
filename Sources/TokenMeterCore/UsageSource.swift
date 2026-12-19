@@ -180,11 +180,9 @@ public enum ProjectName {
         guard !comps.isEmpty else { return "-" }
         if p == "/" || p == "~" || p == home || isEphemeralPath(p) { return "-" }
 
-        // 家目录下的隐藏目录是工具数据目录（~/.openmausbot/task-workspaces/...、~/.t3/...），不算用户项目
-        let homeComps = home.split(separator: "/").map(String.init)
-        if comps.count > homeComps.count, Array(comps.prefix(homeComps.count)) == homeComps {
-            if let first = comps.dropFirst(homeComps.count).first, first.hasPrefix(".") { return "-" }
-        }
+        // 路径里含隐藏目录段（~/.openmausbot/task-workspaces/...、~/.t3/... 等工具数据目录）→ 不算用户项目。
+        // 不依赖当前 $HOME：DSH 目录名里记的可能是别的用户名，CI 也用隔离主目录。
+        if comps.contains(where: { $0.hasPrefix(".") && $0 != "." && $0 != ".." }) { return "-" }
 
         // `<项目>/runs/<flow>/<请求 id>`：自动化运行目录，归回 runs 前的项目目录
         if let i = comps.lastIndex(where: { $0 == "runs" || $0 == "run" }), i > 0 {

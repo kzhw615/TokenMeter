@@ -57,7 +57,8 @@ class CLITests(unittest.TestCase):
         folder = self.home / ".codex/sessions"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"rollout-{name}.jsonl"
-        meta = {"model": "qwen-new", "id": f"test-secret-{name}", "cwd": f"/tmp/{project}"}
+        # cwd 用普通项目路径：/tmp 下的目录按未归属处理（临时目录不算项目）
+        meta = {"model": "qwen-new", "id": f"test-secret-{name}", "cwd": f"/Users/x/{project}"}
         path.write_text(line({"type": "session_meta", "payload": meta}) +
                         usage(self.now - timedelta(days=days), amount, cached))
         t = self.quiet - days * 86400
