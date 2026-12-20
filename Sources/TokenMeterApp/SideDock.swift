@@ -365,12 +365,6 @@ private final class DetailWindowDelegate: NSObject, NSWindowDelegate {
     }
 }
 
-/// 呼吸脉冲点：表达"AI 正在跑但暂无 token 落盘"
-/// 运行中的橙色脉冲点。
-/// 用 Core Animation 而不是 SwiftUI 的 repeatForever：后者会让 SwiftUI 以 60fps
-/// 持续重算这一小块（实测在有任务运行时白吃掉 10%+ 单核），CA 的动画在渲染进程跑，主线程零成本。
-/// 逐帧图片视图：订阅 FlameTicker，直接设置 NSImageView.image。
-/// 走 Combine 而不是 SwiftUI 状态，避免每帧触发布局/重绘。
 /// 承载火苗图层的视图：在 layout() 里同步图层尺寸。
 /// 之前只在 observe() 里设 layer.frame，那时 bounds 还是 0，图层永远是 0×0 → 看不见。
 final class FlameLayerView: NSView {
@@ -413,44 +407,34 @@ struct FrameSequenceView: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         private var cancellable: AnyCancellable?
-        private weak var view: NSView?
+        private weak var observedTicker: FlameTicker?
         var flameLayer: CALayer?
-        private var imageCache: [Int: CGImage] = [:]
-        private var cacheKey = 0
-        private var lastFrame = -1
+        private var imageCache = FlameFrameCache()
         /// 当前档位对应的帧序列。必须随档位更新：
         /// 之前闭包捕获的是首次传入的 frames，速率涨到爆燃档后坞里还用着旧的平淡帧，
         /// 看上去就像「状态栏烧得旺、坞里不旺」。
         private var frames: [NSImage] = []
 
         func observe(_ v: NSView, frames: [NSImage], ticker: FlameTicker) {
-            view = v
-            if self.frames.count != frames.count { imageCache.removeAll(keepingCapacity: true) }
             self.frames = frames
             v.needsLayout = true
-            // 档位切换会导致帧数变化，重置帧号避免越界/跳帧
-            if lastFrame >= frames.count { lastFrame = -1 }
-            if cancellable == nil {
-                cancellable = ticker.$frame.sink { [weak self] f in
-                    MainActor.assumeIsolated { self?.show(frame: f) }
-                }
+            if observedTicker === ticker {
+                show(frame: ticker.frame)
+                return
             }
-            show(frame: ticker.frame)
+            // @Published 订阅时同步发送当前帧，换时钟也能立即显示。
+            cancellable?.cancel()
+            observedTicker = ticker
+            cancellable = ticker.$frame.sink { [weak self] f in
+                MainActor.assumeIsolated { self?.show(frame: f) }
+            }
         }
         /// 把第 frame 帧贴到 layer 上（CGImage 缓存，避免每帧转换）
         private func show(frame: Int) {
-            guard let layer = flameLayer, !frames.isEmpty else { return }
-            let idx = frame % frames.count
-            guard idx != lastFrame else { return }
-            lastFrame = idx
-            let cg: CGImage? = imageCache[idx] ?? {
-                let img = frames[idx]
-                var rect = CGRect(origin: .zero, size: img.size)
-                let cg = img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
-                if let cg { imageCache[idx] = cg }
-                return cg
-            }()
-            guard let cg else { return }
+            guard let layer = flameLayer else { return }
+            let cg = imageCache.image(at: frame, from: frames)
+            // 比较当前图层的实际内容，换层或切档后不能沿用上次绘制的判断。
+            guard (layer.contents as AnyObject?) !== cg else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.contents = cg
@@ -459,6 +443,7 @@ struct FrameSequenceView: NSViewRepresentable {
     }
 }
 
+/// 运行中的橙色脉冲点。用 Core Animation 避免逐帧重绘 SwiftUI。
 struct PulseDot: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 7, height: 7))

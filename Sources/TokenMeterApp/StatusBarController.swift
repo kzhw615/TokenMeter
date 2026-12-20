@@ -229,7 +229,7 @@ final class StatusBarController: NSObject {
     /// 而 button.image = 每帧重设会整条菜单栏重新合成（实测 30fps 下吃掉 21% 单核）。
     private var flameLayer: CALayer?
     private var flameLayerSize: CGFloat = 0
-    private var frameCache: [Int: CGImage] = [:]
+    private var frameCache = FlameFrameCache()
 
     // 环境变量只读一次：ProcessInfo.environment 每次调用都会新建一份完整的字典，
     // 而 refreshIcon 在燃烧时以 30fps 跑，等于每秒 60 次无谓分配。
@@ -253,11 +253,14 @@ final class StatusBarController: NSObject {
         if model.isBurning {
             let size = (model.flamePointSize * 2).rounded() / 2
             let frames = model.flameFrames(for: size)
-            guard !frames.isEmpty else { return }
+            guard !frames.isEmpty else {
+                flameLayer?.contents = nil
+                frameCache.reset()
+                return
+            }
             ensureFlameLayer(button)
             if flameLayerSize != size {
                 flameLayerSize = size
-                frameCache.removeAll(keepingCapacity: true)
                 button.image = Self.spacerImage(size: size)   // 占位，只换尺寸时重设
             }
             if button.bounds.height > 0, let layer = flameLayer {
@@ -276,16 +279,9 @@ final class StatusBarController: NSObject {
                     CATransaction.commit()
                 }
             }
-            let index = frame % frames.count
-            let cg: CGImage? = frameCache[index] ?? {
-                var rect = CGRect(origin: .zero, size: frames[index].size)
-                let image = frames[index].cgImage(forProposedRect: &rect, context: nil, hints: nil)
-                if let image { frameCache[index] = image }
-                return image
-            }()
-            if let cg { flameLayer?.contents = cg }
+            flameLayer?.contents = frameCache.image(at: frame, from: frames)
             flameLayer?.isHidden = false
-            if Self.debug, index == 0, let cell = button.cell {
+            if Self.debug, frame.isMultiple(of: frames.count), let cell = button.cell {
                 let titleRect = cell.titleRect(forBounds: button.bounds)
                 let imageRect = cell.imageRect(forBounds: button.bounds)
                 FileHandle.standardError.write(Data(String(format: "DBG gap imgMaxX=%.1f titleMinX=%.1f 间隙=%.1fpt flameFrame=%@ size=%.1f\n",
@@ -294,6 +290,10 @@ final class StatusBarController: NSObject {
             }
         } else {
             flameLayer?.isHidden = true
+            if flameLayerSize != 0 {
+                flameLayer?.contents = nil
+                frameCache.reset()
+            }
             flameLayerSize = 0
             if button.image !== Self.idleIcon { button.image = Self.idleIcon }
         }
@@ -314,7 +314,7 @@ final class StatusBarController: NSObject {
         if let layer = flameLayer, layer.superlayer !== button.layer {
             flameLayer = nil
             flameLayerSize = 0
-            frameCache.removeAll(keepingCapacity: true)
+            frameCache.reset()
         }
         guard flameLayer == nil else { return }
         button.wantsLayer = true
