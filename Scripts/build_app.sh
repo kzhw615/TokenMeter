@@ -32,8 +32,8 @@ if [ -d "$BUILD/TokenMeter_TokenMeterApp.bundle" ]; then
 fi
 cp Assets/menubar_icon.png Assets/menubar_icon@2x.png "$APP/Contents/Resources/"
 cp Assets/menubar_flame@2x.png "$APP/Contents/Resources/"
-# 各档按周期导出约 30 fps 的帧序列，旺盛及以上另有大尺寸变体。
-cp Assets/menubar_flame_*@2x.png "$APP/Contents/Resources/"
+# 猛燃和爆燃分别提供面板与大图标两种火星画稿。
+cp Assets/menubar_flame_{calm,warm,hot,inferno,inferno_big,blast,blast_big}@2x.png "$APP/Contents/Resources/"
 cp Assets/Flame-LICENSE.txt "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'

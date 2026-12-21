@@ -254,37 +254,51 @@ enum CacheStore {
     }
 }
 
-/// 火苗图标：只订阅 FlameTicker，不牵动面板其它内容重绘
+/// 面板火焰复用坞的原生图层，开启「减少动态效果」时仅显示静态图。
 struct FlameIcon: View {
-    @ObservedObject var ticker: FlameTicker
-    let frames: [NSImage]
+    let ticker: FlameTicker
+    let sheet: FlameSheet?
     var size: CGFloat = 12
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if frames.isEmpty {
-            Image(systemName: "flame.fill")
-                .foregroundStyle(.orange)
-                .font(.system(size: size * 0.8))
-        } else {
-            Image(nsImage: frames[(reduceMotion ? 0 : ticker.frame) % frames.count])
+        if let sheet, reduceMotion, let poster = sheet.poster {
+            Image(nsImage: poster)
                 .resizable()
                 .interpolation(.high)
                 .frame(width: size, height: size)
+        } else if let sheet, !reduceMotion {
+            FrameSequenceView(sheet: sheet, ticker: ticker)
+                .frame(width: size, height: size)
+        } else {
+            Image(systemName: "flame.fill")
+                .foregroundStyle(.orange)
+                .font(.system(size: size * 0.8))
         }
     }
 }
 
-/// 火苗逐帧计数器：独立 ObservableObject，避免整树重绘
+/// 菜单栏、面板和坞共享同一个起点。手动逐帧模式仅用于诊断。
 @MainActor
 final class FlameTicker: ObservableObject {
-    @Published private(set) var frame: Int = 0
-    private var phase: Double = 0
+    let animationStart: CFTimeInterval?
 
-    func advance(elapsed: TimeInterval, period: TimeInterval, count: Int) {
-        guard count > 0 else { return }
-        phase = (phase + elapsed / period).truncatingRemainder(dividingBy: 1)
-        let next = Int((phase * Double(count)).rounded()) % count
+    init(automatic: Bool = false) {
+        animationStart = automatic ? CACurrentMediaTime() : nil
+    }
+
+    @Published private(set) var frame: Int = 0
+    private var playbackTime: TimeInterval = 0
+
+    func advance(elapsed: TimeInterval, layout: FlameLayout) {
+        advance(elapsed: elapsed, period: layout.period, count: layout.count, step: layout.step)
+    }
+
+    func advance(elapsed: TimeInterval, period: TimeInterval, count: Int, step: Int = 1) {
+        guard period > 0, count > 0, step > 0 else { return }
+        playbackTime += elapsed
+        let phase = playbackTime.truncatingRemainder(dividingBy: period) / period
+        let next = Int((phase * Double(count / step)).rounded()) * step % count
         if frame != next { frame = next }
     }
 }

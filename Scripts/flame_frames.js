@@ -1,4 +1,4 @@
-// Canvas artwork used only to export the native PNG sequences.
+// Canvas artwork used only to export the native sprite sheets.
 // warm, hot and inferno adapt Chirag's Fire flame. See Assets/Flame-LICENSE.txt.
 const tau = Math.PI * 2;
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
@@ -93,15 +93,6 @@ const celPoses = [
     [0.4245, -0.0776, 0.0759, -0.0391, -0.1551, 0.08],
     [-0.0025, -0.0016, 0.1483, -0.0149, -0.2294, 0.0138],
   ] },
-  { at: 1.0, knots: [
-    [-0.476, -0.267, 0.0686, 0.1246, -0.1126, -0.2046],
-    [-0.3025, -0.7424, 0.3149, 0.3487, -0.0691, -0.0765],
-    [-0.0286, -0.9509, -0.0042, 0.137, 0.2354, 0.0923],
-    [0.2019, -0.541, -0.6167, -0.2408, 0.1298, 0.0507],
-    [0.4101, -0.2818, -0.2359, -0.1134, 0.2089, 0.1004],
-    [0.4388, -0.0812, 0.0759, -0.0391, -0.1551, 0.08],
-    [-0.0025, -0.0016, 0.1483, -0.0149, -0.2294, 0.0138],
-  ] },
 ];
 
 function paint(ctx, path, top, bottom, stops) {
@@ -111,30 +102,45 @@ function paint(ctx, path, top, bottom, stops) {
   ctx.fill(path);
 }
 
-// All four larger silhouettes share the same two colour ramps.
+// The first four tiers share a core gradient. Blast keeps its original colours.
 const shellColours = [[0, "#ffc55a"], [0.47, "#ff862d"], [0.8, "#f44b21"], [1, "#c82920"]];
-const coreColours = [[0, "#ffe88e"], [0.42, "#ffc24d"], [0.82, "#ff912d"], [1, "#ff6e25"]];
+const coreColours = [[0, "#fff3ad"], [0.46, "#ffd45d"], [0.82, "#ffab33"], [1, "#ff7423"]];
 
-function drawCalm(ctx, t) {
-  const s = Math.sin(t);
+// Every frequency is integral over the six-second take, including the slower
+// gusts. A bend reaches the shoulder before the tip, leaving the foot planted.
+const wrap = u => u - Math.floor(u);
+const wave = (u, beats, offset = 0) => Math.sin(tau * (u * beats + offset));
+function smoothUnit(n) {
+  const t = clamp(n, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function wind(tier, u) {
+  const beats = [3, 4, 6, 11, 13][tier];
+  const gust = 0.11 * wave(u, 1, 0.26) + 0.045 * wave(u, 3, 0.11);
+  const sweep = wave(u, beats, gust - 0.16);
+  return (0.76 + 0.12 * wave(u, 2, 0.4)) * sweep
+    + 0.20 * wave(u, beats - 2, 0.42) + 0.10 * wave(u, beats + 3, 0.08);
+}
+
+function drawCalm(ctx, u) {
   const base = 86;
-  const tipX = 54 + s * 3;
+  const tipX = 53 + 5.8 * wind(0, u - 0.052);
+  const shoulder = 2.1 * wind(0, u - 0.016);
   const tipY = 23;
   const p = new Path2D();
   p.moveTo(51, base);
   p.bezierCurveTo(36, base + 1, 26, base - 10, 30, base - 23);
-  p.bezierCurveTo(33, base - 36, tipX - 8, tipY + 19, tipX, tipY);
-  p.bezierCurveTo(tipX - 2, tipY + 18, 68, base - 46, 70, base - 26);
+  p.bezierCurveTo(33 + shoulder, base - 36, 46 + 1.8 * shoulder, tipY + 19, tipX, tipY);
+  p.bezierCurveTo(52 + shoulder, tipY + 18, 68 + shoulder, base - 46, 70, base - 26);
   p.bezierCurveTo(69, base - 8, 66, base + 1, 51, base);
   p.closePath();
-  paint(ctx, p, tipY, base, [[0, "#ffc052"], [0.48, "#ff822c"], [0.79, "#f44b21"], [1, "#c32721"]]);
-  const rise = Math.sin(t - 0.85);
+  paint(ctx, p, tipY, base, shellColours);
   const coreTop = base - 30;
-  const coreTip = 50 + (tipX - 50) * 0.65 + rise * 3;
+  const coreTip = 52 + 4.5 * wind(0, u + 0.008);
   ctx.save();
   ctx.clip(p);
-  paint(ctx, innerFlame(base - 3, coreTop, 51, coreTip, 12), coreTop, base,
-    [[0, "#ffe682"], [0.52, "#ffbe4a"], [1, "#ff752c"]]);
+  paint(ctx, innerFlame(base - 3, coreTop, 51, coreTip, 12), coreTop, base, coreColours);
   ctx.restore();
 }
 
@@ -144,123 +150,204 @@ function innerFlame(base, top, middle, tip, width) {
   p.moveTo(middle, base);
   p.bezierCurveTo(middle - width * 0.85, base, middle - width, base - height * 0.17,
     middle - width * 0.91, base - height * 0.34);
-  p.bezierCurveTo(middle - width * 0.72, base - height * 0.59, tip - width * 0.25, top + height * 0.23,
+  p.bezierCurveTo(middle - width * 0.72, base - height * 0.59, tip - width * 0.18, top + height * 0.23,
     tip, top);
-  p.bezierCurveTo(tip - width * 0.06, top + height * 0.27, middle + width, base - height * 0.56,
+  p.bezierCurveTo(tip + width * 0.03, top + height * 0.27, middle + width, base - height * 0.56,
     middle + width, base - height * 0.29);
   p.bezierCurveTo(middle + width, base - height * 0.11, middle + width * 0.5, base, middle, base);
   p.closePath();
   return p;
 }
 
-const warmOutline = [[-0.52381,-0.37209,-0.07143,0.21705,0.03929,-0.11938],[-0.2493,-0.69154,-0.12391,0.10648,0.10138,-0.08712],[0.04762,-1.0,-0.08571,0.12558,-0.01143,0.12651],[0.23123,-0.70427,-0.10224,-0.08379,0.11076,0.09077],[0.47619,-0.3876,-0.01238,-0.13705,0.0219,0.12124],[0.36739,-0.11094,0.08208,-0.0637,-0.09636,0.07478],[0.0,0.0,0.12857,0.0,-0.35714,0.0]];
+const warmOutline = [
+  [-0.52381,-0.37209,-0.07143,0.21705,0.03929,-0.11938],
+  [-0.2493,-0.69154,-0.12391,0.10648,0.10138,-0.08712],
+  [0.04762,-1.0,-0.08571,0.12558,-0.01143,0.12651],
+  [0.23123,-0.70427,-0.10224,-0.08379,0.11076,0.09077],
+  [0.47619,-0.3876,-0.01238,-0.13705,0.0219,0.12124],
+  [0.36739,-0.11094,0.08208,-0.0637,-0.09636,0.07478],
+  [0.0,0.0,0.12857,0.0,-0.35714,0.0],
+];
 
 // Warm's original four cubics, split at three points to correspond to the animated
 // shoulder and tip. The lower knots keep their exact rounded contour.
 const knotMotion = [0, 0.48, 0.54, 0.33, 0, 0, 0];
 
+// The original cel poses have unequal spacing. Blend their periodic neighbours
+// with a compact, smooth kernel so a key pose never introduces a velocity step.
 function familyKnots(phase) {
-  const t = (phase % 1 + 1) % 1;
-  const end = celPoses.findIndex(pose => pose.at > t);
-  const a = celPoses[end - 1];
-  const b = celPoses[end];
-  const f = (t - a.at) / (b.at - a.at);
+  const u = wrap(phase);
+  const poses = [];
+  let sum = 0;
+  for (const pose of celPoses) {
+    const distance = Math.abs(u - pose.at);
+    const t = Math.min(distance, 1 - distance) / 0.19;
+    if (t >= 1) continue;
+    const weight = (1 - t * t) ** 4;
+    poses.push({ pose, weight });
+    sum += weight;
+  }
   return warmOutline.map((knot, j) => knot.map((v, k) => {
-    if (k % 2 === 1) return v;
-    const animated = a.knots[j][k] + (b.knots[j][k] - a.knots[j][k]) * f;
-    return v + knotMotion[j] * (animated - v);
+    if (k % 2 === 1 || !knotMotion[j]) return v;
+    let animated = 0;
+    for (const { pose, weight } of poses) animated += pose.knots[j][k] * weight;
+    return v + knotMotion[j] * (animated / sum - v);
   }));
 }
 
-// A rolling swing followed by two broad sweeps in the fierce tier.
-const lashBeats = [
-  [[0, -0.82], [0.32, 1], [0.64, -1], [0.80, -0.53], [1, -0.82]],
-  [[0, -0.96], [0.24, 1], [0.50, -0.92], [0.74, 0.85], [1, -0.96]],
-];
-
-function crosswind(tier, phase) {
-  if (tier === 1) return Math.sin(phase * tau);
-  const u = (phase % 1 + 1) % 1;
-  const beats = lashBeats[tier - 2];
-  const next = beats.findIndex(beat => beat[0] > u);
-  const [t0, x0] = beats[next - 1];
-  const [t1, x1] = beats[next];
-  const p = (u - t0) / (t1 - t0);
-  return x0 + (x1 - x0) * p * p * (3 - 2 * p);
-}
-
-// The bend travels from the shoulder to the tip. Both coordinates and tangent
-// handles pass through the same horizontal warp; the base stays anchored.
-function bend(tier, phase, level, amplitude) {
+function bend(tier, u, level, amplitude) {
   const h = clamp((level - 0.16) / 0.84, 0, 1);
-  const delay = tier === 3 ? 0.14 : 0.24;
-  return amplitude * h * h * crosswind(tier, phase - delay * h);
+  const lag = [0, 0.061, 0.050, 0.034][tier];
+  return amplitude * h * h * wind(tier, u - lag * h);
 }
 
-// Each knot stores the vertex and its incoming and outgoing tangent offsets.
-// Keep a common winding direction so overlapping tongues form one connected fill.
-function flamePath(x, base, width, height, points, lean, tier, phase, amplitude) {
-  const reverse = width < 0;
-  const step = reverse ? -1 : 1;
-  const incoming = reverse ? 4 : 2;
-  const outgoing = reverse ? 2 : 4;
+// A knot stores the vertex and its incoming and outgoing tangent offsets.
+// Only the horizontal positions change, even when the tip blows back.
+function warmPath(u, points) {
+  const at = ([x, y, ...handles], handle) => {
+    if (handle !== undefined) {
+      x += handles[handle];
+      y += handles[handle + 1];
+    }
+    return [51 + 50 * x + bend(1, u, -y, 11), 89 + 72 * y];
+  };
   const path = new Path2D();
-  const screenX = (px, py) => x + width * px - lean * py + bend(tier, phase, -py, amplitude);
-  path.moveTo(screenX(points[0][0], points[0][1]), base + height * points[0][1]);
-  let j = 0;
-  for (let k = 0; k < points.length; k++) {
-    const next = (j + step + points.length) % points.length;
-    const a = points[j];
-    const b = points[next];
-    path.bezierCurveTo(
-      screenX(a[0] + a[outgoing], a[1] + a[outgoing + 1]), base + height * (a[1] + a[outgoing + 1]),
-      screenX(b[0] + b[incoming], b[1] + b[incoming + 1]), base + height * (b[1] + b[incoming + 1]),
-      screenX(b[0], b[1]), base + height * b[1]
-    );
-    j = next;
+  path.moveTo(...at(points[0]));
+  for (let j = 0; j < points.length; j++) {
+    const next = points[(j + 1) % points.length];
+    path.bezierCurveTo(...at(points[j], 2), ...at(next, 0), ...at(next));
   }
   path.closePath();
   return path;
 }
 
-// The fierce tongues also supply the release point for each spark.
-const fierceJets = [
-  { x: 44, base: 82, width: -32, height: 60, shapePhase: 0.23, lean: -15, swingPhase: 0.14, amplitude: 10, release: 0.34 },
-  { x: 56, base: 83, width: -28, height: 54, shapePhase: 0.18, lean: 17, swingPhase: 0.23, amplitude: 9, release: 0.67 },
-];
+// A gust lifts a shoulder into a second tongue before the taller tip reacts.
+// The two sides have different rise times and share the same flowing outline.
+const leftJet = { side: -1, phase: 0.16, beats: 7 };
+const rightJet = { side: 1, phase: 0.52, beats: 9 };
+
+function jetTip(u, tier, jet) {
+  const { side, phase } = jet;
+  const pulse = wave(u, jet.beats, phase + 0.085 * wave(u, 3, phase));
+  const lift = 0.72 * pulse + 0.28 * wave(u, 4, phase);
+  const drift = wind(tier, u - 0.021 + side * 0.006);
+  const x = 50 + side * (22 + lift * 1.8) + 6.8 * drift;
+  const y = (tier === 2 ? 32 : side < 0 ? 26 : 33) - 8.5 * lift;
+  return [x, y];
+}
+
+function forkedOutline(u, tier, main, amplitude) {
+  const fierce = tier === 3;
+  const base = fierce ? 91 : 90, top = fierce ? 9 : 13;
+  const tip = 51 + main[2][0] * 57 + bend(tier, u, 1, amplitude);
+  const neck = 50 + bend(tier, u, 0.79, amplitude) + 2.2 * wave(u, 7);
+  const body = 50 + bend(tier, u, 0.57, amplitude);
+  const [lx, ly] = jetTip(u, tier, leftJet);
+  const valley = body - 10;
+  const notch = 0.53 * ly + 27 + 2.0 * wave(u, 7, 0.31);
+  const left = fierce ? 18 : 21;
+  const p = new Path2D();
+  p.moveTo(50, base);
+  p.bezierCurveTo(30, base, left, 80, left, 62);
+  p.bezierCurveTo(left, 49, lx + 3, ly + 13, lx, ly);
+  p.bezierCurveTo(lx + 6, ly + 5, valley - 1.5, notch - 5, valley, notch);
+  p.bezierCurveTo(valley + 5, notch - 7, neck - 3, top + 14, tip, top);
+  if (fierce) {
+    const [rx, ry] = jetTip(u, tier, rightJet);
+    const hollow = body + 10;
+    const ridge = 0.54 * ry + 27 + 2 * wave(u, 9, 0.67);
+    p.bezierCurveTo(neck + 9, top + 12, hollow + 1, ridge - 14, hollow, ridge);
+    p.bezierCurveTo(hollow + 4.5, ridge - 2, rx - 6, ry + 6, rx, ry);
+    p.bezierCurveTo(rx - 2, ry + 13, 82, 46, 82, 62);
+  } else {
+    p.bezierCurveTo(neck + 9, top + 17, 79, 42 + 3 * wave(u, 4), 79, 62);
+  }
+  p.bezierCurveTo(fierce ? 82 : 79, 81, 69, base, 50, base);
+  p.closePath();
+  return p;
+}
 
 function drawCartoon(ctx, tier, u) {
   const single = tier === 1;
   const triple = tier === 3;
   const height = single ? 72 : triple ? 82 : 77;
   const width = single ? 50 : triple ? 62 : 55;
-  const amplitude = single ? 8 : triple ? 26 : 19;
+  const amplitude = single ? 11 : triple ? 22 : 18;
   const base = single ? 89 : triple ? 91 : 90;
-  const flow = u + (triple ? 0.56 : single ? 0.59 : 0.70);
+  const flow = (single ? 3 : triple ? 5 : 4) * u + 0.59;
   const main = familyKnots(flow);
-  const top = base + height * main[2][1];
-  const shell = flamePath(51, base, width, height, main, 0, tier, u, amplitude);
-  if (tier === 2) {
-    shell.addPath(flamePath(44, base - 9, -32, 50, familyKnots(u + 0.23), -15,
-      tier, u + 0.14, 8));
-  }
-  if (triple) {
-    for (const jet of fierceJets) {
-      shell.addPath(flamePath(jet.x, jet.base, jet.width, jet.height, familyKnots(u + jet.shapePhase),
-        jet.lean, tier, u + jet.swingPhase, jet.amplitude));
-    }
-  }
+  const top = base - height;
+  const shell = single
+    ? warmPath(u, main)
+    : forkedOutline(u, tier, main, amplitude);
 
   paint(ctx, shell, top, base, shellColours);
   ctx.save();
   ctx.clip(shell);
   const coreTop = base - height * (triple ? 0.58 : 0.54);
-  const coreTip = 52 + amplitude * 0.46 * crosswind(tier, u - 0.08);
-  const coreWidth = width * 0.253;
+  const coreTip = 52 + amplitude * 0.44 * wind(tier, u - 0.009);
+  const coreWidth = width * (0.255 + 0.015 * wave(u, 7, 0.2));
   paint(ctx, innerFlame(base - 4, coreTop, 50.5, coreTip, coreWidth), coreTop, base, coreColours);
   ctx.restore();
 }
 
+// Each ember leaves a moving crest. Store its position at release so wrapping
+// the clock cannot pull it back onto a different flame.
+const fierceFan = [
+  { delay: 0, life: 0.079, dx: 18, rise: 18, size: 2.45 },
+  { delay: 0.008, life: 0.085, dx: 10, rise: 24, size: 2.05 },
+  { delay: 0.015, life: 0.063, dx: 22, rise: 13, size: 1.70 },
+];
+
+function emit(birth, side, count, origin) {
+  return fierceFan.slice(0, count).map((flake, i) => {
+    const born = wrap(birth + flake.delay * (1 + 0.24 * wave(birth, 11)));
+    const spread = wave(birth, 7, i * 0.34 + side * 0.08);
+    const [x, y] = origin(born);
+    const dx = side * (flake.dx + 3.4 * spread) + 4 * wind(4, born);
+    return {
+      born, x, y, index: i, life: flake.life + 0.008 * spread, size: flake.size,
+      dx: clamp(x + dx, 5, 95) - x,
+      rise: Math.min(y - 5, flake.rise - 3 * spread),
+    };
+  });
+}
+const fierceSparks = [leftJet, rightJet].flatMap(jet =>
+  Array.from({length: jet.beats}, (_, i) => {
+    const birth = (i + 0.27 - jet.phase) / jet.beats;
+    const count = [3, 1, 2, 3, 2, 1][i % 6];
+    return emit(birth, jet.side, count, u => jetTip(u, 3, jet));
+  }).flat()
+);
+
+function drawFierceSparks(ctx, u, sizePt) {
+  const small = sizePt <= 13;
+  for (const s of fierceSparks) {
+    const age = wrap(u - s.born) / s.life;
+    if (age >= 1) continue;
+    const travel = 1 - (1 - age) ** 2.4;
+    const lift = 1.55 * age - 0.55 * age * age;
+    const x = s.x + s.dx * travel, y = s.y - s.rise * lift;
+    const angle = Math.atan2(-s.rise * (1.55 - 1.1 * age), s.dx * 2.4 * (1 - age) ** 1.4);
+    const light = smoothUnit(age / 0.18) * smoothUnit((1 - age) / 0.5);
+    const radius = s.size * (small ? 1.45 : 1) * (0.58 + 0.42 * light);
+    const length = radius * (2.55 - 1.45 * age);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.globalAlpha = light;
+    ctx.fillStyle = s.index % 2 ? "#ffe58b" : "#ffb641";
+    ctx.beginPath();
+    ctx.moveTo(-length, 0);
+    ctx.quadraticCurveTo(length * 0.35, -radius * 1.7, length * 0.8, -radius * 0.48);
+    ctx.quadraticCurveTo(length * 1.35, radius * 0.9, -length, 0);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// Keep the 0.22.11 blast outline, core and spark timing independent of inferno.
+const burstCoreColours = [[0, "#ffe88e"], [0.42, "#ffc24d"], [0.82, "#ff912d"], [1, "#ff6e25"]];
 // Each curl is born on the shoulder and travels up the same continuous outline.
 const curls = [
   { born: 0.00, life: 0.66, side: -1, span: 0.23, force: 1.18, flakes: 5 },
@@ -269,11 +356,6 @@ const curls = [
   { born: 0.68, life: 0.62, side: -1, span: 0.21, force: 1.07, flakes: 2 },
   { born: 0.79, life: 0.59, side:  1, span: 0.23, force: 1.06, flakes: 5 },
 ];
-const wrap = phase => phase - Math.floor(phase);
-function smoothUnit(n) {
-  const t = clamp(n, 0, 1);
-  return t * t * (3 - 2 * t);
-}
 function risingCurls(u) {
   const active = [];
   for (const curl of curls) {
@@ -336,8 +418,7 @@ function plumePath(u, relief) {
   return shell;
 }
 
-// Ember positions come from the crest at release, even if travel crosses the loop boundary.
-const sparkFan = [
+const burstFan = [
   { delay: 0, life: 0.27, dx: 21, rise: 16, size: 2.6 },
   { delay: 0.018, life: 0.31, dx: 10, rise: 25, size: 2.0 },
   { delay: 0.042, life: 0.23, dx: 25, rise: 10, size: 1.45 },
@@ -348,13 +429,7 @@ function makeSpark(born, x, y, side, flake, index) {
   return { born, x, y, index, life: flake.life, size: flake.size,
     dx: clamp(x + side * flake.dx + 3, 8, 92) - x, rise: Math.min(y - 8, flake.rise) };
 }
-const fierceSparks = fierceJets.flatMap(jet => sparkFan.slice(0, 3).map((flake, index) => {
-  const born = wrap(jet.release + flake.delay);
-  const [px, py] = familyKnots(born + jet.shapePhase)[2];
-  const x = jet.x + jet.width * px - jet.lean * py + bend(3, born + jet.swingPhase, -py, jet.amplitude);
-  return makeSpark(born, x, jet.base + jet.height * py, Math.sign(jet.lean), flake, index);
-}));
-const burstSparks = curls.flatMap(curl => sparkFan.slice(0, curl.flakes).map((flake, index) => {
+const burstSparks = curls.flatMap(curl => burstFan.slice(0, curl.flakes).map((flake, index) => {
   const age = 0.48 + flake.delay;
   const born = wrap(curl.born + age * curl.life);
   const h = -0.14 + 1.30 * age - 0.14 * curl.span;
@@ -362,9 +437,9 @@ const burstSparks = curls.flatMap(curl => sparkFan.slice(0, curl.flakes).map((fl
   return makeSpark(born, x, y, curl.side, flake, index);
 }));
 
-function drawSparks(ctx, u, sizePt, sparks) {
-  const limit = sizePt <= 13 ? 3 : sizePt <= 32 ? 4 : sparkFan.length;
-  for (const s of sparks) {
+function drawBurstSparks(ctx, u, sizePt) {
+  const limit = sizePt <= 13 ? 3 : sizePt <= 32 ? 4 : burstFan.length;
+  for (const s of burstSparks) {
     const age = wrap(u - s.born) / s.life;
     if (age < 0 || age >= 1 || s.index >= limit) continue;
     const travel = 1 - (1 - age) ** 2.7;
@@ -396,7 +471,7 @@ function drawBurst(ctx, u) {
   ctx.translate(49, 88);
   ctx.scale(0.58, 0.60);
   ctx.translate(-49, -92);
-  paint(ctx, plumePath(wrap(u + 0.044), 0.30), 11, 92, coreColours);
+  paint(ctx, plumePath(wrap(u + 0.044), 0.30), 11, 92, burstCoreColours);
   ctx.restore();
 }
 
@@ -405,10 +480,58 @@ function renderFlameFrame(canvas, tier, phase, sizePt) {
   ctx.resetTransform();
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.scale(canvas.width / 100, canvas.height / 100);
-  if (tier === 0) drawCalm(ctx, phase * tau);
+  if (tier === 0) drawCalm(ctx, phase);
   else if (tier === 4) drawBurst(ctx, phase);
   else drawCartoon(ctx, tier, phase);
-  if (tier >= 3) {
-    drawSparks(ctx, phase, sizePt, tier === 3 ? fierceSparks : burstSparks);
+  if (tier === 3) drawFierceSparks(ctx, phase, sizePt);
+  if (tier === 4) drawBurstSparks(ctx, phase, sizePt);
+}
+
+// Keep the artwork centred on a single box for the entire take. Cropping each
+// pose independently makes even the anchored foot wobble as the sparks fly.
+function frameCrop(frame, tier, sizePt, frames, pixels) {
+  const union = document.createElement("canvas");
+  union.width = union.height = frame.width;
+  const mask = union.getContext("2d", { willReadFrequently: true });
+  for (let i = 0; i < frames; i++) {
+    renderFlameFrame(frame, tier, i / frames, sizePt);
+    mask.drawImage(frame, 0, 0);
   }
+  const { data, width, height } = mask.getImageData(0, 0, union.width, union.height);
+  let left = width, right = 0, top = height, bottom = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] <= 16) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x + 1);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y + 1);
+    }
+  }
+  if (left >= right || top >= bottom) throw new Error("Empty flame");
+  // Leave one transparent pixel on each edge of a cell.
+  const side = Math.max(right - left, bottom - top) * pixels / (pixels - 2);
+  return [(right + left - side) / 2, (bottom + top - side) / 2, side, side];
+}
+
+function renderFlameSheet({ tier, pixels, sizePt }) {
+  // Retain the original blast grid. AppKit crops and downsamples it after export.
+  const blast = tier === 4;
+  const columns = blast ? 9 : 20, rows = blast ? 5 : 18, frames = columns * rows;
+  const frame = document.createElement("canvas");
+  frame.width = frame.height = blast ? pixels : 200;
+  // The original blast uses the default rasterizer. Changing it also changes antialiasing.
+  if (!blast) frame.getContext("2d", { willReadFrequently: true });
+  const crop = blast ? [0, 0, pixels, pixels] : frameCrop(frame, tier, sizePt, frames, pixels);
+  const sheet = document.createElement("canvas");
+  sheet.width = columns * pixels;
+  sheet.height = rows * pixels;
+  const ctx = sheet.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingQuality = "high";
+  for (let i = 0; i < frames; i++) {
+    renderFlameFrame(frame, tier, i / frames, sizePt);
+    const col = i % columns, row = Math.floor(i / columns);
+    ctx.drawImage(frame, ...crop, col * pixels, row * pixels, pixels, pixels);
+  }
+  return sheet;
 }

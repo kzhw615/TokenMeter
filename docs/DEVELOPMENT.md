@@ -20,7 +20,8 @@ Scripts/test_cli.py              命令行端到端回归
 Scripts/build_app.sh             构建 + 组装 .app + ad-hoc 签名
 Scripts/install.sh               一步到位：构建 + 安装到 /Applications + 重启
 Scripts/release.sh               发版：打 tag + 打包 + 创建 GitHub Release
-Scripts/make_icons.py            生成 App 图标与菜单栏火苗帧
+Scripts/make_icons.py            生成 App 图标与菜单栏模板图标
+Scripts/make_flames.py           导出火焰图集与静态图
 docs/                            本文件 + 发版说明规范
 desktop/                         Tauri v2 实验性托盘应用（见下）
 .research/                       官方定价页抓取存档（定价依据）
@@ -37,7 +38,11 @@ open build/TokenMeter.app
 
 要求 macOS 14+ 与 Xcode Command Line Tools。构建和安装脚本默认读取根目录的 [VERSION](../VERSION)。开始交付新版本前，先把该文件更新为新的版本号。显式传入版本号时，以传入值为准，便于按标签复现构建。
 
-火焰 PNG 已随仓库提交。修改火焰画稿时编辑 `Scripts/flame_frames.js`，用装有 Google Chrome 和 Python Playwright 的开发环境运行 `python3 Scripts/make_flames.py`。它会重新导出五档透明帧，保留原有的 App 图标。
+火焰 PNG 随源码提供。修改火焰画稿时编辑 `Scripts/flame_frames.js`，在装有 Google Chrome、Python Playwright 和 Pillow 的 Mac 上运行 `python3 Scripts/make_flames.py`。它会重新导出 7 张透明图集和一张静态图，保留原有的 App 图标。猛燃和爆燃分别提供面板和大图标两种火星画稿。
+
+平稳、微旺、旺盛、猛燃的图集各有 20 列 × 18 行，360 帧覆盖 6 秒。平稳和微旺隔帧播放，每秒 30 帧，旺盛和猛燃每秒 60 帧。爆燃保留 0.22.11 的两套画稿和 1.48 秒周期，每套 9 列 × 5 行，共 45 帧。导出时 `Scripts/pack_blast.swift` 按原版的整组可见范围裁剪，用 AppKit 把每帧缩到 38 × 38 像素。
+
+菜单栏、悬浮坞与面板共用 `FlameTicker` 的起点，由 `FlameSheet` 通过 Core Animation 切换取图区域，空闲时停止。调整导出规格时同步修改 `TokenMeterApp.swift` 中的 `FlameTier.layout`，检查两种坐标方向下的跨行、首尾衔接和换档。设置 `TOKENMETER_HEARTBEAT`（秒）会改用逐帧诊断模式，测正常播放时应取消该变量。
 
 ## CLI
 

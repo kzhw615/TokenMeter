@@ -379,13 +379,10 @@ final class FlameLayerView: NSView {
 }
 
 struct FrameSequenceView: NSViewRepresentable {
-    let frames: [NSImage]
+    let sheet: FlameSheet?
     let ticker: FlameTicker
-    let size: CGFloat
 
     func makeNSView(context: Context) -> NSView {
-        // 用 CALayer 贴图而不是 NSImageView.image：30fps 下每次设 image 都要
-        // 重新走视图绘制（实测坞里火苗单独就吃 5% 单核），改 layer.contents 便宜得多。
         let v = FlameLayerView(frame: .zero)
         v.wantsLayer = true
         let layer = CALayer()
@@ -394,12 +391,15 @@ struct FrameSequenceView: NSViewRepresentable {
         v.layer?.addSublayer(layer)
         v.flameLayer = layer
         context.coordinator.flameLayer = layer
-        context.coordinator.observe(v, frames: frames, ticker: ticker)
         return v
     }
 
     func updateNSView(_ v: NSView, context: Context) {
-        context.coordinator.observe(v, frames: frames, ticker: ticker)
+        context.coordinator.display(v, sheet: sheet, ticker: ticker)
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.stop()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -414,6 +414,28 @@ struct FrameSequenceView: NSViewRepresentable {
         /// 之前闭包捕获的是首次传入的 frames，速率涨到爆燃档后坞里还用着旧的平淡帧，
         /// 看上去就像「状态栏烧得旺、坞里不旺」。
         private var frames: [NSImage] = []
+
+        func stop() {
+            cancellable?.cancel()
+            cancellable = nil
+            observedTicker = nil
+            frames = []
+            imageCache.reset()
+            if let layer = flameLayer { FlameSheet.clear(layer) }
+        }
+
+        func display(_ v: NSView, sheet: FlameSheet?, ticker: FlameTicker) {
+            guard let layer = flameLayer else { return }
+            if let start = ticker.animationStart {
+                guard let sheet else { stop(); return }
+                if cancellable != nil { stop() }
+                sheet.play(on: layer, since: start)
+            } else {
+                // 离开窗口时系统可能已移除动画，图集的取图区域仍要恢复成整张位图。
+                if cancellable == nil { FlameSheet.clear(layer) }
+                observe(v, frames: sheet?.frames ?? [], ticker: ticker)
+            }
+        }
 
         func observe(_ v: NSView, frames: [NSImage], ticker: FlameTicker) {
             self.frames = frames
@@ -677,12 +699,9 @@ struct SideDockView: View {
     @ViewBuilder
     private var iconView: some View {
         if model.isBurning {
-            // 用 AppKit 直接换图：每帧只换 NSImage，
-            // 不再让整个坞参与 SwiftUI 布局（10Hz 布局是主要 CPU 开销之一）。
-            // 必须显式给 frame：NSViewRepresentable 会按 NSImageView 的固有尺寸排版，
-            // 而固有尺寸是原始图片大小（上百像素），不约束就会显示成巨大火苗。
+            // 只有换档时才替换图集，播放过程不触发坞的 SwiftUI 布局。
             let sz: CGFloat = model.flameTier == .blast ? 30 : 26
-            FrameSequenceView(frames: model.flameFrames(for: sz), ticker: model.flame, size: sz)
+            FrameSequenceView(sheet: model.flameSheet(for: sz), ticker: model.flame)
                 .frame(width: sz, height: sz)
         } else {
             Image(systemName: "circle.hexagongrid.fill")

@@ -40,6 +40,7 @@ final class StatusBarController: NSObject {
     private var outsideMonitor: Any?
     private var keyMonitor: Any?
     private var visibilityTimer: Timer?
+    private var buttonLayoutObserver: AnyCancellable?
     private var resignObserver: NSObjectProtocol?
     private var settingsObservers: [NSObjectProtocol] = []
 
@@ -84,6 +85,14 @@ final class StatusBarController: NSObject {
         button.action = #selector(handleClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         button.imagePosition = .imageLeft
+        // 自动播放时没有逐帧回调。宽度变化或首次完成布局后，再按实际按钮位置对齐。
+        button.postsFrameChangedNotifications = true
+        buttonLayoutObserver = NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: button)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.model.isBurning else { return }
+                self.refreshIcon(frame: self.model.flame.frame)
+            }
     }
 
     /// 看门狗：菜单栏拥挤时系统可能把状态项挪出可见区域甚至隐藏，
@@ -176,12 +185,11 @@ final class StatusBarController: NSObject {
                 FileHandle.standardError.write(Data((dump + notch).utf8))
             }
         }
-        // 火苗帧由独立 ticker 驱动：只在帧变化时重绘状态栏按钮（不再轮询）
-        model.flame.$frame
-            .sink { [weak self] frame in
-                self?.refreshIcon(frame: frame)
-            }
-            .store(in: &cancellables)
+        if model.flame.animationStart == nil {
+            model.flame.$frame
+                .sink { [weak self] frame in self?.refreshIcon(frame: frame) }
+                .store(in: &cancellables)
+        }
         refreshButton()
     }
 
@@ -225,23 +233,20 @@ final class StatusBarController: NSObject {
     private var lastTitleKey: String?
     /// 「带速率」时标题需要的宽度（pt），用于判断菜单栏放不放得下
     private var lastWideWidth: CGFloat = 0
-    /// 火苗用 CALayer 绘制：每帧改 layer.contents 不会触发菜单栏重新度量，
-    /// 而 button.image = 每帧重设会整条菜单栏重新合成（实测 30fps 下吃掉 21% 单核）。
+    /// 火苗用独立图层播放，不逐帧重设 button.image 或重算标题。
     private var flameLayer: CALayer?
     private var flameLayerSize: CGFloat = 0
     private var frameCache = FlameFrameCache()
 
-    // 环境变量只读一次：ProcessInfo.environment 每次调用都会新建一份完整的字典，
-    // 而 refreshIcon 在燃烧时以 30fps 跑，等于每秒 60 次无谓分配。
+    // 诊断开关只在启动时读取。
     private static let noBarFlame = ProcessInfo.processInfo.environment["TOKENMETER_NO_BARFLAME"] != nil
-    private static let oldBarFlame = ProcessInfo.processInfo.environment["TOKENMETER_OLD_BARFLAME"] != nil
     private static let debug = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
 
     private func refreshIcon(frame: Int) {
         // 诊断：跳过菜单栏火苗刷新，用于确认这部分的开销
         if Self.noBarFlame { return }
         guard let button = item.button else { return }
-        if Self.oldBarFlame {
+        if AppModel.oldBarFlame {
             refreshIconLegacy(frame: frame, button: button)
             return
         }
@@ -252,9 +257,8 @@ final class StatusBarController: NSObject {
         //   ② 状态项重建时 button 会换新对象，图层要重新挂上去
         if model.isBurning {
             let size = (model.flamePointSize * 2).rounded() / 2
-            let frames = model.flameFrames(for: size)
-            guard !frames.isEmpty else {
-                flameLayer?.contents = nil
+            guard let sheet = model.flameSheet(for: size) else {
+                if let layer = flameLayer { FlameSheet.clear(layer) }
                 frameCache.reset()
                 return
             }
@@ -279,9 +283,13 @@ final class StatusBarController: NSObject {
                     CATransaction.commit()
                 }
             }
-            flameLayer?.contents = frameCache.image(at: frame, from: frames)
+            if let layer = flameLayer, let start = model.flame.animationStart {
+                sheet.play(on: layer, since: start)
+            } else {
+                flameLayer?.contents = frameCache.image(at: frame, from: sheet.frames)
+            }
             flameLayer?.isHidden = false
-            if Self.debug, frame.isMultiple(of: frames.count), let cell = button.cell {
+            if Self.debug, frame.isMultiple(of: sheet.layout.count), let cell = button.cell {
                 let titleRect = cell.titleRect(forBounds: button.bounds)
                 let imageRect = cell.imageRect(forBounds: button.bounds)
                 FileHandle.standardError.write(Data(String(format: "DBG gap imgMaxX=%.1f titleMinX=%.1f 间隙=%.1fpt flameFrame=%@ size=%.1f\n",
@@ -291,7 +299,7 @@ final class StatusBarController: NSObject {
         } else {
             flameLayer?.isHidden = true
             if flameLayerSize != 0 {
-                flameLayer?.contents = nil
+                if let layer = flameLayer { FlameSheet.clear(layer) }
                 frameCache.reset()
             }
             flameLayerSize = 0
@@ -319,6 +327,8 @@ final class StatusBarController: NSObject {
         guard flameLayer == nil else { return }
         button.wantsLayer = true
         let layer = CALayer()
+        // 动画已逐帧绘制。系统默认的 0.25 秒 contents 过渡会把连续几帧混在一起。
+        layer.actions = ["contents": NSNull()]
         layer.contentsGravity = .resizeAspect
         layer.magnificationFilter = .linear
         layer.isHidden = true
@@ -330,7 +340,7 @@ final class StatusBarController: NSObject {
     private func refreshIconLegacy(frame: Int, button: NSStatusBarButton) {
         if model.isBurning {
             let size = (model.flamePointSize * 2).rounded() / 2
-            let frames = model.flameFrames(for: size)
+            let frames = model.flameSheet(for: size)?.frames ?? []
             guard let first = frames.first else {
                 if button.image !== Self.fallbackFlame { button.image = Self.fallbackFlame }
                 return
@@ -451,10 +461,7 @@ final class StatusBarController: NSObject {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hidesOnDeactivate = false
-        // 面板启动时是收起状态，这里**不**建 SwiftUI 树。
-        // 建了就会一直活着：header 里的 FlameIcon 订阅 30fps 的 FlameTicker，
-        // 面板没打开也会每帧标脏整棵 NSHostingView（实测白花约 10% 单核）。
-        // 第一次 showPanel() 会自己建（panel.contentView == nil 那条分支）。
+        // 首次 showPanel() 再创建 SwiftUI 树和小尺寸火焰图层，收起时释放。
         p.contentView = nil
         p.isReleasedWhenClosed = false
         p.onEscape = { [weak self] in self?.hidePanel() }

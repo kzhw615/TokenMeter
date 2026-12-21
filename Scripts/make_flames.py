@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
-"""Render the five approved flame loops into the PNG sequences used by AppKit."""
+"""Export the native flame sprite sheets. The app ships only the rendered PNGs."""
 import base64
-import math
+import subprocess
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 
 ROOT = Path(__file__).resolve().parents[1]
-# One pose per preview tick, evenly spaced around each tier's full loop.
-TIERS = (("", 2.65), ("warm_", 1.72), ("hot_", 1.12),
-         ("inferno_", 1.08), ("blast_", 1.48))
+# Tier, suffix, cell width in pixels, artwork variant in points.
+# Only the two tiers with sparks need a different silhouette at panel size.
+SHEETS = (
+    (0, "calm", 52, 26),
+    (1, "warm", 52, 26),
+    (2, "hot", 52, 26),
+    (3, "inferno", 32, 12),
+    (3, "inferno_big", 52, 26),
+    # Blast keeps the two original canvas sizes before its AppKit resize.
+    (4, "blast", 88, 12),
+    (4, "blast_big", 112, 26),
+)
 
 
 def main():
@@ -20,28 +31,23 @@ def main():
         browser = api.chromium.launch(channel="chrome")
         page = browser.new_page()
         page.add_script_tag(path=str(ROOT / "Scripts" / "flame_frames.js"))
-        for tier, (name, period) in enumerate(TIERS):
-            frame_count = math.ceil(period * 30)
-            # The panel draws at 12 pt. The larger version keeps the wider
-            # spark fan shared by the menu bar and the dock.
-            variants = [("", 88, 12)]
-            if tier >= 2:
-                variants.append(("big_", 112, 26))
-            for variant, pixels, point_size in variants:
-                images = page.evaluate("""([tier, pixels, size, frames]) => {
-                    const canvas = document.createElement("canvas");
-                    canvas.width = canvas.height = pixels;
-                    return Array.from({length: frames}, (_, i) => {
-                        renderFlameFrame(canvas, tier, i / frames, size);
-                        return canvas.toDataURL("image/png").split(",")[1];
-                    });
-                }""", [tier, pixels, point_size, frame_count])
-                for index, image in enumerate(images):
-                    path = Path(stage) / f"menubar_flame_{name}{variant}{index}@2x.png"
-                    path.write_bytes(base64.b64decode(image, validate=True))
+        blast_sheets = []
+        for tier, suffix, pixels, size in SHEETS:
+            png = page.evaluate('opts => renderFlameSheet(opts).toDataURL().split(",")[1]',
+                                {"tier": tier, "pixels": pixels, "sizePt": size})
+            path = Path(stage) / f"menubar_flame_{suffix}@2x.png"
+            data = base64.b64decode(png, validate=True)
+            if tier == 4:
+                path.write_bytes(data)
+                blast_sheets.append(path)
+                continue
+            with Image.open(BytesIO(data)) as sheet:
+                sheet.save(path, optimize=True)
+                if tier == 0:
+                    poster = sheet.crop((0, 0, pixels, pixels))
+                    poster.save(Path(stage) / "menubar_flame@2x.png", optimize=True)
         browser.close()
-        poster = Path(stage) / "menubar_flame_0@2x.png"
-        (Path(stage) / "menubar_flame@2x.png").write_bytes(poster.read_bytes())
+        subprocess.run(["swift", ROOT / "Scripts" / "pack_blast.swift", *blast_sheets], check=True)
         for path in Path(stage).iterdir():
             path.replace(assets / path.name)
 

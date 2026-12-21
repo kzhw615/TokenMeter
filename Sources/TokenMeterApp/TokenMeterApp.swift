@@ -135,7 +135,11 @@ final class AppModel: ObservableObject {
     }
 
     /// 燃烧速率（tokens/秒），由热扫描采样差分得出
-    @Published var burnRate: Int64?
+    @Published var burnRate: Int64? {
+        didSet {
+            if isBurning && burnRate != oldValue { updateFlameTimer() }
+        }
+    }
     var rateSampler = BurnRateSampler()
 
     /// 更新检查状态
@@ -341,7 +345,6 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(rateDisplayMode, forKey: "menuBarRateMode") }
     }
 
-    private static let flameFPS = 30.0
     /// 调试：TOKENMETER_HEARTBEAT 覆盖火苗心跳间隔（秒）。只读一次，timer 创建时用。
     private static let heartbeatOverride: TimeInterval? = {
         guard let v = ProcessInfo.processInfo.environment["TOKENMETER_HEARTBEAT"].flatMap(Double.init),
@@ -349,96 +352,14 @@ final class AppModel: ObservableObject {
         return v
     }()
 
-    /// 先按整组帧的可见区域裁掉透明边，再缩放/预解码。
-    /// 火焰素材 88×88 里可见部分只占约 41% 宽，直接缩到 12pt 时火焰只剩 5pt，
-    /// 视觉上就离文字很远。用整组并集包围盒可保证逐帧对齐、不抖。
-    private static func loadFlameFrames(_ prefix: String, tier: FlameTier) -> [NSImage] {
-        let originals: [NSImage] = (0..<Int(ceil(tier.period * flameFPS))).compactMap { i in
-            guard let url = Bundle.main.resourceURL?.appendingPathComponent("\(prefix)\(i)@2x.png"),
-                  let img = NSImage(contentsOf: url) else { return nil }
-            return img
-        }
-        guard !originals.isEmpty else { return [] }
-        // 整组的可见包围盒（取并集，避免逐帧抖动）
-        var union: CGRect?
-        var cgs: [CGImage] = []
-        for img in originals {
-            guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
-            cgs.append(cg)
-            if let box = visibleBox(cg) { union = union.map { $0.union(box) } ?? box }
-        }
-        guard let u = union, cgs.count == originals.count else {
-            return originals.map { finish($0) }
-        }
-        let side = max(u.width, u.height)
-        let crop = CGRect(x: u.midX - side / 2, y: u.midY - side / 2, width: side, height: side).integral
-        return cgs.compactMap { cg in
-            guard let part = cg.cropping(to: crop) else { return nil }
-            return finish(NSImage(cgImage: part, size: NSSize(width: 19, height: 19)))
-        }
-    }
-
-    /// 缩放 + 预解码成位图（30fps 下每帧解 PNG 很浪费）
-    private static func finish(_ img: NSImage) -> NSImage {
-        img.size = NSSize(width: 19, height: 19)
-        img.isTemplate = false
-        return predecoded(img)
-    }
-
-    /// 位图 alpha > 16 的最小外接矩形
-    private static func visibleBox(_ cg: CGImage) -> CGRect? {
-        let w = cg.width, h = cg.height
-        guard w > 0, h > 0,
-              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                  bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-        guard let data = ctx.data else { return nil }
-        let ptr = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
-        var minX = w, minY = h, maxX = 0, maxY = 0
-        for y in 0..<h {
-            for x in 0..<w where ptr[(y * w + x) * 4 + 3] > 16 {
-                if x < minX { minX = x }; if x > maxX { maxX = x }
-                if y < minY { minY = y }; if y > maxY { maxY = y }
-            }
-        }
-        guard minX <= maxX, minY <= maxY else { return nil }
-        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
-    }
-
-    /// 把 PNG 帧预解码成位图。
-    /// 30fps 下每帧都要重新解码 PNG（采样里能看到 PNGReadPlugin::decodeImage 出现在
-    /// 每帧的绘制路径上），纯粹浪费 CPU。加载时解一次，之后直接贴位图。
-    private static func predecoded(_ img: NSImage, scale: CGFloat = 2) -> NSImage {
-        let pxW = Int((img.size.width * scale).rounded())
-        let pxH = Int((img.size.height * scale).rounded())
-        guard pxW > 0, pxH > 0,
-              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pxW, pixelsHigh: pxH,
-                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-                                         isPlanar: false, colorSpaceName: .deviceRGB,
-                                         bytesPerRow: 0, bitsPerPixel: 0) else { return img }
-        rep.size = img.size
-        NSGraphicsContext.saveGraphicsState()
-        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
-            NSGraphicsContext.current = ctx
-            img.draw(in: NSRect(x: 0, y: 0, width: img.size.width, height: img.size.height))
-            ctx.flushGraphics()
-        }
-        NSGraphicsContext.restoreGraphicsState()
-        let out = NSImage(size: img.size)
-        out.addRepresentation(rep)
-        out.isTemplate = false
-        return out
-    }
-
-    static let flameFrames = loadFlameFrames("menubar_flame_", tier: .calm)
-    static let flameFramesWarm = loadFlameFrames("menubar_flame_warm_", tier: .warm)
-    static let flameFramesIntense = loadFlameFrames("menubar_flame_hot_", tier: .hot)
-    static let flameFramesIntenseBig = loadFlameFrames("menubar_flame_hot_big_", tier: .hot)
-    static let flameFramesInferno = loadFlameFrames("menubar_flame_inferno_", tier: .inferno)
-    static let flameFramesInfernoBig = loadFlameFrames("menubar_flame_inferno_big_", tier: .inferno)
-    static let flameFramesBlast = loadFlameFrames("menubar_flame_blast_", tier: .blast)
-    static let flameFramesBlastBig = loadFlameFrames("menubar_flame_blast_big_", tier: .blast)
+    // 按需解码。只有带火星的两档需要单独的小尺寸稿。
+    private static let calmSheet = FlameSheet(.calm)
+    private static let warmSheet = FlameSheet(.warm)
+    private static let hotSheet = FlameSheet(.hot)
+    private static let infernoSheet = FlameSheet(.inferno)
+    private static let infernoBigSheet = FlameSheet(.inferno, big: true)
+    private static let blastSheet = FlameSheet(.blast)
+    private static let blastBigSheet = FlameSheet(.blast, big: true)
 
     /// 档位阈值：≥4K 微旺，≥15K 旺盛，≥30K 猛燃（多舌），≥50K 爆燃（最高档）
     static let warmRateThreshold: Int64 = 4_000
@@ -446,39 +367,28 @@ final class AppModel: ObservableObject {
     static let infernoRateThreshold: Int64 = 30_000
     static let blastRateThreshold: Int64 = 50_000
 
-    enum FlameTier {
+    enum FlameTier: String {
         case calm, warm, hot, inferno, blast
 
-        var period: TimeInterval {
+        var layout: FlameLayout {
             switch self {
-            case .calm: return 2.65
-            case .warm: return 1.72
-            case .hot: return 1.12
-            case .inferno: return 1.08
-            case .blast: return 1.48
+            case .calm, .warm: return FlameLayout(columns: 20, rows: 18, period: 6, step: 2, border: 0)
+            case .hot, .inferno: return FlameLayout(columns: 20, rows: 18, period: 6, step: 1, border: 0)
+            case .blast: return FlameLayout(columns: 9, rows: 5, period: 1.48, step: 1, border: 1)
             }
         }
     }
 
     var flameTier: FlameTier {
         // 诊断：TOKENMETER_FLAME_TIER=calm|warm|hot|inferno|blast 强制档位
-        switch Self.forcedFlameTier {
-        case "calm": return .calm
-        case "warm": return .warm
-        case "hot": return .hot
-        case "inferno": return .inferno
-        case "blast": return .blast
-        default: break
-        }
+        if let forced = Self.forcedFlameTier.flatMap(FlameTier.init(rawValue:)) { return forced }
         let rate = burnRate ?? 0
         if rate >= Self.blastRateThreshold { return .blast }
         if rate >= Self.infernoRateThreshold { return .inferno }
         if rate >= Self.intenseRateThreshold { return .hot }
         if rate >= Self.warmRateThreshold { return .warm }
-        // 有 agent 在跑但速率还没算出来（首 10~30 秒）时，也要给个会动的档位，
-        // 否则火苗停在 calm 的慢速帧上，看起来像卡住了
-        if isBurning { return .warm }
-        return .calm
+        // 启动时暂无有效采样，沿用微旺。测得 1…3999 tokens/s 后回到平稳。
+        return isBurning && rate == 0 ? .warm : .calm
     }
 
     /// 火苗点尺寸随速率连续变化（12 → 23pt，对数压缩让低速也有变化）
@@ -506,31 +416,22 @@ final class AppModel: ObservableObject {
         return min(23, 12 + 10 * t + 2 * CGFloat(ramp) + 1.5 * CGFloat(ramp2))
     }
 
-    var currentFlameFrames: [NSImage] {
-        flameFrames(for: flamePointSize)
-    }
-
-    func flameFrames(for pointSize: CGFloat) -> [NSImage] {
+    func flameSheet(for pointSize: CGFloat) -> FlameSheet? {
         let big = pointSize >= 18
         switch flameTier {
         case .blast:
-            let set = big && !Self.flameFramesBlastBig.isEmpty ? Self.flameFramesBlastBig : Self.flameFramesBlast
-            return set.isEmpty ? Self.flameFramesInferno : set
+            return (big ? Self.blastBigSheet : nil) ?? Self.blastSheet ?? Self.infernoSheet
         case .inferno:
-            let set = big && !Self.flameFramesInfernoBig.isEmpty ? Self.flameFramesInfernoBig : Self.flameFramesInferno
-            return set.isEmpty ? Self.flameFramesIntense : set
-        case .hot:
-            let set = big && !Self.flameFramesIntenseBig.isEmpty ? Self.flameFramesIntenseBig : Self.flameFramesIntense
-            return set.isEmpty ? Self.flameFrames : set
-        case .warm:
-            return Self.flameFramesWarm.isEmpty ? Self.flameFrames : Self.flameFramesWarm
-        case .calm:
-            return Self.flameFrames
+            return (big ? Self.infernoBigSheet : nil) ?? Self.infernoSheet ?? Self.hotSheet
+        case .hot: return Self.hotSheet ?? Self.calmSheet
+        case .warm: return Self.warmSheet ?? Self.calmSheet
+        case .calm: return Self.calmSheet
         }
     }
 
-    /// 三处火焰共享一个相位，动画帧只通知图标视图。
-    let flame = FlameTicker()
+    /// 正常使用由 Core Animation 播放。保留诊断用的时钟覆盖和旧菜单栏路径。
+    static let oldBarFlame = ProcessInfo.processInfo.environment["TOKENMETER_OLD_BARFLAME"] != nil
+    let flame = FlameTicker(automatic: heartbeatOverride == nil && !oldBarFlame)
     private var lastHeartbeat: TimeInterval = 0
 
     private var timer: Timer?
@@ -619,20 +520,25 @@ final class AppModel: ObservableObject {
     }
 
     private func updateFlameTimer() {
+        guard flame.animationStart == nil else { return }
         guard isBurning else {
             flameTimer?.invalidate()
             flameTimer = nil
             return
         }
-        guard flameTimer == nil else { return }
-        let interval = Self.heartbeatOverride ?? (1 / Self.flameFPS)
-        lastHeartbeat = ProcessInfo.processInfo.systemUptime
+        // 手动时钟可能冻结，切档时也要按当前时刻立即换算为新图集的帧号。
+        let layout = flameTier.layout
+        flame.advance(elapsed: 0, layout: layout)
+        let interval = Self.heartbeatOverride ?? (1 / layout.preferredFPS)
+        guard flameTimer?.timeInterval != interval else { return }
+        // 换挡只改变采样频率，沿用上次心跳，避免从头播放或吞掉一段时间。
+        if flameTimer == nil { lastHeartbeat = ProcessInfo.processInfo.systemUptime }
+        flameTimer?.invalidate()
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                self.flame.advance(elapsed: now - self.lastHeartbeat, period: self.flameTier.period,
-                                   count: self.currentFlameFrames.count)
+                self.flame.advance(elapsed: now - self.lastHeartbeat, layout: self.flameTier.layout)
                 self.lastHeartbeat = now
             }
         }
