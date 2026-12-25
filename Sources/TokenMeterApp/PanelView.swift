@@ -170,6 +170,7 @@ struct PanelView: View {
                         }
                         summaryCards(s)
                         deltaNotes(s)
+                        quotaSection()
                         toolsSection(s)
                         modelsSection(s)
                         projectsSection(s)
@@ -467,6 +468,110 @@ struct PanelView: View {
             return totalCost > 0 ? cost / totalCost : 0
         }
         return dispShare(counts, total: totalTokens)
+    }
+
+    // MARK: 订阅额度（Codex / Antigravity）
+
+    private func quotaSection() -> some View {
+        let providers = model.quota.providers
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                collapsibleTitle(L10n.t("订阅额度"), key: "quota", fill: false)
+                if model.quota.refreshing {
+                    ProgressView().controlSize(.mini).scaleEffect(0.55)
+                }
+                Spacer()
+            }
+            .help(L10n.t("用本机已登录的订阅账号向官方接口查询剩余额度；只显示结果，不保存登录凭据。"))
+            if !isCollapsed("quota") {
+                if providers.isEmpty {
+                    Text(model.quota.refreshing ? L10n.t("正在读取订阅额度…") : L10n.t("未检测到已登录的订阅账号（Codex / Antigravity）"))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(providers) { p in quotaCard(p) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func quotaCard(_ p: ProviderQuota) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: p.providerID == SubscriptionQuota.codexProviderID
+                        ? "chevron.left.forwardslash.chevron.right" : "sparkle")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(model.theme.primary)
+                Text(p.displayName).font(.callout.weight(.semibold))
+                if let plan = p.plan {
+                    Text(plan).font(.system(size: 9, weight: .medium))
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill(model.theme.primary.opacity(0.16)))
+                        .foregroundStyle(model.theme.primary)
+                }
+                Spacer()
+                Text(QuotaText.updatedText(p.updatedAt))
+                    .font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
+            }
+            if p.status == .ok, !p.groups.isEmpty {
+                ForEach(p.groups) { g in
+                    if p.groups.count > 1 {
+                        Text(QuotaText.groupTitle(g)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .padding(.top, 1)
+                            .help(g.note ?? "")
+                    }
+                    ForEach(g.windows) { w in
+                        quotaWindowRow(w)
+                    }
+                }
+            } else {
+                Text(p.status == .ok ? L10n.t("订阅接口没有返回额度窗口")
+                                     : L10n.t(p.message ?? "暂时无法读取额度"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let warning = p.warning {
+                Text(L10n.t("刷新失败，显示上次结果：") + L10n.t(warning))
+                    .font(.caption2).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.055)))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+    }
+
+    private func quotaWindowRow(_ w: QuotaWindow) -> some View {
+        let remaining = w.remainingPercent
+        let frac = max(0, min(1, (remaining ?? 0) / 100))
+        let low = remaining.map { $0 <= 10 } ?? false
+        let warn = remaining.map { $0 <= 30 } ?? false
+        let tint: Color = remaining == nil ? .secondary : (low ? .red : (warn ? .orange : model.theme.primary))
+        let reset = QuotaText.resetLine(w.resetAt, remaining: remaining)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(QuotaText.windowTitle(w)).font(.caption).foregroundStyle(.secondary)
+                    .frame(width: 72, alignment: .leading).lineLimit(1)
+                if remaining != nil {
+                    bar(share: frac, color: tint)
+                } else {
+                    Spacer(minLength: 0)
+                }
+                Text(QuotaText.remainingText(remaining))
+                    .font(.caption.weight(.medium)).monospacedDigit()
+                    .foregroundStyle(low ? Color.red : (remaining == nil ? Color.secondary : Color.primary))
+                    .frame(width: 72, alignment: .trailing).lineLimit(1)
+            }
+            HStack(spacing: 4) {
+                Image(systemName: "clock").font(.system(size: 8))
+                Text(reset).font(.caption2).foregroundStyle(warn ? Color.orange : Color.secondary.opacity(0.85))
+                    .monospacedDigit().lineLimit(1)
+            }
+            .padding(.leading, 80)
+        }
+        .help(QuotaText.help(window: w, resetLine: reset))
+        .accessibilityElement(children: .combine)
     }
 
     private func toolsSection(_ s: Summary) -> some View {
@@ -809,7 +914,10 @@ struct PanelView: View {
                 Text(m).font(.caption2).foregroundStyle(.secondary)
             }
             Spacer()
-            Button(L10n.t("刷新")) { model.refresh() }
+            Button(L10n.t("刷新")) {
+                model.refresh()
+                model.quota.refreshNow()
+            }
                 .buttonStyle(.borderless)
                 .keyboardShortcut("r", modifiers: .command)
             Button(L10n.t("导出")) {

@@ -147,6 +147,11 @@ func pad(_ s: String, _ w: Int) -> String {
 }
 
 let opts = parseArgs(Array(CommandLine.arguments.dropFirst()))
+if opts.command == "quota" {
+    let quotas = SubscriptionQuota.fetchAll()
+    if opts.json { printJSON(quotas) } else { printQuota(quotas) }
+    exit(0)
+}
 let scope = UsageScope(tool: opts.selection.tool, project: opts.selection.project, includeCache: !opts.excludeCache)
 if opts.selection.deep && (opts.command != "verify" || opts.noCache) {
     FileHandle.standardError.write(Data("--deep 仅用于 verify，且需要读取已有缓存\n".utf8))
@@ -170,6 +175,7 @@ if opts.command == "help" {
       tokenmeter top [--limit N] [--range R]  排行：模型 / 项目 / 工具
       tokenmeter insights [-r R] [-n N]       费用增减归因与缓存净节省
       tokenmeter sessions [-r R] [-n N]       可识别的会话排行，默认按费用
+      tokenmeter quota [--json]               订阅额度：Codex / Antigravity 的剩余额度与重置时间
       tokenmeter export [--out 文件.csv]      导出明细 CSV（默认输出到 stdout）
       tokenmeter watch [--interval 秒]        实时刷新（Ctrl-C 退出）
       tokenmeter verify [--deep] [-n N]       数据体检，深度模式只读重算最近静置的 Codex / DSH 文件

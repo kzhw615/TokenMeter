@@ -9,8 +9,8 @@ import TokenMeterCore
 /// 两阶段刷新时还会闪成不完整的数据。把最终 Summary 也缓存之后：
 ///   启动 → 立刻用上次结果渲染 → 后台照常刷新 → 有变化再替换
 enum SummaryCache {
-    // v2 可能是近期文件的部分结果，不能作为历史依据。文件级扫描缓存独立保留。
-    private static let schemaVersion = 3
+    // v4 只在 all 存一份共享历史。兼容 v3 的七份完整历史，不接受 v2 的部分结果。
+    private static let schemaVersion = 4
     static let queue = DispatchQueue(label: "local.tokenmeter.summary-save", qos: .utility)
     private static var url: URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
@@ -34,17 +34,23 @@ enum SummaryCache {
     private static let maxAge: TimeInterval = 24 * 3600
 
     static func save(_ summaries: [RangeKind: Summary], at date: Date = Date(), pricing: PricingTable = .load()) {
-        guard RangeKind.allCases.allSatisfy({
-            guard let s = summaries[$0] else { return false }
-            return s.calendarDays != nil && !s.sourceStatuses.contains(where: \.hasReadFailure)
-        }) else { return }
-        var map: [String: Summary] = [:]
-        for (k, v) in summaries { map[k.rawValue] = v }
-        let payload = Payload(version: schemaVersion, savedAt: date, timeZone: TimeZone.current.identifier,
-                              prices: pricing.prices, summaries: map)
-        // 编码 + 写盘放到后台：1.3MB 的 JSON 编码在主线程会造成可感知的卡顿
+        guard let all = summaries[.all], all.hasFullHistory else { return }
         let target = url
+        let zone = TimeZone.current.identifier
         queue.async {
+            // 只修改快照的值副本。不同范围独有的 days、小时、环比和预测仍各自保存。
+            var map: [String: Summary] = [:]
+            for range in RangeKind.allCases {
+                guard var value = summaries[range], value.range == range,
+                      !value.sourceStatuses.contains(where: \.hasReadFailure) else { return }
+                if range != .all {
+                    guard value.hasSameHistory(as: all) else { return }
+                    value.setHistory(from: nil)
+                }
+                map[range.rawValue] = value
+            }
+            let payload = Payload(version: schemaVersion, savedAt: date, timeZone: zone,
+                                  prices: pricing.prices, summaries: map)
             let enc = JSONEncoder()
             enc.dateEncodingStrategy = .iso8601
             guard let data = try? enc.encode(payload) else { return }
@@ -57,17 +63,21 @@ enum SummaryCache {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         guard let payload = try? dec.decode(Payload.self, from: data),
-              payload.version == schemaVersion,
+              payload.version == schemaVersion || payload.version == 3,
               payload.prices == pricing.prices,
               payload.timeZone == TimeZone.current.identifier,
               payload.savedAt <= now,
               Calendar.current.isDate(payload.savedAt, inSameDayAs: now),
-              now.timeIntervalSince(payload.savedAt) < maxAge else { return nil }
+              now.timeIntervalSince(payload.savedAt) < maxAge,
+              let all = payload.summaries[RangeKind.all.rawValue], all.hasFullHistory else { return nil }
         var out: [RangeKind: Summary] = [:]
-        for (k, v) in payload.summaries {
-            if let r = RangeKind(rawValue: k) { out[r] = v }
+        for range in RangeKind.allCases {
+            guard var value = payload.summaries[range.rawValue], value.range == range,
+                  !value.sourceStatuses.contains(where: \.hasReadFailure) else { return nil }
+            if payload.version == schemaVersion && range != .all { value.setHistory(from: all) }
+            guard value.hasFullHistory else { return nil }
+            out[range] = value
         }
-        guard RangeKind.allCases.allSatisfy({ out[$0]?.calendarDays != nil }) else { return nil }
         return (out, payload.savedAt)
     }
 
@@ -99,6 +109,30 @@ enum SummaryCache {
                 }
             }
         }
+    }
+}
+
+// Aggregator.summarizeAll 让各范围共享这些数组。Swift 数组赋值保留写时复制。
+private extension Summary {
+    var hasFullHistory: Bool {
+        trendDays != nil && trendByTool != nil && trendByModel != nil &&
+        calendarDays != nil && calendarByTool != nil && calendarByModel != nil && habitGrid != nil
+    }
+
+    func hasSameHistory(as other: Summary) -> Bool {
+        trendDays == other.trendDays && trendByTool == other.trendByTool && trendByModel == other.trendByModel &&
+        calendarDays == other.calendarDays && calendarByTool == other.calendarByTool &&
+        calendarByModel == other.calendarByModel && habitGrid == other.habitGrid
+    }
+
+    mutating func setHistory(from other: Summary?) {
+        trendDays = other?.trendDays
+        trendByTool = other?.trendByTool
+        trendByModel = other?.trendByModel
+        calendarDays = other?.calendarDays
+        calendarByTool = other?.calendarByTool
+        calendarByModel = other?.calendarByModel
+        habitGrid = other?.habitGrid
     }
 }
 #endif

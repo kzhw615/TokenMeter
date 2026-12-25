@@ -352,6 +352,7 @@ final class SideDockController: ObservableObject {
         detail?.center()
         detail?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        model.quota.refreshIfStale()
     }
 }
 

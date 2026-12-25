@@ -65,3 +65,70 @@ func printSessions(_ result: SessionRanking) {
         print("含无法归属到单次会话的用量 · \(result.unattributedTools.joined(separator: "、"))")
     }
 }
+
+
+// MARK: - 订阅额度（tokenmeter quota）
+
+/// 终端里的订阅额度：每个服务列出套餐、各窗口剩余百分比与本地重置时间。
+func printQuota(_ providers: [ProviderQuota]) {
+    let now = Date()
+    let df = DateFormatter()
+    df.locale = Locale(identifier: "zh_CN")
+    df.dateFormat = "MM-dd HH:mm"
+    for p in providers {
+        let plan = p.plan.map { "（\($0)）" } ?? ""
+        print("\(p.displayName)\(plan)")
+        if p.status == .ok, !p.groups.isEmpty {
+            for g in p.groups {
+                if p.groups.count > 1 { print("  \(g.title)") }
+                for w in g.windows {
+                    var bits: [String] = []
+                    if let r = w.remainingPercent {
+                        var s = "剩余 \(Int(r.rounded()))%"
+                        if let u = w.usedPercent { s += "（已用 \(Int(u.rounded()))%）" }
+                        bits.append(s)
+                    }
+                    if let reset = w.resetAt {
+                        if reset <= now { bits.append("已到重置时间") }
+                        else { bits.append("重置 \(df.string(from: reset))（\(relativeQuotaTime(reset.timeIntervalSince(now)))后）") }
+                    } else if let r = w.remainingPercent, r >= 99.5 {
+                        bits.append("尚未使用")
+                    } else {
+                        bits.append("重置时间未知")
+                    }
+                    let label = quotaWindowLabel(w)
+                    let indent = p.groups.count > 1 ? "    " : "  "
+                    print("\(indent)\(pad(label, 14)) \(bits.joined(separator: " · "))")
+                }
+            }
+        } else if p.status == .ok {
+            print("  订阅接口没有返回额度窗口")
+        } else {
+            print("  \(p.message ?? "暂时无法读取额度")")
+        }
+        if let warning = p.warning { print("  ⚠︎ \(warning)") }
+    }
+}
+
+private func quotaWindowLabel(_ w: QuotaWindow) -> String {
+    switch w.kind {
+    case .weekly: return "每周额度"
+    case .fiveHour: return "5 小时额度"
+    case .daily: return "每日额度"
+    case .hourly: return "每小时额度"
+    case .other:
+        guard let m = w.windowMinutes, m > 0 else { return "额度" }
+        if m % 1440 == 0 { return "\(m / 1440) 天额度" }
+        if m % 60 == 0 { return "\(m / 60) 小时额度" }
+        return "\(m) 分钟额度"
+    }
+}
+
+private func relativeQuotaTime(_ seconds: TimeInterval) -> String {
+    let total = max(0, Int(seconds.rounded()))
+    if total < 60 { return "不到 1 分钟" }
+    let days = total / 86400, hours = (total % 86400) / 3600, mins = (total % 3600) / 60
+    if days > 0 { return "\(days) 天 \(hours) 小时" }
+    if hours > 0 { return "\(hours) 小时 \(mins) 分钟" }
+    return "\(mins) 分钟"
+}

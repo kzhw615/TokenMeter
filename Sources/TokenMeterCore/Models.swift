@@ -296,14 +296,14 @@ public struct ModelStat: Codable, Sendable {
     public var tools: [String]
 }
 
-public struct DayStat: Codable, Sendable {
+public struct DayStat: Codable, Sendable, Equatable {
     public var day: String
     public var counts: TokenCounts
     public var cost: Double
 }
 
 /// 堆叠柱的一段：某天某个工具（或模型）的用量
-public struct StackPart: Codable, Sendable {
+public struct StackPart: Codable, Sendable, Equatable {
     public var name: String
     public var counts: TokenCounts
     public var cost: Double
@@ -315,7 +315,7 @@ public struct StackPart: Codable, Sendable {
 }
 
 /// 一天的堆叠构成（parts 已按用量降序）
-public struct DayStack: Codable, Sendable {
+public struct DayStack: Codable, Sendable, Equatable {
     public var day: String
     public var parts: [StackPart]
     public init(day: String, parts: [StackPart]) {

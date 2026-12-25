@@ -3,6 +3,7 @@ import SwiftUI
 import Darwin
 import AppKit
 import ServiceManagement
+import Combine
 @preconcurrency import TokenMeterCore
 
 @MainActor
@@ -461,11 +462,19 @@ final class AppModel: ObservableObject {
     private var lastFileTotal: Int = 0
 
     let startServices: Bool
+    /// 订阅额度（Codex / Antigravity）：后台低频查询官方额度并缓存，不保存登录凭据
+    let quota = QuotaStore()
+    private var quotaObservation: AnyCancellable?
 
     init(startServices: Bool = true) {
         self.startServices = startServices
         guard startServices else { return }
         loadHarnessIcons()   // 图标随包内置/系统图标，启动即可用，避免坞上出现字母占位
+        // 嵌套 ObservableObject 的变更转发给 AppModel，面板才能随额度到达而刷新
+        quotaObservation = quota.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        quota.start()
         // 先把上次的汇总结果贴上去：面板立刻有数据，不必等本次扫描
         if let cached = SummaryCache.load(pricing: lastPricing) {
             summariesByRange = cached.summaries
@@ -831,8 +840,22 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 字典生成的分桶顺序不固定。文件有变化时，签名只作初筛，还要逐桶核对内容和重复次数。
+    nonisolated static func sameUsage(_ lhs: [UsageBucket], _ rhs: [UsageBucket]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        if lhs == rhs { return true }
+        var remaining = [UsageBucket: Int](minimumCapacity: lhs.count)
+        for bucket in lhs { remaining[bucket, default: 0] += 1 }
+        for bucket in rhs {
+            guard let count = remaining[bucket], count > 0 else { return false }
+            remaining[bucket] = count - 1
+        }
+        return true
+    }
+
     func refresh() {
         if ProcessInfo.processInfo.environment["TOKENMETER_NO_SCAN"] != nil { return }
+        quota.refreshIfStale()
         debouncedRefresh?.cancel()
         debouncedRefresh = nil
         guard !scanning else {
@@ -850,6 +873,7 @@ final class AppModel: ObservableObject {
         scanProgress = progress
         lastRefreshAt = Date()
         let previous = refreshKey
+        let previousBuckets = lastBuckets
         let needsPreview = summariesByRange.isEmpty
         let shouldPrune = lastRefreshAt.timeIntervalSince(lastPruneAt) > 3600
         let english = L10n.isEnglish
@@ -883,7 +907,9 @@ final class AppModel: ObservableObject {
                                  hour: Calendar.current.dateInterval(of: .hour, for: now)?.start,
                                  zone: zone, english: english)
             let complete = !scanned.statuses.contains(where: \.hasReadFailure)
-            let unchanged = complete && !cache.dirty && key == previous
+            let matchingKey = complete && key == previous
+            let unchanged = matchingKey && !cache.dirty
+            // 任务状态等元数据写入也会推进日志偏移。仍需保存扫描缓存并刷新会话归属。
             let sessions = unchanged ? nil : SessionIndex(cache: cache)
             // 保存走后台任务，文件级变化与内存结果是否需要更新分开处理。
             if cache.dirty { cache.save() }
@@ -897,9 +923,16 @@ final class AppModel: ObservableObject {
                 FileHandle.standardError.write(Data(String(format: "DBG scan %.3fs unchanged=%d\n",
                     Date().timeIntervalSince(t0), unchanged ? 1 : 0).utf8))
             }
-            if unchanged {
+            if matchingKey && (unchanged || Self.sameUsage(previousBuckets, scanned.buckets)) {
                 await MainActor.run {
-                    self.updateRate(todayTotal: self.summariesByRange[.today]?.counts.total ?? 0, at: now)
+                    if !concurrentWrite, self.refreshKey == previous, L10n.isEnglish == english,
+                       Calendar.current.isDateInToday(now), zone == TimeZone.current.identifier {
+                        if let sessions { self.lastSessions = sessions }
+                        self.refreshKey = savedKey
+                        self.updateRate(todayTotal: self.summariesByRange[.today]?.counts.total ?? 0, at: now)
+                    } else {
+                        self.refreshRequested = true
+                    }
                     self.finishRefresh(now, pruned: shouldPrune)
                 }
                 return
