@@ -228,7 +228,24 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(table.price(for: "qwen4-max")?.output, 4.5)
         XCTAssertEqual(table.price(for: "gemini-4-argon")?.input, 4.0)
         XCTAssertEqual(table.price(for: "gemini-4-neon")?.input, 3.0)
-        XCTAssertEqual(table.price(for: "gemini-4-hydrogen")?.input, 2.0)
+        XCTAssertEqual(table.price(for: "gemini-4-hydrogen")?.input, 1.5)
+        XCTAssertEqual(table.price(for: "gemini-4-hydrogen")?.output, 7.5)
+        // 2026-12-18 新发布 Gemini Helium：官方标准价 1.5 / 7.5，隐式缓存读 0.075
+        let helium = table.price(for: "gemini-helium")
+        XCTAssertEqual(helium?.input, 1.5)
+        XCTAssertEqual(helium?.output, 7.5)
+        XCTAssertEqual(helium?.cacheRead, 0.075)
+        XCTAssertEqual(helium?.cacheWrite, 1.5)
+        XCTAssertEqual(table.price(for: "gemini-helium-high")?.input, 1.5, "带思考档位后缀也要命中 Helium")
+        XCTAssertEqual(table.price(for: "gemini-4-helium")?.input, 1.5, "别名 gemini-4-helium 同样命中")
+        XCTAssertEqual(table.price(for: "gemini-4-helium-xhigh")?.output, 7.5)
+        XCTAssertEqual(table.price(for: "gemini-4-carbon")?.input, 4.0, "Carbon 自 12-01 起为 4/20")
+        XCTAssertEqual(table.price(for: "gemini-4-carbon")?.output, 20.0)
+        // 1M 输入 + 1M 输出 + 1M 缓存读 = 1.5 + 7.5 + 0.075
+        let heliumCost = table.cost(for: TokenCounts(input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000),
+                                    model: "gemini-helium")
+        XCTAssertEqual(heliumCost, 9.075, accuracy: 0.001)
+        XCTAssertFalse(helium?.isFallbackEstimate ?? true, "Helium 是官方价而非家族估算")
 
         let smallFallback = bucket(500_000, model: "minimax-m99-unknown")
         XCTAssertTrue(DataCheck.pricingIssues(buckets: [smallFallback], pricing: table).isEmpty,

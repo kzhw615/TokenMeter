@@ -147,7 +147,7 @@ public struct PricingTable: Codable, Sendable {
 
     /// 内置默认表 + 用户覆盖（~/Library/Application Support/TokenMeter/pricing.json）
     /// 内置价目版本号：更新内置表时递增，用于把旧的自动生成模板升级到新价目
-    public static let builtinVersion = 13   // v13: 补 12 月 minimax-m4 / qwen4-max / gemini-4-neon & hydrogen，更新 argon 常规价
+    public static let builtinVersion = 14   // v14: 同步 Gemini 4 官方标准价：补 gemini-helium / gemini-4-helium，修正 hydrogen(1.5/7.5) 与 carbon(4/20)
 
     private static let legacyPatterns: Set<String> = ["auto-gpt-6-1-sol"]
 
@@ -340,8 +340,10 @@ public struct PricingTable: Codable, Sendable {
         // ── Google Gemini ─────────────────────────────────────────
         .init(pattern: "gemini-4-argon", input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4),
         .init(pattern: "gemini-4-neon", input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3),
-        .init(pattern: "gemini-4-hydrogen", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2),
-        .init(pattern: "gemini-4-carbon", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2),
+        .init(pattern: "gemini-4-hydrogen", input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5),
+        .init(pattern: "gemini-helium", input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5),
+        .init(pattern: "gemini-4-helium", input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5),
+        .init(pattern: "gemini-4-carbon", input: 4, output: 20, cacheRead: 0.2, cacheWrite: 4),
         .init(pattern: "gemini-4", input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2, note: "estimate: 家族兜底"),
         .init(pattern: "gemini-3.8-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75),
         .init(pattern: "gemini-3.7-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75),

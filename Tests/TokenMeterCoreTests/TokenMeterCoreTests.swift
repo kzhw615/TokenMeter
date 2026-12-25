@@ -588,7 +588,8 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(table.price(for: "mimo-v2.6-pro-ultraspeed")?.input, 4.35)
         XCTAssertEqual(table.price(for: "claude-sonnet-5-5")?.cacheRead, 0.1)
         XCTAssertEqual(table.price(for: "claude-sonnet-5")?.cacheRead, 0.2)
-        XCTAssertEqual(table.price(for: "gemini-4-carbon")?.input, 2)
+        XCTAssertEqual(table.price(for: "gemini-4-carbon")?.input, 4)
+        XCTAssertEqual(table.price(for: "gemini-helium")?.input, 1.5)
     }
 
     /// 家族兜底能覆盖未单列型号
