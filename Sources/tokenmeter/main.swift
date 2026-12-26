@@ -175,7 +175,7 @@ if opts.command == "help" {
       tokenmeter top [--limit N] [--range R]  排行：模型 / 项目 / 工具
       tokenmeter insights [-r R] [-n N]       费用增减归因与缓存净节省
       tokenmeter sessions [-r R] [-n N]       可识别的会话排行，默认按费用
-      tokenmeter quota [--json]               订阅额度：Codex / Antigravity 的剩余额度与重置时间
+      tokenmeter quota [--json]               订阅额度：Codex / Antigravity / OpenCode Go 的剩余额度与重置时间
       tokenmeter export [--out 文件.csv]      导出明细 CSV（默认输出到 stdout）
       tokenmeter watch [--interval 秒]        实时刷新（Ctrl-C 退出）
       tokenmeter verify [--deep] [-n N]       数据体检，深度模式只读重算最近静置的 Codex / DSH 文件

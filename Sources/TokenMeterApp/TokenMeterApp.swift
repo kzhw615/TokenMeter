@@ -462,7 +462,7 @@ final class AppModel: ObservableObject {
     private var lastFileTotal: Int = 0
 
     let startServices: Bool
-    /// 订阅额度（Codex / Antigravity）：后台低频查询官方额度并缓存，不保存登录凭据
+    /// 订阅额度：后台低频查询官方额度并缓存，不保存登录凭据
     let quota = QuotaStore()
     private var quotaObservation: AnyCancellable?
 

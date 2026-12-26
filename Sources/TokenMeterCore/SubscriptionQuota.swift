@@ -4,7 +4,7 @@ import Darwin
 
 /// 订阅型 Agent 的额度窗口类型（周 / 5 小时 / 日 / 小时等）。
 public enum QuotaWindowKind: String, Codable, Sendable {
-    case fiveHour, weekly, daily, hourly, other
+    case fiveHour, weekly, monthly, daily, hourly, other
 }
 
 /// 一个额度窗口：剩余百分比、已用百分比、重置时间。
@@ -46,7 +46,7 @@ public enum QuotaStatus: String, Codable, Sendable {
     case ok, needsLogin, unavailable, failed
 }
 
-/// 某个订阅服务（Codex / Antigravity）的额度快照。
+/// 单个订阅服务的额度快照。
 /// 仅保存展示所需的额度结果，不保存任何 token、邮箱或账号标识。
 public struct ProviderQuota: Codable, Sendable, Equatable, Identifiable {
     public var id: String { providerID }
@@ -79,12 +79,14 @@ public struct ProviderQuota: Codable, Sendable, Equatable, Identifiable {
 ///   `GET https://chatgpt.com/backend-api/wham/usage`（只带 Bearer / account id，不落盘）。
 /// - **Antigravity**：后台调用官方 CLI `agy usage --json` 并解析分组（Gemini / Claude 与 GPT 的
 ///   周额度与 5 小时额度）。`agy` 自己负责 OAuth 与刷新；查询约 10 秒，应低频后台调用并缓存。
+/// - **OpenCode Go**：通过官方 CLI 获取当前工作区的 5 小时、每周和每月额度。
 /// 所有查询都只发生在用户本机，结果不包含登录凭据。
 public enum SubscriptionQuota {
     public static let codexProviderID = "codex"
     public static let antigravityProviderID = "antigravity"
+    public static let openCodeGoProviderID = "opencode-go"
     /// 面板与 CLI 的展示顺序
-    public static let providerOrder = [codexProviderID, antigravityProviderID]
+    public static let providerOrder = [codexProviderID, antigravityProviderID, openCodeGoProviderID]
     static let codexUsageURL = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
 
     // MARK: - Codex
@@ -394,9 +396,18 @@ public enum SubscriptionQuota {
 
     // MARK: - 汇总
 
-    /// 同步查询所有订阅额度（CLI 用）。App 内应分别后台调用并缓存。
+    /// App 在后台分开查询，CLI 按相同的来源和顺序汇总。
+    public static func fetch(_ id: String, now: Date = Date()) -> ProviderQuota {
+        switch id {
+        case codexProviderID: return fetchCodex(now: now)
+        case antigravityProviderID: return fetchAntigravity(now: now)
+        case openCodeGoProviderID: return fetchOpenCodeGo(now: now)
+        default: return ProviderQuota(providerID: id, displayName: id, status: .unavailable, updatedAt: now)
+        }
+    }
+
     public static func fetchAll(now: Date = Date()) -> [ProviderQuota] {
-        [fetchCodex(now: now), fetchAntigravity(now: now)]
+        providerOrder.map { fetch($0, now: now) }
     }
 
     // MARK: - 同步 HTTP

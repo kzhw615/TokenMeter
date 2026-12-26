@@ -470,7 +470,7 @@ struct PanelView: View {
         return dispShare(counts, total: totalTokens)
     }
 
-    // MARK: 订阅额度（Codex / Antigravity）
+    // MARK: 订阅额度
 
     private func quotaSection() -> some View {
         let providers = model.quota.providers
@@ -485,7 +485,7 @@ struct PanelView: View {
             .help(L10n.t("用本机已登录的订阅账号向官方接口查询剩余额度；只显示结果，不保存登录凭据。"))
             if !isCollapsed("quota") {
                 if providers.isEmpty {
-                    Text(model.quota.refreshing ? L10n.t("正在读取订阅额度…") : L10n.t("未检测到已登录的订阅账号（Codex / Antigravity）"))
+                    Text(model.quota.refreshing ? L10n.t("正在读取订阅额度…") : L10n.t("未检测到已登录的订阅账号"))
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
@@ -496,11 +496,18 @@ struct PanelView: View {
         }
     }
 
+    private func quotaIcon(_ id: String) -> String {
+        switch id {
+        case SubscriptionQuota.codexProviderID: return "chevron.left.forwardslash.chevron.right"
+        case SubscriptionQuota.openCodeGoProviderID: return "terminal"
+        default: return "sparkle"
+        }
+    }
+
     private func quotaCard(_ p: ProviderQuota) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Image(systemName: p.providerID == SubscriptionQuota.codexProviderID
-                        ? "chevron.left.forwardslash.chevron.right" : "sparkle")
+                Image(systemName: quotaIcon(p.providerID))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(model.theme.primary)
                 Text(p.displayName).font(.callout.weight(.semibold))

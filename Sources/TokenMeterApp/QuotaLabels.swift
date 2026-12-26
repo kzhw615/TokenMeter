@@ -15,6 +15,7 @@ enum QuotaText {
     static func windowTitle(_ w: QuotaWindow) -> String {
         switch w.kind {
         case .weekly: return L10n.t("每周额度")
+        case .monthly: return L10n.t("每月额度")
         case .fiveHour: return L10n.t("5 小时额度")
         case .daily: return L10n.t("每日额度")
         case .hourly: return L10n.t("每小时额度")
@@ -31,10 +32,15 @@ enum QuotaText {
         }
     }
 
+    private static func percentage(_ p: Double) -> String {
+        if p > 0 && p < 1 { return "<1%" }
+        if p > 99 && p < 100 { return ">99%" }
+        return "\(Int(p.rounded()))%"
+    }
+
     static func remainingText(_ percent: Double?) -> String {
-        guard let p = percent else { return L10n.t("额度未知") }
-        if L10n.isEnglish { return "\(Int(p.rounded()))% left" }
-        return "剩余 \(Int(p.rounded()))%"
+        guard let p = percent, p.isFinite else { return L10n.t("额度未知") }
+        return L10n.isEnglish ? "\(percentage(p)) left" : "剩余 \(percentage(p))"
     }
 
     private static func dateFormatter(now: Date, reset: Date) -> DateFormatter {
@@ -48,15 +54,21 @@ enum QuotaText {
     }
 
     /// 重置行的文字：日期 + 本地时间 + 相对倒计时；没有重置时间时按是否用满区分「尚未使用 / 未知」。
-    static func resetLine(_ resetAt: Date?, remaining: Double?, now: Date = Date()) -> String {
+    enum Countdown { case minutes, live, absoluteOnly }
+
+    static func resetLine(_ resetAt: Date?, remaining: Double?, now: Date = Date(), countdown: Countdown = .minutes) -> String {
         if let reset = resetAt {
             if reset <= now { return L10n.t("已到重置时间，等待刷新") }
             let ds = dateFormatter(now: now, reset: reset).string(from: reset)
-            let rel = relativeDuration(reset.timeIntervalSince(now))
+            if countdown == .absoluteOnly { return (L10n.isEnglish ? "Resets " : "重置 ") + ds }
+            let seconds = reset.timeIntervalSince(now)
+            let rel = countdown == .live && seconds < 60
+                ? "\(Int(ceil(seconds)))" + (L10n.isEnglish ? "s" : " 秒")
+                : relativeDuration(seconds)
             if L10n.isEnglish { return "Resets \(ds) · in \(rel)" }
             return "重置 \(ds) · \(rel)后"
         }
-        if let r = remaining, r >= 99.5 { return L10n.t("尚未使用") }
+        if remaining == 100 { return L10n.t("尚未使用") }
         return L10n.t("重置时间未知")
     }
 
@@ -76,7 +88,10 @@ enum QuotaText {
         return "\(mins) 分钟"
     }
 
-    static func updatedText(_ date: Date) -> String {
+    static func updatedText(_ date: Date, now: Date = Date()) -> String {
+        if !Calendar.current.isDate(date, inSameDayAs: now) {
+            return L10n.t("更新于") + " " + dateFormatter(now: now, reset: date).string(from: date)
+        }
         let f = DateFormatter()
         f.locale = Locale.current
         f.timeZone = .current
@@ -88,9 +103,9 @@ enum QuotaText {
     static func help(window: QuotaWindow, resetLine: String, now: Date = Date()) -> String {
         var parts: [String] = [windowTitle(window)]
         if let r = window.remainingPercent {
-            parts.append(L10n.t("剩余") + " \(Int(r.rounded()))%")
+            parts.append(L10n.t("剩余") + " " + percentage(r))
             if let u = window.usedPercent {
-                parts.append(L10n.t("已用") + " \(Int(u.rounded()))%")
+                parts.append(L10n.t("已用") + " " + percentage(u))
             }
         }
         if let reset = window.resetAt {

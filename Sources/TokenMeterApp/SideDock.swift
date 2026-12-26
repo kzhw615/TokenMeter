@@ -90,7 +90,18 @@ struct BarFlareShape: Shape {
 
 /// 悬浮坞面板：右键菜单交给 SwiftUI 的 .contextMenu，
 /// 这样才能区分「坞空白处」和「某个工具行」，各自弹不同的菜单。
-final class DockPanel: NSPanel {}
+final class DockPanel: NSPanel {
+    weak var quotaAnchor: DockQuotaHoverArea.Anchor?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            quotaAnchor?.dismiss()
+        default: break
+        }
+        super.sendEvent(event)
+    }
+}
 
 /// 侧边悬浮坞：单窗口。拖动=独立圆角浮块；松手=滑向较近屏边并 cross-fade 成贴边融合形态；
 /// 位置/侧别记忆；双击回位；单击弹面板。四角完全透明（无投影 haze）
@@ -124,7 +135,7 @@ final class SideDockController: ObservableObject {
     @Published var side: String = "right"
     @Published private(set) var glassDarkBackdrop: Bool?
 
-    private var panel: NSPanel?
+    private var panel: DockPanel?
     private var glassBackdrop: DockBackdropView? { panel?.contentView as? DockBackdropView }
     private var detail: NSWindow?
     private var screenObserver: NSObjectProtocol?
@@ -214,6 +225,7 @@ final class SideDockController: ObservableObject {
     }
 
     func teardown() {
+        panel?.quotaAnchor?.dismiss()
         for obs in [screenObserver, moveObserver].compactMap({ $0 }) {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -264,6 +276,7 @@ final class SideDockController: ObservableObject {
     var dragPanel: NSPanel? { panel }
 
     func beginUserDrag() {
+        panel?.quotaAnchor?.dismiss()
         guard fuse == 1 else { return }
         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { fuse = 0 }
     }
@@ -297,6 +310,7 @@ final class SideDockController: ObservableObject {
     }
 
     func resetPosition(mode: String) {
+        panel?.quotaAnchor?.dismiss()
         guard let panel, let screen = screen(for: panel) else { return }
         let vf = screen.visibleFrame
         panel.setFrameOrigin(originFor(side: mode, vf: vf, saved: false))
@@ -497,6 +511,7 @@ struct SideDockView: View {
     @ObservedObject var controller: SideDockController
     @EnvironmentObject var model: AppModel
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var todaySummary: Summary? { model.summariesByRange[.today] }
     private var tokensText: String {
@@ -711,6 +726,37 @@ struct SideDockView: View {
         }
     }
 
+    @ViewBuilder
+    private func toolIcon(_ name: String, quota: DockQuota?, historical: Bool, idle: Bool) -> some View {
+        let size: CGFloat = controller.isGlassStyle ? 29 : 26
+        let dragging = dragLiftName == name
+        let fade: Animation = idle ? .easeInOut(duration: 0.36) : .easeOut(duration: 0.25)
+        let icon = Group {
+            if let img = model.harnessIcons[name] {
+                Image(nsImage: img).resizable().scaledToFit()
+            } else {
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.system(size: controller.isGlassStyle ? 17 : 15, weight: .medium))
+                    .foregroundStyle(textTertiary)
+            }
+        }
+        .frame(width: size, height: size)
+        .shadow(color: isGlassDock ? .black.opacity(usesLightText ? 0.16 : 0.35) : .clear,
+                radius: isGlassDock ? 1.2 : 0)
+        // 只动任务图标。运行 → 待阅读保持全亮，拖动提起和额度刷新都不重播。
+        .opacity(idle && !dragging ? (isGlassDock ? 0.76 : 0.45) : 1)
+        .animation(reduceMotion || dragging ? nil : fade, value: idle)
+        if let quota {
+            // 环独立于任务状态亮度；保留原图标中心、行距与长按换位步长。
+            icon.clipShape(Circle().inset(by: 1.25))
+                .overlay {
+                    DockQuotaRing(quota: quota, historical: historical, dark: usesLightText, diameter: isGlassDock ? 35 : 30)
+                }
+        } else {
+            icon
+        }
+    }
+
     /// 坞底 harness 三态行：橙脉冲=运行中 / 绿=待阅读 / 灰=空闲；居左 + 图标
     private var harnessRows: some View {
         VStack(spacing: controller.isGlassStyle ? 11 : 6) {
@@ -720,38 +766,25 @@ struct SideDockView: View {
                 let detail = (model.sourceSignals[name] ?? .timestamp).description(
                     name: name, state: state, lastActive: model.sourceLastActive[name])
                     + "\n" + L10n.t("长按拖动可排序 · 右键可上移/下移")
-                HStack(spacing: 0) {
-                    if state == 0 {
-                        PulseDot()
-                            .frame(width: 7, height: 7)
-                    } else {
-                        Circle()
-                            .fill(state == 1 ? Color.green : (isGlassDock ? textPrimary.opacity(0.46) : .white.opacity(0.3)))
-                            .frame(width: 7, height: 7)
-                    }
-                    Spacer(minLength: 6)
-                    if let img = model.harnessIcons[name] {
-                        Image(nsImage: img)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: controller.isGlassStyle ? 29 : 26,
-                                    height: controller.isGlassStyle ? 29 : 26)
-                            .shadow(color: isGlassDock ? .black.opacity(usesLightText ? 0.16 : 0.35) : .clear,
-                                    radius: isGlassDock ? 1.2 : 0)
-                    } else {
-                        // 没有官方图标时不要自己造字母徽章（看起来像另一个产品），
-                        // 统一退到 harness 中性图标
-                        Image(systemName: "square.grid.2x2.fill")
-                            .font(.system(size: controller.isGlassStyle ? 17 : 15, weight: .medium))
-                            .foregroundStyle(textTertiary)
-                            .frame(width: controller.isGlassStyle ? 29 : 26,
-                                    height: controller.isGlassStyle ? 29 : 26)
+                let quota = DockQuota(source: name, providers: model.quota.providers)
+                let idle = state == 2
+                DockQuotaRow(quota: quota, detail: detail) { historical in
+                    HStack(spacing: 0) {
+                        Group {
+                            if state == 0 {
+                                PulseDot()
+                            } else {
+                                Circle().fill(state == 1 ? Color.green : (isGlassDock ? textPrimary.opacity(0.46) : .white.opacity(0.3)))
+                            }
+                        }
+                        .frame(width: 7, height: 7)
+                        .opacity(idle && !isDragging && !isGlassDock ? 0.45 : 1)
+                        .help(detail)
+                        Spacer(minLength: 6)
+                        toolIcon(name, quota: quota, historical: historical, idle: idle)
                     }
                 }
                 .padding(.trailing, 5)
-                // 玻璃上的品牌图标保留色彩，通过左侧圆点区分空闲状态。
-                // 长按排序时被拖起的一行保持不透明并略微放大、加投影（提起感）。
-                .opacity(isDragging ? 1 : (isGlassDock ? 1 : (state == 2 ? 0.45 : 1)))
                 .scaleEffect(isDragging ? 1.18 : 1)
                 .shadow(color: isDragging ? .black.opacity(0.55) : .clear,
                         radius: isDragging ? 6 : 3, x: 0, y: isDragging ? 3 : 1)
@@ -766,9 +799,6 @@ struct SideDockView: View {
                 .contentShape(Rectangle())
                 .simultaneousGesture(reorderGesture(name))
                 .simultaneousGesture(TapGesture(count: 1).onEnded { rowTap(name) })
-                .help(detail)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(detail))
                 .contextMenu { rowMenu(name) }
             }
         }

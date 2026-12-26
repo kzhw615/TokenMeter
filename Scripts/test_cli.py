@@ -65,6 +65,33 @@ class CLITests(unittest.TestCase):
         os.utime(path, (t, t))
         return path
 
+    def test_quota_opencode_go(self):
+        # Both CLI lookups stay inside the temporary HOME.
+        for path, body in [
+            (".local/bin/agy", "exit 1"),
+            (".opencode/bin/opencode", """cat <<'JSON'
+{"data":{"workspace":{"id":"secret-workspace"},"go":{
+  "rolling":{"percent":10,"limited":false,"resetsAt":1893456000000},
+  "weekly":{"percent":20,"limited":false,"resetsAt":1894060800000},
+  "monthly":{"percent":32,"limited":false,"resetsAt":1896134400000}}}}
+JSON"""),
+        ]:
+            program = self.home / path
+            program.parent.mkdir(parents=True, exist_ok=True)
+            program.write_text("#!/bin/sh\n" + body + "\n")
+            program.chmod(0o700)
+        quotas = self.result("quota")
+        self.assertEqual([p["providerID"] for p in quotas], ["codex", "antigravity", "opencode-go"])
+        windows = quotas[-1]["groups"][0]["windows"]
+        self.assertEqual([w["remainingPercent"] for w in windows], [90, 80, 68])
+        self.assertEqual(windows[-1]["kind"], "monthly")
+        self.assertEqual(windows[-1]["resetAt"], "2030-02-01T00:00:00Z")
+        self.assertNotIn("secret-workspace", json.dumps(quotas))
+        output = self.call("quota")
+        for label in ["OpenCode Go", "5 小时额度", "每周额度", "每月额度", "剩余 68%"]:
+            self.assertIn(label, output)
+        self.assertNotIn("secret-workspace", output)
+
     def test_reports_and_filters(self):
         self.codex("one", "alpha", 100, cached=35)
         self.codex("two", "private-project", 200)

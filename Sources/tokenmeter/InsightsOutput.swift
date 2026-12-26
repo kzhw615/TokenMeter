@@ -113,6 +113,7 @@ func printQuota(_ providers: [ProviderQuota]) {
 private func quotaWindowLabel(_ w: QuotaWindow) -> String {
     switch w.kind {
     case .weekly: return "每周额度"
+    case .monthly: return "每月额度"
     case .fiveHour: return "5 小时额度"
     case .daily: return "每日额度"
     case .hourly: return "每小时额度"

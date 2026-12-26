@@ -3,9 +3,10 @@ import Foundation
 import Combine
 import TokenMeterCore
 
-/// 订阅额度状态：后台低频刷新 Codex / Antigravity 的剩余额度，并缓存最近一次成功结果。
+/// 订阅额度状态：后台低频刷新，并缓存最近一次成功结果。
 /// - Codex：直连官方接口（约 1 秒），60 秒内不重复请求
 /// - Antigravity：调 `agy usage --json`（约 10 秒），5 分钟内不重复请求
+/// - OpenCode Go：通过本机 CLI 每 5 分钟查询一次，窗口到期在下一次检查时重查
 /// - 只缓存额度快照（百分比 / 重置时间 / 套餐名），不保存登录凭据或账号标识
 @MainActor
 final class QuotaStore: ObservableObject {
@@ -28,11 +29,12 @@ final class QuotaStore: ObservableObject {
         return dir.appendingPathComponent("quota-v1.json")
     }
 
-    private func freshInterval(_ id: String) -> TimeInterval {
-        id == SubscriptionQuota.antigravityProviderID ? 300 : 60
+    nonisolated static func freshInterval(_ id: String) -> TimeInterval {
+        id == SubscriptionQuota.codexProviderID ? 60 : 300
     }
     private func retryInterval(_ id: String) -> TimeInterval {
-        id == SubscriptionQuota.antigravityProviderID ? 120 : 45
+        if id == SubscriptionQuota.openCodeGoProviderID { return 300 }
+        return id == SubscriptionQuota.antigravityProviderID ? 120 : 45
     }
 
     func start() {
@@ -54,13 +56,16 @@ final class QuotaStore: ObservableObject {
     func refreshIfStale() { refresh(force: false) }
 
     private func refresh(force: Bool) {
+        // 未启动后台服务的模型（离线预览、隔离测试）不应因刷新用量顺带查询账号。
+        guard started else { return }
         let now = Date()
         for id in SubscriptionQuota.providerOrder where !inFlight.contains(id) {
             if !force {
                 if let existing = providers.first(where: { $0.providerID == id }),
                    existing.status == .ok, !existing.groups.isEmpty {
                     let last = lastAttempt[id] ?? existing.updatedAt
-                    if now.timeIntervalSince(last) < freshInterval(id) { continue }
+                    if now.timeIntervalSince(last) < Self.freshInterval(id),
+                       !Self.goResetDue(existing, since: last, now: now) { continue }
                 } else if let last = lastAttempt[id], now.timeIntervalSince(last) < retryInterval(id) {
                     continue
                 }
@@ -74,24 +79,32 @@ final class QuotaStore: ObservableObject {
         lastAttempt[id] = now
         refreshing = true
         Task.detached(priority: .utility) { [weak self] in
-            let result: ProviderQuota
-            switch id {
-            case SubscriptionQuota.codexProviderID:
-                result = SubscriptionQuota.fetchCodex(now: Date())
-            case SubscriptionQuota.antigravityProviderID:
-                result = SubscriptionQuota.fetchAntigravity(now: Date())
-            default:
-                return
-            }
+            let result = SubscriptionQuota.fetch(id)
             await self?.finish(result)
         }
+    }
+
+    nonisolated static func goResetDue(_ quota: ProviderQuota, since last: Date, now: Date) -> Bool {
+        quota.providerID == SubscriptionQuota.openCodeGoProviderID && quota.groups.contains { group in
+            group.windows.contains { window in
+                guard let reset = window.resetAt else { return false }
+                return reset > last && reset <= now
+            }
+        }
+    }
+
+    nonisolated static func clearsGoCache(_ result: ProviderQuota) -> Bool {
+        // 切换工作区或退出登录后，不能把旧工作区的额度继续画在图标上。
+        result.providerID == SubscriptionQuota.openCodeGoProviderID &&
+            (result.status == .needsLogin || result.status == .unavailable)
     }
 
     private func finish(_ result: ProviderQuota) {
         let id = result.providerID
         inFlight.remove(id)
         refreshing = !inFlight.isEmpty
-        if result.status != .ok, let idx = providers.firstIndex(where: { $0.providerID == id }),
+        let clearsCache = Self.clearsGoCache(result) && providers.contains { $0.providerID == id && $0.status == .ok }
+        if result.status != .ok, !clearsCache, let idx = providers.firstIndex(where: { $0.providerID == id }),
            providers[idx].status == .ok, !providers[idx].groups.isEmpty {
             // 刷新失败但手上有上次的成功数据：保留旧数据，只挂刷新失败提示
             var kept = providers[idx]
@@ -108,7 +121,7 @@ final class QuotaStore: ObservableObject {
                     < (SubscriptionQuota.providerOrder.firstIndex(of: $1.providerID) ?? 99)
             }
         }
-        if result.status == .ok { saveCache() }
+        if result.status == .ok || clearsCache { saveCache() }
     }
 
     private func loadCache() {
