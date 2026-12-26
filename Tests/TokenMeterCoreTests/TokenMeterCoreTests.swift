@@ -843,6 +843,30 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(b[0].project, "token统计插件")
     }
 
+    func testDshProjectPrefersSessionCwdOverAmbiguousDirectory() throws {
+        // 目录名把 default-workspace 的 "-" 误当路径分隔符，旧逻辑会得到 default；
+        // session 头的 cwd 才是权威。
+        let ws = tmp + "/--Users-demo-Documents-task-runner-default-workspace--/session-cwd"
+        try FileManager.default.createDirectory(atPath: ws, withIntermediateDirectories: true)
+        let path = ws + "/session.v4.jsonl"
+        let session = #"{"type":"session","version":4,"id":"session-cwd","cwd":"/Users/demo/Documents/task-runner/default-workspace"}"#
+        let msg = #"{"type":"assistant/message","time":1794156046001,"data":{"turn":1,"step":1,"usage":{"inputTokens":6,"outputTokens":100,"cacheReadTokens":0,"cacheWriteTokens":0}}}"#
+        try (session + "\n" + msg + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        let b = DshSource().parseFile(path: path)
+        XCTAssertEqual(b.count, 1)
+        XCTAssertEqual(b[0].project, "default-workspace", "应使用 session cwd，而不是被目录名歧义拆出的 default")
+        XCTAssertFalse(b[0].projectInferred)
+
+        let ws2 = tmp + "/--Users-demo-Nutstore~0020Files-~793A~4F8B~8D44~6599-archive--/session-cwd2"
+        try FileManager.default.createDirectory(atPath: ws2, withIntermediateDirectories: true)
+        let path2 = ws2 + "/session.v4.jsonl"
+        let session2 = #"{"type":"session","version":4,"id":"session-cwd2","cwd":"/Users/demo/Nutstore Files/示例资料-archive"}"#
+        try (session2 + "\n" + msg + "\n").write(toFile: path2, atomically: true, encoding: .utf8)
+        let b2 = DshSource().parseFile(path: path2)
+        XCTAssertEqual(b2.count, 1)
+        XCTAssertEqual(b2[0].project, "示例资料-archive")
+    }
+
     // MARK: - 聚合与口径
 
     func testBucketBuilderMerge() {

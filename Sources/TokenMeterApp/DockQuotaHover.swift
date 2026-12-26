@@ -81,6 +81,7 @@ struct DockQuotaHoverArea: NSViewRepresentable {
                 host = current
                 host.rootView = card
             } else {
+                if right { panel.animationBehavior = .none }
                 panel.isOpaque = false
                 panel.backgroundColor = .clear
                 panel.hasShadow = false

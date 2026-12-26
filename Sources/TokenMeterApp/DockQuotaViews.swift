@@ -108,15 +108,26 @@ struct DockQuotaTip: View {
     private var tint: Color { quotaTint(quota.percent, dark: dark) }
     private var visible: Bool { reduceMotion || revealed }
 
-    private var entrance: Animation? {
-        guard !reduceMotion else { return nil }
-        // 右坞的标题离吸附边最远。整卡绕右边缩放会把标题的横移放大三倍，
-        // 所以右侧保持文字原尺寸，整卡只向左滑入 6 pt，减速到位。
-        if dockOnRight { return .timingCurve(0.22, 0.72, 0.28, 1, duration: 0.21) }
-        return .spring(response: 0.26, dampingFraction: 0.87)
+    var body: some View {
+        Group {
+            if dockOnRight {
+                // 先在最终位置排好全部内容，再统一淡入，避免文字和背景分批移动。
+                card.compositingGroup()
+                    .opacity(visible ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: visible)
+            } else {
+                card.opacity(visible ? 1 : 0)
+                    .scaleEffect(visible ? 1 : 0.94, anchor: .leading)
+                    .offset(x: visible ? 0 : -6)
+                    .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.87), value: visible)
+            }
+        }
+        .padding(10)
+        .fixedSize()
+        .onAppear { revealed = true }
     }
 
-    var body: some View {
+    private var card: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Text(quota.name).font(.system(size: 13, weight: .semibold))
@@ -158,13 +169,6 @@ struct DockQuotaTip: View {
                 .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
         }
         .environment(\.colorScheme, dark ? .dark : .light)
-        .opacity(visible ? 1 : 0)
-        .scaleEffect(visible || dockOnRight ? 1 : 0.94, anchor: .leading)
-        .offset(x: visible ? 0 : (dockOnRight ? 6 : -6))
-        .animation(entrance, value: visible)
-        .padding(10)
-        .fixedSize()
-        .onAppear { revealed = true }
     }
 
     private func row(_ window: QuotaWindow, index: Int, now: Date) -> some View {
@@ -173,9 +177,9 @@ struct DockQuotaTip: View {
         let reset = QuotaText.resetLine(window.resetAt, remaining: window.remainingPercent, now: now, countdown: .live)
         let expired = window.resetAt.map { $0 <= now } ?? false
         let color = window.remainingPercent.map { quotaTint($0, dark: dark) } ?? .secondary
-        let motion: Animation? = reduceMotion ? nil : (dockOnRight
-            ? .easeOut(duration: 0.20).delay(0.025 + Double(index) * 0.012)
-            : .easeOut(duration: 0.30).delay(0.045 + Double(index) * 0.035))
+        let showReset = dockOnRight || visible
+        let motion: Animation? = reduceMotion || dockOnRight ? nil
+            : .easeOut(duration: 0.30).delay(0.045 + Double(index) * 0.035)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(QuotaText.windowTitle(window)).font(.system(size: 12, weight: .medium))
@@ -195,13 +199,13 @@ struct DockQuotaTip: View {
             }
             HStack(spacing: 5) {
                 Image(systemName: "clock").font(.system(size: 10))
-                    .rotationEffect(.degrees(visible ? 0 : -90))
+                    .rotationEffect(.degrees(showReset ? 0 : -90))
                 Text(reset).font(.system(size: 11)).rolling(reset)
             }
             .foregroundStyle(expired ? Color.orange : .secondary)
-            .opacity(visible ? 1 : 0)
-            .offset(y: visible || dockOnRight ? 0 : 4)
-            .animation(motion, value: visible)
+            .opacity(showReset ? 1 : 0)
+            .offset(y: showReset ? 0 : 4)
+            .animation(motion, value: showReset)
         }
     }
 }

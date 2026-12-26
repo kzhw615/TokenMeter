@@ -8,7 +8,7 @@ public struct DshSource: UsageSource {
     public var enabledByDefault: Bool { true }
 
     private let directory: String
-    private static let revision = 2   // v2: 项目名按完整解码路径解析（OpenMausBot 任务工作区不再取 UUID 尾段）
+    private static let revision = 3   // v3: 项目名优先用 session 头的真实 cwd（修复 default-workspace 等被目录名歧义拆错）
 
     public init(baseDir: String? = nil) { directory = baseDir ?? "~/.dsh/sessions" }
 
@@ -67,6 +67,10 @@ public struct DshSource: UsageSource {
                let digest = old.tailDigest, ScanCache.tailDigest(path: path, at: old.offset) == digest {
                 offset = old.offset
                 builder.merge(old.buckets)
+                // 增量从 session 头之后开始读，读不到 cwd；沿用旧桶已解析好的项目（可能是 cwd 得来的）
+                if let sample = old.buckets.first(where: { $0.project != "-" }) ?? old.buckets.first {
+                    builder.setProject(name: sample.project, unassigned: sample.unassigned)
+                }
                 state.currentModel = old.lastModel ?? "unknown"
             }
             guard let end = Zstd.completeFrameEnd(path: path, from: offset, through: size) else { return nil }
@@ -245,6 +249,7 @@ public struct DshSource: UsageSource {
     /// 字节层谓词：这行是否可能影响解析结果（跳过无关行的 UTF-8 解码）
     static func needsLine(_ buf: UnsafeRawBufferPointer) -> Bool {
         JSONUtil.bytesContain(buf, "\"usage\"") || JSONUtil.bytesContain(buf, "\"model/selection\"")
+            || JSONUtil.bytesContain(buf, "\"type\":\"session\"")
     }
 
     private final class ParseState {
@@ -254,8 +259,16 @@ public struct DshSource: UsageSource {
         init(builder: BucketBuilder) { self.builder = builder }
 
         func consume(_ line: String) {
-            guard let o = JSONUtil.object(line), let type = JSONUtil.string(o, "type"),
-                  let data = JSONUtil.dict(o, "data") else { return }
+            guard let o = JSONUtil.object(line), let type = JSONUtil.string(o, "type") else { return }
+            if type == "session" {
+                // DSH 的会话目录名把 "/" 编码成 "-"，真实目录自身含 "-" 时会被拆错
+                // （如 default-workspace → default）。session 头里的 cwd 是权威路径。
+                if let cwd = JSONUtil.string(o, "cwd"), !cwd.isEmpty {
+                    builder.setProject(path: cwd)
+                }
+                return
+            }
+            guard let data = JSONUtil.dict(o, "data") else { return }
             if type == "model/selection" {
                 if let m = JSONUtil.string(data, "model") { currentModel = m }
                 return

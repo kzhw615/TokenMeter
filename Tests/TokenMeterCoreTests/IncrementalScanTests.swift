@@ -151,6 +151,21 @@ final class IncrementalScanTests: XCTestCase {
         XCTAssertEqual(totals(codex.scan(cache: &cache)).counts.input, 630)
     }
 
+    func testDshIncrementalScanKeepsCwdProject() throws {
+        let session = #"{"type":"session","version":4,"id":"session-cwd","cwd":"/Users/demo/Documents/task-runner/default-workspace"}"# + "\n"
+        let a = try compress(session + message(100))
+        try a.write(to: frames)
+        let first = dsh.scan(cache: &cache)
+        XCTAssertEqual(first.buckets.map(\.project), ["default-workspace"], "cwd 优先于目录名解码")
+        XCTAssertEqual(cache.entries[frames.path]?.offset, Int64(a.count))
+        // 追加一个没有 session 头的 zstd 帧：增量续读应沿用旧桶的 cwd 项目
+        let b = try compress(message(200))
+        try append(b, to: frames)
+        let second = dsh.scan(cache: &cache)
+        XCTAssertEqual(Set(second.buckets.map(\.project)), ["default-workspace"])
+        XCTAssertEqual(second.buckets.reduce(Int64(0)) { $0 + $1.counts.input }, 300)
+    }
+
     func testOldEntriesSurviveDecoderFailureAndStillRetry() throws {
         let bucket = UsageBucket(day: "2026-12-10", tool: "DSH", model: "unknown",
                                  counts: .init(input: 100), requests: 1)
