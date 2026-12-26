@@ -97,6 +97,53 @@ struct DockQuotaRing: View {
     }
 }
 
+/// 右侧只改变底板的轮廓。文字按最终尺寸排版，面板在展开期间保持原位置。
+private struct DockQuotaReveal: ViewModifier, Animatable {
+    var progress: CGFloat
+    let tint: Color
+    let dark: Bool
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let p = min(1, max(0, progress))
+        // 宽度先展开，高度随后跟上，右缘始终贴近图标。
+        let width = 1 - pow(1 - p, 4)
+        let height = 1 - pow(1 - p * p, 6)
+        let t = min(1, max(0, (p - 0.33) / 0.52))
+        let clarity = t * t * (3 - 2 * t)
+        let glow = pow(1 - p, 3)
+        let shell = RoundedRectangle(cornerRadius: 15 + 11 * (1 - height), style: .continuous)
+
+        content
+            .opacity(clarity)
+            .blur(radius: 2 * (1 - clarity))
+            .mask {
+                shell.scaleEffect(x: width, y: height, anchor: .trailing)
+                    .blur(radius: 6 * (1 - clarity))
+            }
+            .background {
+                GeometryReader { proxy in
+                    let w = 28 + (proxy.size.width - 28) * width
+                    let h = 28 + (proxy.size.height - 28) * height
+                    shell.fill(dark ? Color(white: 0.095) : Color(white: 0.99))
+                        .overlay(LinearGradient(colors: [tint.opacity(0.10 + 0.40 * glow), .clear],
+                                                startPoint: .topTrailing, endPoint: .center))
+                        .clipShape(shell)
+                        .overlay(shell.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+                        .overlay(shell.strokeBorder(tint.opacity(0.85 * glow), lineWidth: 1.4))
+                        .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+                        .frame(width: w, height: h)
+                        .position(x: proxy.size.width - w / 2, y: proxy.size.height / 2)
+                }
+            }
+            .opacity(min(1, p * 8))
+    }
+}
+
 /// 只在悬停时创建。每个重置时间始终与服务返回的同一行额度配对。
 struct DockQuotaTip: View {
     let quota: DockQuota
@@ -111,12 +158,12 @@ struct DockQuotaTip: View {
     var body: some View {
         Group {
             if dockOnRight {
-                // 先在最终位置排好全部内容，再统一淡入，避免文字和背景分批移动。
-                card.compositingGroup()
-                    .opacity(visible ? 1 : 0)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: visible)
+                contents
+                    .modifier(DockQuotaReveal(progress: visible ? 1 : 0, tint: tint, dark: dark))
+                    .animation(reduceMotion ? nil : .linear(duration: 0.30), value: visible)
+                    .environment(\.colorScheme, dark ? .dark : .light)
             } else {
-                card.opacity(visible ? 1 : 0)
+                leftCard.opacity(visible ? 1 : 0)
                     .scaleEffect(visible ? 1 : 0.94, anchor: .leading)
                     .offset(x: visible ? 0 : -6)
                     .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.87), value: visible)
@@ -127,7 +174,7 @@ struct DockQuotaTip: View {
         .onAppear { revealed = true }
     }
 
-    private var card: some View {
+    private var contents: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Text(quota.name).font(.system(size: 13, weight: .semibold))
@@ -159,11 +206,14 @@ struct DockQuotaTip: View {
         .monospacedDigit()
         .padding(.horizontal, 14).padding(.vertical, 12)
         .frame(width: L10n.isEnglish ? 284 : 264)
-        .background {
+    }
+
+    private var leftCard: some View {
+        contents.background {
             let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
             shape.fill(dark ? Color(white: 0.095) : Color(white: 0.99))
                 .overlay(shape.fill(LinearGradient(colors: [tint.opacity(0.10), .clear],
-                                                   startPoint: dockOnRight ? .topTrailing : .topLeading,
+                                                   startPoint: .topLeading,
                                                    endPoint: .center)))
                 .overlay(shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
                 .shadow(color: .black.opacity(0.22), radius: 5, y: 2)

@@ -74,31 +74,36 @@ struct DockQuotaHoverArea: NSViewRepresentable {
             guard let screen = dock.screen else { return }
             let right = dock.frame.midX > screen.visibleFrame.midX
             let card = DockQuotaTip(quota: info.quota, dark: info.dark, dockOnRight: right, reduceMotion: info.reduceMotion)
-            let panel = tip ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                                       backing: .buffered, defer: false)
             let host: NSHostingView<DockQuotaTip>
-            if let current = panel.contentView as? NSHostingView<DockQuotaTip> {
+            if let current = tip?.contentView as? NSHostingView<DockQuotaTip> {
                 host = current
                 host.rootView = card
             } else {
-                if right { panel.animationBehavior = .none }
-                panel.isOpaque = false
-                panel.backgroundColor = .clear
-                panel.hasShadow = false
-                panel.ignoresMouseEvents = true
-                panel.hidesOnDeactivate = false
-                panel.level = dock.level
-                panel.collectionBehavior = dock.collectionBehavior
                 host = NSHostingView(rootView: card)
-                panel.contentView = host
             }
             let anchor = dock.convertToScreen(convert(bounds, to: nil))
-            panel.setFrame(DockQuotaHoverArea.frame(size: host.fittingSize, dock: dock.frame,
-                                                     centerY: anchor.midY, visible: screen.visibleFrame), display: true)
-            if tip == nil {
-                tip = panel
-                dock.addChildWindow(panel, ordered: .above)
+            let frame = DockQuotaHoverArea.frame(size: host.fittingSize, dock: dock.frame,
+                                                 centerY: anchor.midY, visible: screen.visibleFrame)
+            if let tip {
+                tip.setFrame(frame, display: true, animate: false)
+                return
             }
+
+            // 先定好宿主和面板的尺寸。挂到零尺寸面板会让 SwiftUI 把首次居中布局也做成入场动画。
+            host.setFrameSize(frame.size)
+            let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            if right { panel.animationBehavior = .none }
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.ignoresMouseEvents = true
+            panel.hidesOnDeactivate = false
+            panel.level = dock.level
+            panel.collectionBehavior = dock.collectionBehavior
+            panel.contentView = host
+            tip = panel
+            dock.addChildWindow(panel, ordered: .above)
         }
     }
 
