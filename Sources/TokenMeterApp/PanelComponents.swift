@@ -5,6 +5,10 @@ import SwiftUI
 /// 之前用 PreferenceKey 试过，在这个层级拿不到（onPreferenceChange 不触发），
 /// 改成 AppKit 观察更直接也更准。
 struct ScrollOffsetSaver: NSViewRepresentable {
+    // 额度卡改为单行后，旧布局的绝对偏移可能跳过整段用量。新布局单独记忆，回退仍可用旧值。
+    private static let offsetKey = "panelScrollY.compactQuota"
+    static var savedOffset: CGFloat { CGFloat(UserDefaults.standard.double(forKey: offsetKey)) }
+
     /// 内容高度变化时用于判断「可滚动范围」
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
@@ -42,7 +46,7 @@ struct ScrollOffsetSaver: NSViewRepresentable {
             let y = sv.contentView.bounds.origin.y
             guard abs(y - lastSaved) > 4 else { return }
             lastSaved = y
-            UserDefaults.standard.set(Double(y), forKey: "panelScrollY")
+            UserDefaults.standard.set(Double(y), forKey: ScrollOffsetSaver.offsetKey)
         }
     }
 }

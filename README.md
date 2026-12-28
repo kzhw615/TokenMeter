@@ -16,10 +16,15 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
   - 范围切换：今天 / 昨天 / 近 7 天 / 近 30 天 / 本月 / 上月 / 全部（一行分段选择器，带弹性滑块，按系统本地时区）
   - 口径切换：含缓存 / 不含缓存（影响用量与占比；费用按分量计价不受影响），选择会记住
   - **总览明细**　标题旁有小箭头的三栏都可以点。鼠标移入时，当前栏会高亮。点击后可在弹窗顶部切换明细和异常提醒。
-  - **订阅额度**　用量卡片下方显示剩余比例和本地重置时间。点「刷新」可立即重查。TokenMeter 只在本机缓存额度快照，不保存登录凭据。网络临时中断时会标注上次结果。
+  - **订阅额度**　默认只显示能读到剩余比例的订阅，额度用完会显示 0%。一行最多显示三家，其余点「更多」查看。悬停可看最低剩余比例对应的周期和重置时间，点工具名查看全部周期。
+    - 点标题右侧的「显示」可勾选要看的订阅，选择会保留。全部取消后仍可从这里重新勾选，或打开「自动选择可读取的订阅」。选择只影响主面板，悬浮坞和后台查询不变。
+    - 时钟表示上次读数。手选的订阅暂时读不到额度时显示破折号，点开可查看原因。点「刷新」可重查，Claude Code 只重新读取最近的本地快照。TokenMeter 只在本机缓存额度快照，不保存登录凭据。
     - **Codex** 每分钟通过本机 ChatGPT 登录态查询官方接口，显示套餐、每周和 5 小时额度及 Credits 余额。
     - **Antigravity** 约每 5 分钟调用 `agy usage --json`，读取 Gemini 与 Claude·GPT 两组的每周和 5 小时额度。
     - **OpenCode Go** 约每 5 分钟通过官方 CLI 的 `opencode api --standalone experimental.usage.limits` 读取当前工作区的 5 小时、每周和每月额度。月度以官方账单周期为准。请在支持该命令的 OpenCode CLI 中登录订阅所在工作区，无需另填密钥。确认已退出登录或工作区没有 Go 后会清除旧额度。
+    - **Claude Code** 在「订阅额度 → 显示 → Claude Code → 接入设置」确认接入一次。需要 Claude Code 2.1.80+ 和支持[状态栏额度](https://code.claude.com/docs/en/statusline#rate-limit-usage)的 Claude 订阅。正常对话收到回复后才有读数，按实际返回显示 5 小时和 7 天额度，过期窗口自动移除。纯 API Key 用量不会换算成订阅余额。
+      - 确认后才会修改 Claude Code 用户设置中的 `statusLine`，默认文件为 `~/.claude/settings.json`。已有命令会继续接收原始输入并显示原有输出。可从同一入口断开。项目级状态栏覆盖用户设置时，该项目可能没有读数。TokenMeter 仅保存百分比、重置时间及读取时间，不向 Claude 发送提问。
+    - **GitHub Copilot CLI** 安装并登录支持 [`account.getQuota`](https://github.com/github/copilot-sdk/blob/main/docs/features/usage-and-billing.md#account-quota-and-premium-interactions) 的官方 CLI 后自动查询。约每 5 分钟读取一次，使用当前账号，不开启聊天。兼容多周期和旧版月度高级请求额度。无限、未知及代码补全额度不计入剩余比例。该接口仍属实验功能，旧版 CLI 可能需要升级。
   - **点击用量**查看会话排行，按用量或费用排序。顶部显示可归属用量与所选总量。支持 Codex、DSH、Claude Code、新版 WorkBuddy、Antigravity、Oh My Pi 和 CodeBuddy。Claude Code 子代理文件单列，旧版 WorkBuddy traces 等无法可靠识别会话的记录仍计入总量。界面只显示会话短标识，不展示对话正文或日志路径。
   - **点击预估费用**查看比上期多花或少花在哪。按项目、工具、模型或三者组合查看增减额，按变化的绝对值排序，展开可以核对输入、输出、缓存读写。两期都按当前价目表计算。今天只比较双方已结束的小时，凌晨不足一小时不计算变化。全部历史没有上期。
   - **点击缓存命中率**查看缓存读写带来的预估净节省。范围以打开弹窗时左上角的日期、工具和项目为准。「今天」从本地零点算起，包含本小时已统计的用量。选「全部」才累计所有已记录的历史。计算时先假设缓存读写都按普通输入单价计费，再减去实际采用的缓存估价。结果可为负，缺价部分单独提示。命中率本身仍为缓存读 /（输入 + 缓存读）。
@@ -39,13 +44,13 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
   - 记住滚动位置：下次打开面板直接停在原处，不再先闪顶部
   - 键盘：`⌘R` 刷新、`Esc` 关闭、`⌘,` 打开设置；切换别的应用时自动收起
   - 悬浮坞底部工具图标显示运行、待阅读、空闲三种状态。悬停或通过辅助功能可查看工具名、状态及判断依据。工具顺序可自定义：**在坞里长按图标约 0.35 秒后上下拖动直接换位**，或在设置里拖动工具名排序，或右键该工具选「上移 / 下移」；设置里可一键「恢复默认顺序」。
-  - **悬浮坞额度环**　Codex、Antigravity 和 OpenCode（Go 订阅）图标外的亮弧表示剩余订阅额度。多个周期或模型组取剩余比例最低的一项。悬停图标可查看每项的百分比、本地重置时间和倒计时，小环标出对应项。停在左侧状态灯上仍可查看任务详情。
+  - **悬浮坞额度环**　Codex、Antigravity、OpenCode（Go 订阅）、Claude Code 和 Copilot CLI 图标外的亮弧表示剩余订阅额度。多个周期或模型组取剩余比例最低的一项。悬停图标可查看每项的百分比、本地重置时间和倒计时，小环标出对应项。停在左侧状态灯上仍可查看任务详情。
     - 剩余不超过 30% 时转橙，不超过 10% 时转红，用完显示红色虚线空环。没有可用数据时不画环。刷新失败或到期后，旧读数会变暗，等新数据返回再更新。
     - 与面板共用额度数据，悬停不会额外发起查询。工具开始运行时图标渐亮，待阅读时保持全亮，空闲后渐暗。开启 macOS「减少动态效果」可关闭图标渐变、扫光和卡片入场动画。
   - 侧边悬浮坞：贴边吸附在屏幕左/右边缘的**纯黑舱体**（凹弧喇叭口融进屏边、始终置顶、全空间可见、四角全透明），显示今日用量/费用/燃烧速率或命中率；按住拖拽脱离为圆角浮块，松手滑向较近一侧并形变融合；设置可切换左/右、位置记忆、双击回位；**点击弹出完整大面板窗口**，解决菜单栏空间被其他 App 挤压的问题
   - 数据源诊断放在设置窗口的「数据来源」卡片里（面板内不再占位），也可用 CLI `tokenmeter sources` 查看
 - **CLI** 支持 `report`、`top`、`insights`、`sessions`、`quota`、`export`、`watch`、`verify`、`sources`、`activity`。完整参数见 `tokenmeter --help`。
-  - `tokenmeter quota [--json]` 查看 Codex、Antigravity 和 OpenCode Go 的订阅额度与重置时间。
+  - `tokenmeter quota [--json]` 查看 Codex、Antigravity、OpenCode Go、Claude Code 和 Copilot CLI 的订阅额度与重置时间。独立 CLI 用户也可把 `tokenmeter claude-statusline` 设为 Claude Code 状态栏命令，建议使用可执行文件的绝对路径。
   - `tokenmeter insights -r 7d --project my-app --json` 查看指定项目的费用变化和缓存净节省。
   - `tokenmeter sessions -r month --tool Codex --by-tokens -n 5` 按用量列出前五个会话。省略 `--by-tokens` 时按费用排列。
   - `tokenmeter export -r 7d --tool "Claude Code" --project my-app --exclude-cache --out usage.csv` 按工具和项目精确匹配。未归属项目使用 `--project -`。不含缓存只改变用量合计，CSV 保留各分项及费用。

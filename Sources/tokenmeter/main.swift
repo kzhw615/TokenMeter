@@ -146,7 +146,38 @@ func pad(_ s: String, _ w: Int) -> String {
     return s + String(repeating: " ", count: padCount)
 }
 
-let opts = parseArgs(Array(CommandLine.arguments.dropFirst()))
+// 此命令由 Claude Code 状态栏调用，不能创建报告、启动其他工具或向已有状态栏混入日志。
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.first == "claude-statusline" {
+    var args = arguments.dropFirst()
+    let forward = args.last == "--forward"
+    if forward {
+        args = args.dropLast()
+        // 原状态栏可能不读 stdin 就退出。即使管道已关闭，也要读完并保存额度。
+        signal(SIGPIPE, SIG_IGN)
+    }
+    var connection: UUID?
+    if !args.isEmpty {
+        guard args.count == 2, args.first == "--connection", let id = UUID(uuidString: args.last ?? "") else { exit(2) }
+        connection = id
+    }
+    var data = Data()
+    let limit = 1_048_576
+    while let chunk = try? FileHandle.standardInput.read(upToCount: 65536), !chunk.isEmpty {
+        if forward { try? FileHandle.standardOutput.write(contentsOf: chunk) }
+        if data.count <= limit { data.append(chunk) }
+    }
+    let changed: Bool
+    if data.count > limit { changed = false }
+    else if let connection { changed = (try? ClaudeQuota.receiveConnected(data, id: connection)) == true }
+    else { changed = (try? ClaudeQuota.receive(data)) == true }
+    if changed {
+        DistributedNotificationCenter.default().postNotificationName(
+            ClaudeQuota.changed, object: nil, userInfo: nil, deliverImmediately: true)
+    }
+    exit(0)
+}
+let opts = parseArgs(arguments)
 if opts.command == "quota" {
     let quotas = SubscriptionQuota.fetchAll()
     if opts.json { printJSON(quotas) } else { printQuota(quotas) }
@@ -175,7 +206,8 @@ if opts.command == "help" {
       tokenmeter top [--limit N] [--range R]  排行：模型 / 项目 / 工具
       tokenmeter insights [-r R] [-n N]       费用增减归因与缓存净节省
       tokenmeter sessions [-r R] [-n N]       可识别的会话排行，默认按费用
-      tokenmeter quota [--json]               订阅额度：Codex / Antigravity / OpenCode Go 的剩余额度与重置时间
+      tokenmeter quota [--json]               订阅额度：Codex / Antigravity / OpenCode Go / Claude Code / Copilot CLI
+      tokenmeter claude-statusline            仅接收 Claude Code 状态栏传入的额度数据
       tokenmeter export [--out 文件.csv]      导出明细 CSV（默认输出到 stdout）
       tokenmeter watch [--interval 秒]        实时刷新（Ctrl-C 退出）
       tokenmeter verify [--deep] [-n N]       数据体检，深度模式只读重算最近静置的 Codex / DSH 文件

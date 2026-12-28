@@ -81,15 +81,36 @@ final class DockQuotaTests: XCTestCase {
         XCTAssertEqual(q.staleAt, now.addingTimeInterval(360))
         XCTAssertNil(DockQuota(source: "OpenCode", providers: [codex(windows)]))
         XCTAssertNil(DockQuota(source: "Codex", providers: [go]))
-        XCTAssertFalse(QuotaStore.goResetDue(go, since: now, now: now.addingTimeInterval(59)))
-        XCTAssertTrue(QuotaStore.goResetDue(go, since: now, now: now.addingTimeInterval(60)))
-        XCTAssertFalse(QuotaStore.goResetDue(go, since: now.addingTimeInterval(60), now: now.addingTimeInterval(61)))
+        XCTAssertFalse(QuotaStore.resetDue(go, since: now, now: now.addingTimeInterval(59)))
+        XCTAssertTrue(QuotaStore.resetDue(go, since: now, now: now.addingTimeInterval(60)))
+        XCTAssertFalse(QuotaStore.resetDue(go, since: now.addingTimeInterval(60), now: now.addingTimeInterval(61)))
     }
 
     func testOpenCodeSignOutOrNoSubscriptionClearsPreviousRing() {
         for status: QuotaStatus in [.ok, .failed, .needsLogin, .unavailable] {
             let go = ProviderQuota(providerID: "opencode-go", displayName: "OpenCode Go", status: status)
-            XCTAssertEqual(QuotaStore.clearsGoCache(go), status == .needsLogin || status == .unavailable)
+            XCTAssertEqual(QuotaStore.invalidatesCache(go), status == .needsLogin || status == .unavailable)
+        }
+    }
+
+    func testClaudeAndCopilotUseOnlyTheirOwnLimitsAndInvalidateOldValues() throws {
+        for (source, id) in [("Claude Code", SubscriptionQuota.claudeProviderID),
+                             ("Copilot CLI", SubscriptionQuota.copilotProviderID)] {
+            let windows = [window(.fiveHour, 43, after: 120), window(.weekly, 0, after: 3600)]
+            var value = ProviderQuota(providerID: id, displayName: source,
+                                      groups: [QuotaGroup(id: id, title: source, windows: windows)], updatedAt: now)
+            let q = try XCTUnwrap(DockQuota(source: source, providers: [codex(windows), value]))
+            XCTAssertEqual(q.name, source)
+            XCTAssertEqual(q.percent, 0)
+            XCTAssertEqual(q.resetAt, windows[1].resetAt)
+            XCTAssertFalse(q.isHistorical(at: now))
+            XCTAssertTrue(q.isHistorical(at: now.addingTimeInterval(361)))
+            XCTAssertNil(DockQuota(source: "Antigravity", providers: [value]))
+            for status in [QuotaStatus.needsLogin, .unavailable, .failed] {
+                value.status = status
+                XCTAssertEqual(QuotaStore.invalidatesCache(value), status != .failed)
+                XCTAssertNil(DockQuota(source: source, providers: [value]))
+            }
         }
     }
 
@@ -138,6 +159,46 @@ final class DockQuotaTests: XCTestCase {
         XCTAssertTrue(QuotaText.resetLine(end, remaining: 0, now: now, countdown: .live)
             .contains(L10n.isEnglish ? "5s" : "5 秒"))
         XCTAssertEqual(QuotaText.resetLine(end, remaining: 0, now: end, countdown: .live), L10n.t("已到重置时间，等待刷新"))
+    }
+
+    func testPanelSummaryUsesSameGroupWindowAndResetAsDock() throws {
+        let limited = window(.fiveHour, 7.5, after: 600)
+        let group = QuotaGroup(id: "thirdParty", title: "Third party",
+                               windows: [window(.weekly, 89, after: 80000), limited])
+        let other = QuotaGroup(id: "gemini", title: "Gemini", windows: [window(.daily, 10, after: 60)])
+        let p = ProviderQuota(providerID: "antigravity", displayName: "Antigravity",
+                              groups: [other, group], updatedAt: now)
+        let q = try XCTUnwrap(DockQuota(provider: p))
+        XCTAssertEqual(q, DockQuota(source: "Antigravity", providers: [p]))
+        XCTAssertEqual(q.minimumHeading, QuotaText.groupTitle(group))
+        XCTAssertEqual(QuotaText.remainingText(q.percent, compact: true), "8%")
+        let hint = QuotaText.summaryHelp(p, quota: q, now: now)
+        XCTAssertTrue(hint.contains(QuotaText.windowTitle(limited)))
+        XCTAssertTrue(hint.contains(QuotaText.groupTitle(group)))
+        XCTAssertFalse(hint.contains(QuotaText.groupTitle(other)))
+        XCTAssertTrue(hint.contains(QuotaText.resetLine(limited.resetAt, remaining: 7.5, now: now)))
+    }
+
+    func testCompactQuotaDistinguishesUnavailableEmptyAndLastKnownValues() throws {
+        XCTAssertEqual(QuotaText.remainingText(nil, compact: true), "—")
+        XCTAssertEqual(QuotaText.remainingText(.nan, compact: true), "—")
+        XCTAssertEqual(QuotaText.remainingText(0, compact: true), "0%")
+        XCTAssertEqual(QuotaText.remainingText(0.2, compact: true), "<1%")
+        XCTAssertEqual(QuotaText.remainingText(99.7, compact: true), ">99%")
+        XCTAssertEqual(QuotaText.remainingText(100, compact: true), "100%")
+        var p = codex([window(.weekly, 0, after: 30)])
+        let current = try XCTUnwrap(DockQuota(provider: p))
+        XCTAssertNil(current.minimumHeading)
+        let expired = QuotaText.summaryHelp(p, quota: current, now: now.addingTimeInterval(31))
+        XCTAssertTrue(expired.contains(L10n.t("已到重置时间，等待刷新")))
+        XCTAssertTrue(expired.contains(L10n.t("上次结果")))
+        p.warning = "Offline"
+        XCTAssertTrue(QuotaText.summaryHelp(p, quota: DockQuota(provider: p), now: now)
+            .contains(L10n.t("刷新失败，显示上次结果")))
+        p.status = .needsLogin
+        p.message = "Sign in"
+        XCTAssertNil(DockQuota(provider: p))
+        XCTAssertEqual(QuotaText.summaryHelp(p, quota: nil, now: now), "Sign in")
     }
 
     func testOldSnapshotsKeepTheirDateAndAreMutedUntilRefreshed() throws {

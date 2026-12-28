@@ -2,7 +2,7 @@
 import Foundation
 import TokenMeterCore
 
-/// 一个图标只有一圈，取所有模型组和周期中剩余比例最低的一项。保留原顺序供悬停核对。
+/// 面板和悬浮坞共用同一份摘要。取所有模型组和周期中的最低剩余比例，保留原顺序供核对。
 struct DockQuota: Equatable {
     struct Item: Equatable {
         let heading: String?
@@ -25,10 +25,17 @@ struct DockQuota: Equatable {
         case "Codex": id = SubscriptionQuota.codexProviderID
         case "Antigravity": id = SubscriptionQuota.antigravityProviderID
         case "OpenCode": id = SubscriptionQuota.openCodeGoProviderID
+        case "Claude Code": id = SubscriptionQuota.claudeProviderID
+        case "Copilot CLI": id = SubscriptionQuota.copilotProviderID
         default: return nil
         }
-        guard let provider = providers.first(where: { $0.providerID == id }), provider.status == .ok else { return nil }
+        guard let provider = providers.first(where: { $0.providerID == id }) else { return nil }
+        self.init(provider: provider)
+    }
 
+    init?(provider: ProviderQuota) {
+        guard provider.status == .ok else { return nil }
+        let id = provider.providerID
         var rows: [Item] = []
         for group in provider.groups {
             let showGroup = id == SubscriptionQuota.antigravityProviderID || provider.groups.count > 1
@@ -57,6 +64,11 @@ struct DockQuota: Equatable {
     }
 
     var resetAt: Date? { items[minimumIndex].window.resetAt }
+
+    /// 分组标题只标在组内第一项，最低额度可能来自同组的后续周期。
+    var minimumHeading: String? {
+        items[...minimumIndex].last(where: { $0.heading != nil })?.heading
+    }
 
     /// 日期到点不等于已拿到新额度。保留最后一次读数，直至服务返回新快照。
     func isHistorical(at now: Date) -> Bool {

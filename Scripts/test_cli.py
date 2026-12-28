@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -39,6 +40,7 @@ class CLITests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name).resolve()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("TOKENMETER_")}
+        self.env.pop("COPILOT_CLI_PATH", None)
         self.env.update(HOME=str(self.home), CFFIXED_USER_HOME=str(self.home),
                         TOKENMETER_CODEX_DIR=str(self.home / ".codex"))
         self.assertEqual(self.result("report", "-r", "all", "--no-cache")["requests"], 0)
@@ -65,8 +67,8 @@ class CLITests(unittest.TestCase):
         os.utime(path, (t, t))
         return path
 
-    def test_quota_opencode_go(self):
-        # Both CLI lookups stay inside the temporary HOME.
+    def quota_tools(self):
+        # Every provider lookup stays inside the temporary HOME.
         for path, body in [
             (".local/bin/agy", "exit 1"),
             (".opencode/bin/opencode", """cat <<'JSON'
@@ -75,14 +77,19 @@ class CLITests(unittest.TestCase):
   "weekly":{"percent":20,"limited":false,"resetsAt":1894060800000},
   "monthly":{"percent":32,"limited":false,"resetsAt":1896134400000}}}}
 JSON"""),
+            (".local/bin/copilot", "exit 1"),
         ]:
             program = self.home / path
             program.parent.mkdir(parents=True, exist_ok=True)
             program.write_text("#!/bin/sh\n" + body + "\n")
             program.chmod(0o700)
+
+    def test_quota_opencode_go(self):
+        self.quota_tools()
         quotas = self.result("quota")
-        self.assertEqual([p["providerID"] for p in quotas], ["codex", "antigravity", "opencode-go"])
-        windows = quotas[-1]["groups"][0]["windows"]
+        self.assertEqual([p["providerID"] for p in quotas],
+                         ["codex", "antigravity", "opencode-go", "claude-code", "copilot-cli"])
+        windows = quotas[2]["groups"][0]["windows"]
         self.assertEqual([w["remainingPercent"] for w in windows], [90, 80, 68])
         self.assertEqual(windows[-1]["kind"], "monthly")
         self.assertEqual(windows[-1]["resetAt"], "2030-02-01T00:00:00Z")
@@ -91,6 +98,77 @@ JSON"""),
         for label in ["OpenCode Go", "5 小时额度", "每周额度", "每月额度", "剩余 68%"]:
             self.assertIn(label, output)
         self.assertNotIn("secret-workspace", output)
+
+    def test_claude_statusline_capture_and_forwarding(self):
+        self.quota_tools()
+        reset = int(time.time()) + 600
+        source = line({"cwd": "private-path", "session_id": "private-id",
+                       "rate_limits": {"five_hour": {"used_percentage": 23, "resets_at": reset},
+                                       "seven_day": {"used_percentage": 94, "resets_at": reset + 86400}}})
+        def send(data, *args):
+            p = subprocess.run([binary, "claude-statusline", *args], env=self.env, input=data,
+                               text=True, capture_output=True, timeout=5, check=True)
+            self.assertEqual(p.stderr, "")
+            return p.stdout
+        self.assertEqual(send(source), "")
+        self.assertEqual(send(source, "--forward"), source)
+        self.assertEqual(send("malformed\n", "--forward"), "malformed\n")
+        large = "x" * 1_100_000
+        self.assertEqual(send(large, "--forward"), large)
+        quota = self.result("quota")[3]
+        self.assertEqual(quota["status"], "ok")
+        self.assertEqual([w["remainingPercent"] for w in quota["groups"][0]["windows"]], [77, 6])
+        cache = self.home / "Library/Caches/TokenMeter/claude-quota-v1.json"
+        self.assertNotIn("private-", cache.read_text())
+        self.assertNotIn("private-", json.dumps(quota))
+        self.assertEqual(send("{}"), "")
+        self.assertFalse(cache.exists())
+        self.assertEqual(self.result("quota")[3]["status"], "unavailable")
+
+    def test_claude_statusline_captures_even_if_prior_command_closes_pipe(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as output:
+            subprocess.run([binary, "claude-statusline", "--forward"], env=self.env, stdout=output,
+                           input=b'{"rate_limits":{"five_hour":{"used_percentage":23}}}', timeout=5, check=True)
+        cache = self.home / "Library/Caches/TokenMeter/claude-quota-v1.json"
+        self.assertEqual(json.loads(cache.read_text())["limits"]["five_hour"]["used_percentage"], 23)
+
+    def test_copilot_quota_rpc_only_and_interleaved_notification(self):
+        self.quota_tools()
+        program = self.home / ".local/bin/copilot"
+        program.write_text("#!" + sys.executable + "\n" + r'''
+import json, sys
+assert {"--headless", "--stdio", "--no-auto-update"} <= set(sys.argv)
+def read():
+    n = int(sys.stdin.buffer.readline().split(b":")[1])
+    assert sys.stdin.buffer.readline() == b"\r\n"
+    return json.loads(sys.stdin.buffer.read(n))
+def frame(message):
+    data = json.dumps(dict(jsonrpc="2.0", **message)).encode()
+    return b"Content-Length: %d\r\n\r\n" % len(data) + data
+def emit(data):
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+hello = read()
+assert hello["method"] == "connect"
+packet = frame({"id": hello["id"], "result": {"protocolVersion": 4, "ok": True}})
+emit(packet[:12])
+emit(packet[12:])
+request = read()
+assert request["method"] == "account.getQuota" and request["params"] == {}
+emit(frame({"method": "account.authChanged", "params": {}}) +
+     frame({"id": request["id"], "result": {"account": "private-user", "meters": [
+            {"id": "premium_interactions", "unlimited": False, "windowDuration": "PT5H",
+             "percentRemaining": 24.5, "resetsAt": "2090-01-02T05:00:00Z"}]}}))
+assert sys.stdin.buffer.read() == b""
+''')
+        quota = self.result("quota")[4]
+        self.assertEqual(quota["status"], "ok")
+        self.assertNotIn("private-user", json.dumps(quota))
+        window = quota["groups"][0]["windows"][0]
+        self.assertEqual(window["remainingPercent"], 24.5)
+        self.assertEqual(window["kind"], "fiveHour")
 
     def test_reports_and_filters(self):
         self.codex("one", "alpha", 100, cached=35)

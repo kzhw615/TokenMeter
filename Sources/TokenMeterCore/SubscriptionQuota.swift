@@ -80,13 +80,18 @@ public struct ProviderQuota: Codable, Sendable, Equatable, Identifiable {
 /// - **Antigravity**：后台调用官方 CLI `agy usage --json` 并解析分组（Gemini / Claude 与 GPT 的
 ///   周额度与 5 小时额度）。`agy` 自己负责 OAuth 与刷新；查询约 10 秒，应低频后台调用并缓存。
 /// - **OpenCode Go**：通过官方 CLI 获取当前工作区的 5 小时、每周和每月额度。
+/// - **Claude Code**：用户选择接入后，读取 statusLine 最近一次提供的限额。
+/// - **Copilot CLI**：通过官方 CLI 的 account.getQuota 读取当前账号的额度。
 /// 所有查询都只发生在用户本机，结果不包含登录凭据。
 public enum SubscriptionQuota {
     public static let codexProviderID = "codex"
     public static let antigravityProviderID = "antigravity"
     public static let openCodeGoProviderID = "opencode-go"
+    public static let claudeProviderID = "claude-code"
+    public static let copilotProviderID = "copilot-cli"
     /// 面板与 CLI 的展示顺序
-    public static let providerOrder = [codexProviderID, antigravityProviderID, openCodeGoProviderID]
+    public static let providerOrder = [codexProviderID, antigravityProviderID, openCodeGoProviderID,
+                                       claudeProviderID, copilotProviderID]
     static let codexUsageURL = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
 
     // MARK: - Codex
@@ -402,6 +407,8 @@ public enum SubscriptionQuota {
         case codexProviderID: return fetchCodex(now: now)
         case antigravityProviderID: return fetchAntigravity(now: now)
         case openCodeGoProviderID: return fetchOpenCodeGo(now: now)
+        case claudeProviderID: return ClaudeQuota.read(at: now)
+        case copilotProviderID: return fetchCopilot(now: now)
         default: return ProviderQuota(providerID: id, displayName: id, status: .unavailable, updatedAt: now)
         }
     }

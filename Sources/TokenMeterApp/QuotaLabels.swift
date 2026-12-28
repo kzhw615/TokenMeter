@@ -38,9 +38,26 @@ enum QuotaText {
         return "\(Int(p.rounded()))%"
     }
 
-    static func remainingText(_ percent: Double?) -> String {
-        guard let p = percent, p.isFinite else { return L10n.t("额度未知") }
+    static func remainingText(_ percent: Double?, compact: Bool = false) -> String {
+        guard let p = percent, p.isFinite else { return compact ? "—" : L10n.t("额度未知") }
+        if compact { return percentage(p) }
         return L10n.isEnglish ? "\(percentage(p)) left" : "剩余 \(percentage(p))"
+    }
+
+    static func summaryHelp(_ provider: ProviderQuota, quota: DockQuota?, now: Date = Date()) -> String {
+        guard let quota else {
+            if provider.status != .ok { return L10n.t(provider.message ?? "暂时无法读取额度") }
+            return L10n.t(provider.groups.allSatisfy { $0.windows.isEmpty } ? "订阅接口没有返回额度窗口" : "额度未知")
+        }
+        let window = quota.items[quota.minimumIndex].window
+        let label = [quota.minimumHeading, windowTitle(window), remainingText(quota.percent)]
+            .compactMap { $0 }.joined(separator: " · ")
+        var lines = [label, resetLine(quota.resetAt, remaining: quota.percent, now: now)]
+        if quota.isHistorical(at: now) {
+            let message = L10n.t(quota.refreshFailed ? "刷新失败，显示上次结果" : "上次结果")
+            lines.append(message + " · " + updatedText(quota.updatedAt, now: now))
+        }
+        return lines.joined(separator: "\n")
     }
 
     private static func dateFormatter(now: Date, reset: Date) -> DateFormatter {

@@ -7,6 +7,8 @@ import TokenMeterCore
 /// - Codex：直连官方接口（约 1 秒），60 秒内不重复请求
 /// - Antigravity：调 `agy usage --json`（约 10 秒），5 分钟内不重复请求
 /// - OpenCode Go：通过本机 CLI 每 5 分钟查询一次，窗口到期在下一次检查时重查
+/// - Claude Code：读取状态栏上报的本机快照；接收变更通知，并在计时器上复核过期时间
+/// - Copilot CLI：每 5 分钟通过官方 CLI 查询一次账号额度
 /// - 只缓存额度快照（百分比 / 重置时间 / 套餐名），不保存登录凭据或账号标识
 @MainActor
 final class QuotaStore: ObservableObject {
@@ -21,6 +23,7 @@ final class QuotaStore: ObservableObject {
     private var lastAttempt: [String: Date] = [:]
     private var inFlight = Set<String>()
     private var timer: Timer?
+    private var claudeUpdates: AnyCancellable?
     private var started = false
 
     private var cacheURL: URL {
@@ -33,7 +36,7 @@ final class QuotaStore: ObservableObject {
         id == SubscriptionQuota.codexProviderID ? 60 : 300
     }
     private func retryInterval(_ id: String) -> TimeInterval {
-        if id == SubscriptionQuota.openCodeGoProviderID { return 300 }
+        if id == SubscriptionQuota.openCodeGoProviderID || id == SubscriptionQuota.copilotProviderID { return 300 }
         return id == SubscriptionQuota.antigravityProviderID ? 120 : 45
     }
 
@@ -41,6 +44,9 @@ final class QuotaStore: ObservableObject {
         guard !started else { return }
         started = true
         loadCache()
+        claudeUpdates = DistributedNotificationCenter.default().publisher(for: ClaudeQuota.changed)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshClaude() }
         refreshIfStale()
         let t = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refreshIfStale() }
@@ -55,17 +61,27 @@ final class QuotaStore: ObservableObject {
     /// 按各自的新鲜度节流后刷新（扫描刷新、打开面板、定时器都会调到这里）
     func refreshIfStale() { refresh(force: false) }
 
+    func refreshClaude() {
+        guard started else { return }
+        lastAttempt[SubscriptionQuota.claudeProviderID] = Date()
+        finish(ClaudeQuota.read())
+    }
+
     private func refresh(force: Bool) {
         // 未启动后台服务的模型（离线预览、隔离测试）不应因刷新用量顺带查询账号。
         guard started else { return }
         let now = Date()
         for id in SubscriptionQuota.providerOrder where !inFlight.contains(id) {
+            if id == SubscriptionQuota.claudeProviderID {
+                if force || now.timeIntervalSince(lastAttempt[id] ?? .distantPast) >= 30 { refreshClaude() }
+                continue
+            }
             if !force {
                 if let existing = providers.first(where: { $0.providerID == id }),
                    existing.status == .ok, !existing.groups.isEmpty {
                     let last = lastAttempt[id] ?? existing.updatedAt
                     if now.timeIntervalSince(last) < Self.freshInterval(id),
-                       !Self.goResetDue(existing, since: last, now: now) { continue }
+                       !Self.resetDue(existing, since: last, now: now) { continue }
                 } else if let last = lastAttempt[id], now.timeIntervalSince(last) < retryInterval(id) {
                     continue
                 }
@@ -84,8 +100,9 @@ final class QuotaStore: ObservableObject {
         }
     }
 
-    nonisolated static func goResetDue(_ quota: ProviderQuota, since last: Date, now: Date) -> Bool {
-        quota.providerID == SubscriptionQuota.openCodeGoProviderID && quota.groups.contains { group in
+    nonisolated static func resetDue(_ quota: ProviderQuota, since last: Date, now: Date) -> Bool {
+        [SubscriptionQuota.openCodeGoProviderID, SubscriptionQuota.copilotProviderID].contains(quota.providerID)
+        && quota.groups.contains { group in
             group.windows.contains { window in
                 guard let reset = window.resetAt else { return false }
                 return reset > last && reset <= now
@@ -93,17 +110,18 @@ final class QuotaStore: ObservableObject {
         }
     }
 
-    nonisolated static func clearsGoCache(_ result: ProviderQuota) -> Bool {
-        // 切换工作区或退出登录后，不能把旧工作区的额度继续画在图标上。
-        result.providerID == SubscriptionQuota.openCodeGoProviderID &&
-            (result.status == .needsLogin || result.status == .unavailable)
+    nonisolated static func invalidatesCache(_ result: ProviderQuota) -> Bool {
+        // 已退出登录、切换工作区或本地读数失效时，不沿用旧额度。
+        [SubscriptionQuota.openCodeGoProviderID, SubscriptionQuota.claudeProviderID,
+         SubscriptionQuota.copilotProviderID].contains(result.providerID)
+            && (result.status == .needsLogin || result.status == .unavailable)
     }
 
     private func finish(_ result: ProviderQuota) {
         let id = result.providerID
         inFlight.remove(id)
         refreshing = !inFlight.isEmpty
-        let clearsCache = Self.clearsGoCache(result) && providers.contains { $0.providerID == id && $0.status == .ok }
+        let clearsCache = Self.invalidatesCache(result) && providers.contains { $0.providerID == id && $0.status == .ok }
         if result.status != .ok, !clearsCache, let idx = providers.firstIndex(where: { $0.providerID == id }),
            providers[idx].status == .ok, !providers[idx].groups.isEmpty {
             // 刷新失败但手上有上次的成功数据：保留旧数据，只挂刷新失败提示
@@ -121,7 +139,7 @@ final class QuotaStore: ObservableObject {
                     < (SubscriptionQuota.providerOrder.firstIndex(of: $1.providerID) ?? 99)
             }
         }
-        if result.status == .ok || clearsCache { saveCache() }
+        if id != SubscriptionQuota.claudeProviderID, result.status == .ok || clearsCache { saveCache() }
     }
 
     private func loadCache() {
@@ -129,7 +147,7 @@ final class QuotaStore: ObservableObject {
               let file = try? JSONDecoder().decode(CacheFile.self, from: data),
               file.version == Self.cacheVersion else { return }
         providers = file.providers
-            .filter { $0.status == .ok }
+            .filter { $0.status == .ok && $0.providerID != SubscriptionQuota.claudeProviderID }
             .sorted {
                 (SubscriptionQuota.providerOrder.firstIndex(of: $0.providerID) ?? 99)
                     < (SubscriptionQuota.providerOrder.firstIndex(of: $1.providerID) ?? 99)
@@ -138,7 +156,9 @@ final class QuotaStore: ObservableObject {
     }
 
     private func saveCache() {
-        let file = CacheFile(version: Self.cacheVersion, providers: providers.filter { $0.status == .ok })
+        let file = CacheFile(version: Self.cacheVersion, providers: providers.filter {
+            $0.status == .ok && $0.providerID != SubscriptionQuota.claudeProviderID
+        })
         guard let data = try? JSONEncoder().encode(file) else { return }
         let url = cacheURL
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

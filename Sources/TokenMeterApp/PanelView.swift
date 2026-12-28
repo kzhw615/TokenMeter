@@ -16,6 +16,8 @@ struct PanelView: View {
     @State var receiptOpen = false
     @State private var receiptSnapshot: ReportSnapshot?
     @State private var detailRequest: DetailRequest?
+    @State private var quotaSelection = PanelQuotaSelection.load()
+    @State private var showingMoreQuotas = false
 
     private func openDetail(_ tab: DetailTab) {
         guard let snapshot = ReportSnapshot(model: model, range: model.range, tool: filterTool, project: filterProject) else { return }
@@ -473,26 +475,84 @@ struct PanelView: View {
     // MARK: 订阅额度
 
     private func quotaSection() -> some View {
-        let providers = model.quota.providers
-        return VStack(alignment: .leading, spacing: 8) {
+        let rows = quotaSelection.rows(in: model.quota.providers)
+        let collapsed = isCollapsed("quota")
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 collapsibleTitle(L10n.t("订阅额度"), key: "quota", fill: false)
+                    .help(L10n.t("用本机已登录的订阅账号向官方接口查询剩余额度；只显示结果，不保存登录凭据。"))
                 if model.quota.refreshing {
-                    ProgressView().controlSize(.mini).scaleEffect(0.55)
+                    ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 12, height: 12)
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                if !collapsed {
+                    if !rows.more.isEmpty {
+                        moreQuotas(rows.more)
+                        Divider().frame(height: 12)
+                    } else if rows.inline.isEmpty {
+                        let empty = quotaSelection == .manual([]) ? "已全部隐藏"
+                            : (model.quota.refreshing ? "读取中…" : "暂无额度")
+                        Text(L10n.t(empty)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                PanelQuotaPicker(selection: Binding(
+                    get: { quotaSelection },
+                    set: { next in
+                        quotaSelection = next
+                        next.save()
+                    }
+                ))
             }
-            .help(L10n.t("用本机已登录的订阅账号向官方接口查询剩余额度；只显示结果，不保存登录凭据。"))
-            if !isCollapsed("quota") {
-                if providers.isEmpty {
-                    Text(model.quota.refreshing ? L10n.t("正在读取订阅额度…") : L10n.t("未检测到已登录的订阅账号"))
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(providers) { p in quotaCard(p) }
+            if !collapsed && !rows.inline.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    quotaRow(rows.inline, fitNames: true)
+                    quotaRow(rows.inline, fitNames: false)
+                }
+                .padding(3)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.055)))
+            }
+        }
+    }
+
+    private func quotaRow(_ providers: [ProviderQuota], fitNames: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(providers) { provider in
+                if provider.id != providers.first?.id {
+                    Divider().frame(height: 14)
+                }
+                PanelQuotaButton(provider: provider, tint: model.theme.primary, fitNames: fitNames) {
+                    quotaCard(provider)
+                }
+            }
+        }
+    }
+
+    private func moreQuotas(_ providers: [ProviderQuota]) -> some View {
+        Button {
+            showingMoreQuotas.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Text(L10n.t("更多") + " +\(providers.count)")
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium))
+            }
+            .font(.caption.weight(.medium))
+            .frame(minHeight: 20)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .help(L10n.t("查看其余订阅的额度和重置时间"))
+        .popover(isPresented: $showingMoreQuotas) {
+            PanelQuotaList {
+                VStack(spacing: 0) {
+                    ForEach(providers) { provider in
+                        if provider.id != providers.first?.id { Divider() }
+                        quotaCard(provider)
                     }
                 }
             }
+            .frame(width: 384)
+            .onExitCommand { showingMoreQuotas = false }
         }
     }
 
@@ -500,6 +560,8 @@ struct PanelView: View {
         switch id {
         case SubscriptionQuota.codexProviderID: return "chevron.left.forwardslash.chevron.right"
         case SubscriptionQuota.openCodeGoProviderID: return "terminal"
+        case SubscriptionQuota.claudeProviderID: return "sun.max"
+        case SubscriptionQuota.copilotProviderID: return "chevron.left.slash.chevron.right"
         default: return "sparkle"
         }
     }
@@ -519,7 +581,7 @@ struct PanelView: View {
                 }
                 Spacer()
                 Text(QuotaText.updatedText(p.updatedAt))
-                    .font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
+                    .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
             }
             if p.status == .ok, !p.groups.isEmpty {
                 ForEach(p.groups) { g in
@@ -544,9 +606,9 @@ struct PanelView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.055)))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+        .padding(14)
+        .frame(width: 384)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func quotaWindowRow(_ w: QuotaWindow) -> some View {
