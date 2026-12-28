@@ -141,7 +141,7 @@ struct UsageDetailView: View {
 
     private func amountRow(_ name: String, _ amount: Double, emphasize: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(name).lineLimit(2).truncationMode(.middle)
+            Text(name).lineLimit(2).truncationMode(.middle).help(name)
             Spacer(minLength: 8)
             Text(money(amount, signed: true)).monospacedDigit().fixedSize()
         }

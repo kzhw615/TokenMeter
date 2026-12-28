@@ -214,6 +214,7 @@ struct PanelView: View {
             Text(L10n.t("已筛选：") + label)
                 .font(.caption)
                 .lineLimit(1)
+                .help(label)
             Spacer()
             Button(L10n.t("清除")) {
                 withAnimation(.easeInOut(duration: animDuration)) {
@@ -659,7 +660,7 @@ struct PanelView: View {
                     let share = metricShare(counts: t.counts, cost: t.cost, totalTokens: totalDisp, totalCost: totalCost)
                     HStack(spacing: 8) {
                         HStack(spacing: 4) {
-                            Text(t.tool).font(.callout).lineLimit(1)
+                            Text(t.tool).font(.callout).lineLimit(1).help(t.tool)
                             if isSub {
                                 Text(L10n.t("订阅"))
                                     .font(.system(size: 8, weight: .medium))
@@ -737,12 +738,13 @@ struct PanelView: View {
                 let modelColors = seriesColors(sorted.map(\.model), globalOrder: s.models.map(\.model))
                 ForEach(Array(sorted.prefix(10).enumerated()), id: \.element.model) { _, m in
                     let share = metricShare(counts: m.counts, cost: m.cost, totalTokens: totalDisp, totalCost: totalCost)
+                    let priceHint = model.lastPricing.price(for: m.model).map {
+                        (L10n.isEnglish ? "Matched rule · " : "命中价格规则 · ") + $0.pattern
+                    } ?? (L10n.isEnglish ? "No matching price" : "未命中价格规则")
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             Text(m.model).font(.callout).lineLimit(1).truncationMode(.middle)
-                                .help(model.lastPricing.price(for: m.model).map {
-                                    (L10n.isEnglish ? "Matched rule · " : "命中价格规则 · ") + $0.pattern
-                                } ?? (L10n.isEnglish ? "No matching price" : "未命中价格规则"))
+                                .help(m.model + "\n" + priceHint)
                             Spacer()
                             Text(Fmt.tokens(disp(m.counts))).font(.callout).monospacedDigit()
                                 .rolling(Fmt.tokens(disp(m.counts)))
@@ -791,10 +793,12 @@ struct PanelView: View {
                 ForEach(Array(list.enumerated()), id: \.element.project) { _, p in
                     let share = metricShare(counts: p.counts, cost: p.cost, totalTokens: totalDisp, totalCost: totalCost)
                     let isInferred = inferred.contains(p.project)
+                    let projectHint = isInferred
+                        ? p.project + "\n≈ " + L10n.t("项目名由会话内工具调用推断得出，不是日志里的启动目录")
+                        : p.project
                     HStack(spacing: 10) {
                         Text((isInferred ? "≈ " : "") + p.project).font(.callout).frame(width: 110, alignment: .leading)
                             .lineLimit(1).truncationMode(.middle)
-                            .help(isInferred ? L10n.t("项目名由会话内工具调用推断得出，不是日志里的启动目录") : p.project)
                         bar(share: share, color: projColors[p.project] ?? palette[0])
                         Text(Fmt.tokens(disp(p.counts))).font(.callout).monospacedDigit()
                             .rolling(Fmt.tokens(disp(p.counts))).frame(width: 62, alignment: .trailing)
@@ -810,6 +814,7 @@ struct PanelView: View {
                         }
                     }
                     .onHover { hoveredRow = $0 ? "proj-\(p.project)" : nil }
+                    .help(projectHint)
                     if expandedProject == p.project {
                         let pm = s.projectModels?.first(where: { $0.project == p.project })
                         VStack(alignment: .leading, spacing: 5) {
@@ -902,7 +907,7 @@ struct PanelView: View {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(palette[i % palette.count])
                         .frame(width: 8, height: 8)
-                    Text(part.name).font(.caption2).lineLimit(1)
+                    Text(part.name).font(.caption2).lineLimit(1).help(part.name)
                     Spacer(minLength: 6)
                     Text(Fmt.tokens(disp(part.counts))).font(.caption2).monospacedDigit()
                         .foregroundStyle(.secondary)
