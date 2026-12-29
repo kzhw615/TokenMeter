@@ -5,6 +5,24 @@ import TokenMeterCore
 
 /// 由 Scripts/test_isolated.py 提供全新的临时主目录，绝不改写开发机的价格、缓存或真实日志。
 final class RefreshTests: XCTestCase {
+    @MainActor func testWatcherPicksUpFirstT3ProfileRootAfterLaunch() async throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = home.appendingPathComponent(".t3/userdata/providers/antigravity")
+        let watcher = FolderWatcher(paths: AgentLogPaths(home: home.path).watchDirectories) {}
+        defer {
+            watcher.stop()
+            try? fm.removeItem(at: home)
+        }
+        XCTAssertFalse(watcher.startIfPathsChanged())
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        XCTAssertTrue(watcher.startIfPathsChanged())
+        XCTAssertFalse(watcher.startIfPathsChanged())
+        try fm.removeItem(at: root)
+        XCTAssertTrue(watcher.startIfPathsChanged())
+        XCTAssertFalse(watcher.startIfPathsChanged())
+    }
+
     func testSameUsageRequiresMatchingBucketsAndMultiplicity() {
         let a = UsageBucket(day: "2026-12-20", tool: "Codex", model: "m", counts: .init(input: 10), requests: 1)
         var b = a

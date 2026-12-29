@@ -173,7 +173,7 @@ struct PanelQuotaPicker: View {
                 if quota.isHistorical(at: .now) {
                     Image(systemName: "clock").foregroundStyle(.orange)
                 }
-                Text(QuotaText.remainingText(quota.percent, compact: true)).monospacedDigit()
+                Text(quota.compactText).monospacedDigit()
             }
             .font(.callout).fixedSize()
         } else {

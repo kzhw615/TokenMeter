@@ -346,6 +346,8 @@ enum L10n {
         "查看各周期额度和重置时间": "Show limits and reset times for each period",
         "上次结果": "Last known quota",
         "圆环": "Ring",
+        "左环": "Left arc",
+        "右环": "Right arc",
         "用本机已登录的订阅账号向官方接口查询剩余额度；只显示结果，不保存登录凭据。": "Queries official quota endpoints with locally signed-in subscription accounts. Only results are shown; credentials are never stored.",
         "正在读取订阅额度…": "Loading subscription quota…",
         "未检测到已登录的订阅账号": "No signed-in subscription accounts found",

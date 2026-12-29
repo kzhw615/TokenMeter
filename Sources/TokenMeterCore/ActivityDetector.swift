@@ -187,7 +187,7 @@ public enum ActivityDetector {
         let qoder = newer(newer(fileMtime("~/.qoder/db.sqlite"), fileMtime("~/.qoder-cn/db.sqlite")),
                           newer(fileMtime("~/Library/Application Support/Qoder/db.sqlite"),
                                 fileMtime("~/Library/Application Support/QoderCN/db.sqlite")))
-        // Antigravity：看会话转录的最后写入时间（三种安装位置都要覆盖）
+        // 原生和 T3 ACP 会话共用 Antigravity 状态。
         let antigravity = antigravityMtime()
 
         let activities = [
@@ -218,11 +218,14 @@ public enum ActivityDetector {
 
 
 
-    /// Antigravity 最近一次会话写入：取 brain 下各会话 transcript 的最新 mtime
-    private static func antigravityMtime() -> Date? {
+    /// ACP 常驻，转录可能在回复结束后才出现。会话数据库这里只看写入时间，不读内容或计量。
+    static func antigravityMtime(paths: AgentLogPaths = AgentLogPaths()) -> Date? {
         var latest: Date?
-        for base in ["~/.gemini/antigravity", "~/.gemini/antigravity-ide", "~/.gemini/antigravity-cli"] {
-            let root = SourcePaths.expand(base) + "/brain"
+        for base in paths.antigravityBases {
+            if base.hasSuffix("/antigravity-acp") {
+                latest = newer(latest, latestMtime(under: base + "/conversations", suffixes: [".db", ".db-wal"]))
+            }
+            let root = base + "/brain"
             guard let sessions = try? FileManager.default.contentsOfDirectory(atPath: root) else { continue }
             for s in sessions {
                 for name in ["transcript_full.jsonl", "transcript.jsonl"] {
@@ -328,7 +331,8 @@ public enum ActivityDetector {
             guard len > 0 else { continue }
             let path = String(cString: pathBuf)
             if path.hasSuffix("/agy") {
-                out.antigravity = true
+                // 常驻 ACP 连接和 TokenMeter 自己的额度查询都不能证明有任务在运行。
+                if isActiveAgyCommand(processArguments(pid: pid)) { out.antigravity = true }
             } else {
                 let base = (path as NSString).lastPathComponent.lowercased()
                 if base.contains("node") || base.contains("codebuddy") || base.contains("bun") {
@@ -343,6 +347,11 @@ public enum ActivityDetector {
         #else
         return CLIProcessState()
         #endif
+    }
+
+    static func isActiveAgyCommand(_ arguments: [String]) -> Bool {
+        let command = arguments.dropFirst().first
+        return command != "acp" && command != "usage"
     }
 
     /// 读取进程命令行参数（KERN_PROCARGS2）。读不到（权限/已退出）返回空数组。

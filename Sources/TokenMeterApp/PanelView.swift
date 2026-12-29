@@ -507,7 +507,8 @@ struct PanelView: View {
             if !collapsed && !rows.inline.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     quotaRow(rows.inline, fitNames: true)
-                    quotaRow(rows.inline, fitNames: false)
+                    quotaRow(rows.inline, fitNames: true, compact: true)
+                    quotaRow(rows.inline, fitNames: false, compact: true)
                 }
                 .padding(3)
                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.055)))
@@ -515,13 +516,13 @@ struct PanelView: View {
         }
     }
 
-    private func quotaRow(_ providers: [ProviderQuota], fitNames: Bool) -> some View {
+    private func quotaRow(_ providers: [ProviderQuota], fitNames: Bool, compact: Bool = false) -> some View {
         HStack(spacing: 0) {
             ForEach(providers) { provider in
                 if provider.id != providers.first?.id {
                     Divider().frame(height: 14)
                 }
-                PanelQuotaButton(provider: provider, tint: model.theme.primary, fitNames: fitNames) {
+                PanelQuotaButton(provider: provider, tint: model.theme.primary, fitNames: fitNames, compact: compact) {
                     quotaCard(provider)
                 }
             }
@@ -585,9 +586,9 @@ struct PanelView: View {
                     .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
             }
             if p.status == .ok, !p.groups.isEmpty {
-                ForEach(p.groups) { g in
-                    if p.groups.count > 1 {
-                        Text(QuotaText.groupTitle(g)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                ForEach(Array(QuotaText.orderedGroups(p).enumerated()), id: \.offset) { i, g in
+                    if let heading = QuotaText.heading(g, provider: p, position: i) {
+                        Text(heading).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                             .padding(.top, 1)
                             .help(g.note ?? "")
                     }

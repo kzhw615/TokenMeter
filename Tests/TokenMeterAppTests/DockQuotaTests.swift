@@ -19,7 +19,7 @@ final class DockQuotaTests: XCTestCase {
     func testOnlyMatchingToolsWithUsableDataGetARing() throws {
         var p = codex([window(.weekly, 72, after: 3600)])
         let value = try XCTUnwrap(DockQuota(source: "Codex", providers: [p]))
-        XCTAssertEqual(value.percent, 72)
+        XCTAssertEqual(value.limits[0].percent, 72)
         XCTAssertNil(value.items[0].heading)
         XCTAssertEqual(value.plan, "Pro Lite")
         XCTAssertNil(DockQuota(source: "Antigravity", providers: [p]))
@@ -37,10 +37,10 @@ final class DockQuotaTests: XCTestCase {
         let fiveHour = window(.fiveHour, 80, after: 600)
         for windows in [[weekly, fiveHour], [fiveHour, weekly]] {
             let q = try XCTUnwrap(DockQuota(source: "Codex", providers: [codex(windows)]))
-            XCTAssertEqual(q.percent, 29.6)
-            XCTAssertEqual(q.resetAt, weekly.resetAt)
+            XCTAssertEqual(q.limits[0].percent, 29.6)
+            XCTAssertEqual(q.limits[0].window.resetAt, weekly.resetAt)
             XCTAssertEqual(q.items.map(\.window), windows)
-            XCTAssertEqual(q.items[q.minimumIndex].window, weekly)
+            XCTAssertEqual(q.items[q.limits[0].index].window, weekly)
         }
     }
 
@@ -54,10 +54,12 @@ final class DockQuotaTests: XCTestCase {
         for order in [groups, Array(groups.reversed())] {
             let p = ProviderQuota(providerID: "antigravity", displayName: "Antigravity", groups: order)
             let q = try XCTUnwrap(DockQuota(source: "Antigravity", providers: [codex([window(.weekly, 1)]), p]))
-            XCTAssertEqual(q.percent, 8)
-            XCTAssertEqual(q.resetAt, now.addingTimeInterval(999))
-            XCTAssertEqual(q.items.compactMap(\.heading), order.map(QuotaText.groupTitle))
-            XCTAssertEqual(q.items.map(\.window), order.flatMap(\.windows))
+            XCTAssertEqual(q.limits.map(\.percent), [51, 8])
+            XCTAssertEqual(q.limits.map(\.window.resetAt), [now.addingTimeInterval(200), now.addingTimeInterval(999)])
+            XCTAssertEqual(q.compactText, "51%/8%")
+            XCTAssertEqual(q.items.compactMap(\.heading), [L10n.t("左环") + " · " + QuotaText.groupTitle(groups[0]),
+                                                          L10n.t("右环") + " · " + QuotaText.groupTitle(groups[1])])
+            XCTAssertEqual(q.items.map(\.window), groups.flatMap(\.windows))
             let label = q.accessibilityText(now: now)
             for group in groups { XCTAssertTrue(label.contains(QuotaText.groupTitle(group))) }
             for w in groups.flatMap(\.windows) {
@@ -74,9 +76,9 @@ final class DockQuotaTests: XCTestCase {
                                groups: [QuotaGroup(id: "go", title: "Go", windows: windows)], updatedAt: now)
         let q = try XCTUnwrap(DockQuota(source: "OpenCode", providers: [codex([window(.weekly, 2)]), go]))
         XCTAssertEqual(q.name, "OpenCode Go")
-        XCTAssertEqual(q.percent, 65)
+        XCTAssertEqual(q.limits[0].percent, 65)
         XCTAssertEqual(q.items.map(\.window), windows)
-        XCTAssertEqual(q.resetAt, windows.last?.resetAt)
+        XCTAssertEqual(q.limits[0].window.resetAt, windows.last?.resetAt)
         XCTAssertTrue(q.accessibilityText(now: now).contains(L10n.isEnglish ? "Monthly" : "每月额度"))
         XCTAssertEqual(q.staleAt, now.addingTimeInterval(360))
         XCTAssertNil(DockQuota(source: "OpenCode", providers: [codex(windows)]))
@@ -101,8 +103,8 @@ final class DockQuotaTests: XCTestCase {
                                       groups: [QuotaGroup(id: id, title: source, windows: windows)], updatedAt: now)
             let q = try XCTUnwrap(DockQuota(source: source, providers: [codex(windows), value]))
             XCTAssertEqual(q.name, source)
-            XCTAssertEqual(q.percent, 0)
-            XCTAssertEqual(q.resetAt, windows[1].resetAt)
+            XCTAssertEqual(q.limits[0].percent, 0)
+            XCTAssertEqual(q.limits[0].window.resetAt, windows[1].resetAt)
             XCTAssertFalse(q.isHistorical(at: now))
             XCTAssertTrue(q.isHistorical(at: now.addingTimeInterval(361)))
             XCTAssertNil(DockQuota(source: "Antigravity", providers: [value]))
@@ -117,10 +119,10 @@ final class DockQuotaTests: XCTestCase {
     func testTiesPreferFirstScheduledResetAndMissingDateStaysMissing() throws {
         let p = codex([window(.weekly, 100), window(.daily, 100, after: 3600), window(.hourly, 100, after: 90)])
         let q = try XCTUnwrap(DockQuota(source: "Codex", providers: [p]))
-        XCTAssertEqual(q.resetAt, now.addingTimeInterval(90))
-        XCTAssertEqual(q.percent, 100)
+        XCTAssertEqual(q.limits[0].window.resetAt, now.addingTimeInterval(90))
+        XCTAssertEqual(q.limits[0].percent, 100)
         let noDate = try XCTUnwrap(DockQuota(source: "Codex", providers: [codex([window(.other, 40)])]))
-        XCTAssertNil(noDate.resetAt)
+        XCTAssertNil(noDate.limits[0].window.resetAt)
         XCTAssertTrue(noDate.accessibilityText(now: now).contains(L10n.t("重置时间未知")))
         XCTAssertTrue(q.accessibilityText(now: now).contains(L10n.t("尚未使用")))
     }
@@ -130,8 +132,8 @@ final class DockQuotaTests: XCTestCase {
         XCTAssertNil(DockQuota(source: "Codex", providers: [codex(unknown)]))
         for (input, expected) in [(-2.0, 0.0), (0, 0), (0.25, 0.25), (101, 100)] {
             let q = try XCTUnwrap(DockQuota(source: "Codex", providers: [codex(unknown + [window(.fiveHour, input)])]))
-            XCTAssertEqual(q.percent, expected)
-            XCTAssertEqual(q.items[q.minimumIndex].window.remainingPercent, expected)
+            XCTAssertEqual(q.limits[0].percent, expected)
+            XCTAssertEqual(q.items[q.limits[0].index].window.remainingPercent, expected)
             XCTAssertTrue(q.items.dropLast().allSatisfy { $0.window.remainingPercent == nil })
         }
     }
@@ -142,11 +144,11 @@ final class DockQuotaTests: XCTestCase {
         XCTAssertFalse(current.isHistorical(at: now))
         XCTAssertTrue(current.isHistorical(at: now.addingTimeInterval(45)))
         XCTAssertTrue(current.accessibilityText(now: now.addingTimeInterval(46)).contains(L10n.t("已到重置时间，等待刷新")))
-        XCTAssertEqual(current.percent, 0)
+        XCTAssertEqual(current.limits[0].percent, 0)
         p.warning = "Offline"
         let cached = try XCTUnwrap(DockQuota(source: "Codex", providers: [p]))
         XCTAssertTrue(cached.isHistorical(at: now))
-        XCTAssertEqual(cached.percent, 0)
+        XCTAssertEqual(cached.limits[0].percent, 0)
         XCTAssertEqual(cached.updatedAt, now)
         XCTAssertTrue(cached.accessibilityText(now: now).contains(L10n.t("刷新失败，显示上次结果")))
     }
@@ -170,13 +172,46 @@ final class DockQuotaTests: XCTestCase {
                               groups: [other, group], updatedAt: now)
         let q = try XCTUnwrap(DockQuota(provider: p))
         XCTAssertEqual(q, DockQuota(source: "Antigravity", providers: [p]))
-        XCTAssertEqual(q.minimumHeading, QuotaText.groupTitle(group))
-        XCTAssertEqual(QuotaText.remainingText(q.percent, compact: true), "8%")
+        XCTAssertEqual(q.compactText, "10%/8%")
         let hint = QuotaText.summaryHelp(p, quota: q, now: now)
         XCTAssertTrue(hint.contains(QuotaText.windowTitle(limited)))
         XCTAssertTrue(hint.contains(QuotaText.groupTitle(group)))
-        XCTAssertFalse(hint.contains(QuotaText.groupTitle(other)))
+        XCTAssertTrue(hint.contains(QuotaText.groupTitle(other)))
+        XCTAssertTrue(hint.contains(QuotaText.resetLine(other.windows[0].resetAt, remaining: 10, now: now)))
         XCTAssertTrue(hint.contains(QuotaText.resetLine(limited.resetAt, remaining: 7.5, now: now)))
+    }
+
+    func testAntigravityExhaustionAndUnknownDoNotOverrideOtherGroup() throws {
+        func split(_ first: Double?, _ second: Double?) -> ProviderQuota {
+            ProviderQuota(providerID: "antigravity", displayName: "Antigravity", groups: [
+                QuotaGroup(id: "thirdParty", title: "Claude & GPT", windows: [
+                    window(.weekly, second == nil ? nil : 50, after: 10000), window(.fiveHour, second, after: 45)]),
+                QuotaGroup(id: "gemini", title: "Gemini", windows: [
+                    window(.weekly, 96, after: 20000), window(.fiveHour, first, after: 130)])
+            ], updatedAt: now)
+        }
+
+        let p = split(86, 0)
+        let q = try XCTUnwrap(DockQuota(provider: p))
+        XCTAssertEqual(q.compactText, "86%/0%")
+        XCTAssertEqual(q.limits.map(\.index), [1, 3])
+        XCTAssertEqual(q.limits.map(\.window.kind), [.fiveHour, .fiveHour])
+        XCTAssertFalse(q.isHistorical(at: now))
+        XCTAssertTrue(q.isHistorical(at: now.addingTimeInterval(46)))
+        XCTAssertEqual(q.items[2].window.remainingPercent, 50)
+        let hint = QuotaText.summaryHelp(p, quota: q, now: now)
+        for limit in q.limits {
+            XCTAssertTrue(hint.contains(try XCTUnwrap(limit.heading)))
+            XCTAssertTrue(hint.contains(QuotaText.remainingText(limit.percent)))
+            XCTAssertTrue(hint.contains(QuotaText.resetLine(limit.window.resetAt, remaining: limit.percent, now: now)))
+        }
+        XCTAssertEqual(DockQuota(provider: split(0, 75))?.compactText, "0%/50%")
+        XCTAssertEqual(DockQuota(provider: split(0, 0))?.compactText, "0%/0%")
+        XCTAssertEqual(DockQuota(provider: split(0.2, nil))?.compactText, "<1%/—")
+        var only = p
+        only.groups.removeFirst()
+        XCTAssertEqual(DockQuota(provider: only)?.compactText, "86%")
+        XCTAssertFalse(QuotaText.summaryHelp(only, quota: DockQuota(provider: only)).contains(L10n.t("左环")))
     }
 
     func testCompactQuotaDistinguishesUnavailableEmptyAndLastKnownValues() throws {
@@ -188,7 +223,7 @@ final class DockQuotaTests: XCTestCase {
         XCTAssertEqual(QuotaText.remainingText(100, compact: true), "100%")
         var p = codex([window(.weekly, 0, after: 30)])
         let current = try XCTUnwrap(DockQuota(provider: p))
-        XCTAssertNil(current.minimumHeading)
+        XCTAssertNil(current.limits[0].heading)
         let expired = QuotaText.summaryHelp(p, quota: current, now: now.addingTimeInterval(31))
         XCTAssertTrue(expired.contains(L10n.t("已到重置时间，等待刷新")))
         XCTAssertTrue(expired.contains(L10n.t("上次结果")))

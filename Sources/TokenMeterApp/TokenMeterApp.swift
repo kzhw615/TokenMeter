@@ -599,14 +599,13 @@ final class AppModel: ObservableObject {
     private func startWatcher() {
         if ProcessInfo.processInfo.environment["TOKENMETER_NO_WATCH"] != nil { return }
         let hermes = SourcePaths.expand("~/.hermes")
-        let roots = (WorkBuddySource.logDirectories + [
+        let roots = (WorkBuddySource.logDirectories + AgentLogPaths().watchDirectories + [
             "~/.claude/projects", "~/.codex/sessions", "~/.codex/archived_sessions",
             "~/.dsh/sessions", "~/.local/share/opencode",
             "~/.hermes", "~/.zcode/cli/db",
             "~/.openmausbot/usage", "~/.reasonix", "~/.factory/sessions",
             "~/Library/Application Support/KiroUser/globalStorage/kiro.kiroagent/dev_data",
             "~/.copilot", "~/.minimax",
-            "~/.gemini/antigravity/brain", "~/.gemini/antigravity-ide/brain", "~/.gemini/antigravity-cli/brain",
             "~/.omp/agent/sessions", "~/.codebuddy/traces",
         ]).map { SourcePaths.expand($0) }
         watcher = FolderWatcher(paths: roots, hermesRoot: hermes) { [weak self] in
@@ -616,7 +615,7 @@ final class AppModel: ObservableObject {
             // 以前只能等 5 秒定时器里的空闲 45 秒门限，新开一个工具的会话要近 45 秒才亮灯。
             self?.noteLogWriteEvent()
         }
-        watcher?.start()
+        watcher?.startIfPathsChanged()
     }
 
     /// watcher 报告目录有写入：尽快刷新活动状态（坞呼吸灯）。
@@ -667,6 +666,7 @@ final class AppModel: ObservableObject {
 
     func pollActivity() {
         guard startServices, !pollingActivity, ProcessInfo.processInfo.environment["TOKENMETER_NO_POLL"] == nil else { return }
+        if watcher?.startIfPathsChanged() == true { scheduleDebouncedRefresh() }
         pollingActivity = true
         let pollWall = Date()
         lastPollAt = pollWall

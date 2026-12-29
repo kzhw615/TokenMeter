@@ -63,26 +63,65 @@ struct DockQuotaRing: View {
     }
 
     private var arc: some View {
-        let tint = quotaTint(quota.percent, dark: dark)
-        let empty = quota.percent == 0
-        let width: CGFloat = diameter > 32 ? 2.25 : 2
-        let fraction = appeared || reduceMotion ? quota.percent / 100 : 0
-        let track = empty ? tint.opacity(0.68) : (dark ? Color.white : .black).opacity(0.22)
+        QuotaRingMark(quota: quota, diameter: diameter, dark: dark, historical: historical,
+                      appeared: appeared, sweep: sweep)
+    }
+}
+
+/// 两个模型组从十二点分别沿左、右半圈向下走。每段有独立的底轨和动画。
+struct QuotaRingMark: View {
+    let quota: DockQuota
+    let diameter: CGFloat
+    let dark: Bool
+    var panelTint: Color?
+    var historical = false
+    var appeared = true
+    var sweep = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            ForEach(quota.limits.indices, id: \.self) { index in
+                segment(index)
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .opacity(historical ? 0.52 : 1)
+        .allowsHitTesting(false)
+    }
+
+    private func segment(_ index: Int) -> some View {
+        let count = quota.limits.count
+        let value = quota.limits[index].percent
+        let compact = panelTint != nil
+        let width: CGFloat = compact ? (count == 1 ? 2.5 : 2) : (diameter > 32 ? 2.25 : 2)
+        let gap = count == 1 ? 0.0 : compact ? 0.061 : 0.024
+        let span = 1.0 / Double(count) - 2 * gap
+        let fraction = appeared || reduceMotion ? (value ?? 0) / 100 : 0
+        let empty = value == 0
+        let tint: Color = if let value, let panelTint {
+            value <= 10 ? .red : value <= 30 ? .orange : panelTint
+        } else if let value {
+            quotaTint(value, dark: dark)
+        } else { .secondary }
+        let track = empty ? tint.opacity(0.76)
+            : compact ? tint.opacity(0.22) : (dark ? Color.white : .black).opacity(0.22)
+        let dash: [CGFloat] = empty ? (compact ? [1.4, 1.2] : [1.5, 2]) : []
         return ZStack {
-            Circle().stroke(track, style: StrokeStyle(lineWidth: width, dash: empty ? [1.5, 2] : []))
-            Circle().trim(from: 0, to: fraction)
-                .stroke(LinearGradient(colors: [tint, tint.opacity(0.71), tint],
+            Circle().trim(from: 0, to: span)
+                .stroke(track, style: StrokeStyle(lineWidth: width, dash: dash))
+            Circle().trim(from: 0, to: span * fraction)
+                .stroke(LinearGradient(colors: [tint, tint.opacity(compact ? 1 : 0.71), tint],
                                        startPoint: .leading, endPoint: .trailing),
                         style: StrokeStyle(lineWidth: width, lineCap: .round))
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.52), value: fraction)
-            if !reduceMotion && !historical && !empty {
-                // 只在卡片展开时掠过一次，光点在剩余弧的末端消隐，绝不扫过空白段。
+                .animation(reduceMotion ? nil : .easeInOut(duration: compact ? 0.3 : 0.52), value: fraction)
+            if !compact && !reduceMotion && !historical && (value ?? 0) > 0 {
                 Circle().fill(.white)
                     .frame(width: width + 0.5, height: width + 0.5)
                     .shadow(color: tint, radius: 2.5)
                     .offset(x: (diameter - width) / 2)
                     .keyframeAnimator(initialValue: 0.0, trigger: sweep) { spark, progress in
-                        spark.rotationEffect(.degrees(360 * progress * fraction))
+                        spark.rotationEffect(.degrees(360 * progress * span * fraction))
                             .opacity(sin(.pi * progress))
                     } keyframes: { _ in
                         MoveKeyframe(0)
@@ -91,9 +130,8 @@ struct DockQuotaRing: View {
             }
         }
         .padding(width / 2)
-        .rotationEffect(.degrees(-90))
-        .opacity(historical ? 0.52 : 1)
-        .allowsHitTesting(false)
+        .rotationEffect(.degrees(-90 + 360 * (gap + (count == 2 ? 0 : Double(index) / Double(count)))))
+        .scaleEffect(x: count == 2 && index == 0 ? -1 : 1, y: 1)
     }
 }
 
@@ -152,7 +190,9 @@ struct DockQuotaTip: View {
     let reduceMotion: Bool
     @State private var revealed = false
 
-    private var tint: Color { quotaTint(quota.percent, dark: dark) }
+    private var tint: Color {
+        quota.limits.count == 1 ? quotaTint(quota.limits[0].percent ?? 0, dark: dark) : .accentColor
+    }
     private var visible: Bool { reduceMotion || revealed }
 
     var body: some View {
@@ -222,7 +262,7 @@ struct DockQuotaTip: View {
     }
 
     private func row(_ window: QuotaWindow, index: Int, now: Date) -> some View {
-        let selected = index == quota.minimumIndex
+        let selected = quota.limits.contains { $0.index == index && $0.percent != nil }
         let value = QuotaText.remainingText(window.remainingPercent)
         let reset = QuotaText.resetLine(window.resetAt, remaining: window.remainingPercent, now: now, countdown: .live)
         let expired = window.resetAt.map { $0 <= now } ?? false
@@ -237,7 +277,7 @@ struct DockQuotaTip: View {
                 if selected && quota.items.count > 1 {
                     ZStack {
                         Circle().stroke(color.opacity(0.3), lineWidth: 1.5)
-                        Circle().trim(from: 0, to: quota.percent / 100)
+                        Circle().trim(from: 0, to: (window.remainingPercent ?? 0) / 100)
                             .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                     }

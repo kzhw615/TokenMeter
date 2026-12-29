@@ -16,11 +16,11 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
   - 范围切换：今天 / 昨天 / 近 7 天 / 近 30 天 / 本月 / 上月 / 全部（一行分段选择器，带弹性滑块，按系统本地时区）
   - 口径切换：含缓存 / 不含缓存（影响用量与占比；费用按分量计价不受影响），选择会记住
   - **总览明细**　标题旁有小箭头的三栏都可以点。鼠标移入时，当前栏会高亮。点击后可在弹窗顶部切换明细和异常提醒。
-  - **订阅额度**　默认只显示能读到剩余比例的订阅，额度用完会显示 0%。一行最多显示三家，其余点「更多」查看。悬停可看最低剩余比例对应的周期和重置时间，点工具名查看全部周期。
+  - **订阅额度**　默认只显示能读到剩余比例的订阅，额度用完会显示 0%。一行最多显示三家，其余点「更多」查看。悬停可看各组当前受限的周期和重置时间，点工具名查看全部周期。
     - 点标题右侧的「显示」可勾选要看的订阅，选择会保留。全部取消后仍可从这里重新勾选，或打开「自动选择可读取的订阅」。选择只影响主面板，悬浮坞和后台查询不变。
     - 时钟表示上次读数。手选的订阅暂时读不到额度时显示破折号，点开可查看原因。点「刷新」可重查，Claude Code 只重新读取最近的本地快照。TokenMeter 只在本机缓存额度快照，不保存登录凭据。
     - **Codex** 每分钟通过本机 ChatGPT 登录态查询官方接口，显示套餐、每周和 5 小时额度及 Credits 余额。
-    - **Antigravity** 约每 5 分钟调用 `agy usage --json`，读取 Gemini 与 Claude·GPT 两组的每周和 5 小时额度。
+    - **Antigravity** 约每 5 分钟调用 `agy usage --json`。左半环和第一个百分比表示 Gemini，右半环和第二个百分比表示 Claude 与 GPT。每组分别取每周和 5 小时额度中较低的剩余比例。例如 `86%/0%` 表示 Gemini 仍有 86%，Claude 与 GPT 这一组已用完。
     - **OpenCode Go** 约每 5 分钟通过官方 CLI 的 `opencode api --standalone experimental.usage.limits` 读取当前工作区的 5 小时、每周和每月额度。月度以官方账单周期为准。请在支持该命令的 OpenCode CLI 中登录订阅所在工作区，无需另填密钥。确认已退出登录或工作区没有 Go 后会清除旧额度。
     - **Claude Code** 在「订阅额度 → 显示 → Claude Code → 接入设置」确认接入一次。需要 Claude Code 2.1.80+ 和支持[状态栏额度](https://code.claude.com/docs/en/statusline#rate-limit-usage)的 Claude 订阅。正常对话收到回复后才有读数，按实际返回显示 5 小时和 7 天额度，过期窗口自动移除。纯 API Key 用量不会换算成订阅余额。
       - 确认后才会修改 Claude Code 用户设置中的 `statusLine`，默认文件为 `~/.claude/settings.json`。已有命令会继续接收原始输入并显示原有输出。可从同一入口断开。项目级状态栏覆盖用户设置时，该项目可能没有读数。TokenMeter 仅保存百分比、重置时间及读取时间，不向 Claude 发送提问。
@@ -45,7 +45,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
   - 记住滚动位置：下次打开面板直接停在原处，不再先闪顶部
   - 键盘：`⌘R` 刷新、`Esc` 关闭、`⌘,` 打开设置；切换别的应用时自动收起
   - 悬浮坞底部工具图标显示运行、待阅读、空闲三种状态。悬停或通过辅助功能可查看工具名、状态及判断依据。工具顺序可自定义：**在坞里长按图标约 0.35 秒后上下拖动直接换位**，或在设置里拖动工具名排序，或右键该工具选「上移 / 下移」；设置里可一键「恢复默认顺序」。
-  - **悬浮坞额度环**　Codex、Antigravity、OpenCode（Go 订阅）、Claude Code 和 Copilot CLI 图标外的亮弧表示剩余订阅额度。多个周期或模型组取剩余比例最低的一项。悬停图标可查看每项的百分比、本地重置时间和倒计时，小环标出对应项。停在左侧状态灯上仍可查看任务详情。
+  - **悬浮坞额度环**　Codex、Antigravity、OpenCode（Go 订阅）、Claude Code 和 Copilot CLI 图标外的亮弧表示剩余订阅额度。同一模型组取剩余比例最低的周期，独立的模型组分段显示。悬停图标可查看各周期的百分比、本地重置时间和倒计时，小环标出各段对应的周期。停在左侧状态灯上仍可查看任务详情。
     - 剩余不超过 30% 时转橙，不超过 10% 时转红，用完显示红色虚线空环。没有可用数据时不画环。刷新失败或到期后，旧读数会变暗，等新数据返回再更新。
     - 与面板共用额度数据，悬停不会额外发起查询。工具开始运行时图标渐亮，待阅读时保持全亮，空闲后渐暗。开启 macOS「减少动态效果」可关闭图标渐变、扫光和卡片入场动画。
   - 侧边悬浮坞：贴边吸附在屏幕左/右边缘的**纯黑舱体**（凹弧喇叭口融进屏边、始终置顶、全空间可见、四角全透明），显示今日用量/费用/燃烧速率或命中率；按住拖拽脱离为圆角浮块，松手滑向较近一侧并形变融合；设置可切换左/右、位置记忆、双击回位；**点击弹出完整大面板窗口**，解决菜单栏空间被其他 App 挤压的问题
@@ -70,10 +70,12 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
 
 ## 支持的数据源
 
+通过 **T3 Code** 发起的调用归入实际工具。升级后会自动补计本机仍保留的历史记录，无需清空缓存。比如通过 Antigravity 调用 Claude，用量归入「Antigravity」，模型列表中仍显示 Claude。其他工具继续按各自的本地日志统计，远端服务未在本机留下用量时无法补计。
+
 | 来源 | 日志位置 | 取数字段 |
 | --- | --- | --- |
 | Claude Code | `~/.claude/projects/**/*.jsonl`（含 subagents） | `type=assistant` 的 `message.usage{input_tokens,cache_creation_input_tokens,cache_read_input_tokens,output_tokens}`，按 message.id 去重 |
-| Codex CLI / Desktop | `~/.codex/sessions/**/rollout-*.jsonl` 与 `.jsonl.zst`（新版会话为 zstd 压缩）、`archived_sessions/` | `event_msg.payload.type=token_count` 的 `info.last_token_usage`（单次增量），模型取 `session_meta.payload.model` / `thread_settings.model` / `base_instructions.provenance.model` |
+| Codex CLI / Desktop | `~/.codex/sessions/**/rollout-*.jsonl` 与 `.jsonl.zst`、`archived_sessions/`，以及 `~/.t3/userdata/usage/codex-samples/*/*.jsonl` | 原生记录取 `token_count` 的 `info.last_token_usage`（单次增量）。T3 的补充记录取 `token_usage_record`，按线程和响应去重，归入原 Codex 会话。 |
 | DSH（DeepSeek Harness） | `~/.dsh/sessions/*/*/session.v*.jsonl.zstd`（zstd） | `assistant/message` 事件的 `data.usage{inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens}`；模型取 `data.stream` 里 finish chunk 的 `replayState.response.model` |
 | WorkBuddy | `~/.workbuddy/projects/**/*.jsonl` 和 `~/.workbuddy/traces/*/trace_*.jsonl` | 新版读取 `providerData.usage`，旧版读取 generation span 的 `span_end.toolOutput`。两个目录都参与扫描、监听与活动探测。 |
 | OpenCode（含 OpenChamber 等客户端） | `~/.local/share/opencode/opencode.db` | 兼容两套表结构：旧 `message` 表的 `data.tokens{input,output,reasoning,cache{read,write}}`/`data.modelID`；新 `session_message` + `session_v2` 的 `data.tokens`/`data.model.id` |
@@ -86,7 +88,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
 | OpenMausBot | `~/.openmausbot/usage/*.jsonl` | 每行 usage 字段（模型名去掉 `chatgpt-http::` / `auto/` 等驱动前缀） |
 | oh-my-pi（omp） | `~/.omp/agent/sessions/**/*.jsonl` | 主对话取 `message.usage{input,output,cacheRead,cacheWrite}`（role=assistant）；标题生成、补全预测等辅助调用取 `model_usage` 行的 `usage`（单独计费，同样计入）。项目取会话 `cwd` 的目录名。 |
 | CodeBuddy（CodeBuddy Code CLI，T3 Code 里的 Codebuddy Code） | `~/.codebuddy/traces/<pid>/trace_*.jsonl` | `span_end` 的 `type=generation`：`inputTokens`/`outputTokens`/`model`；`inputTokens` 含 `cached_tokens`（在 `toolOutput` 的 `usage.prompt_tokens_details`），扣出记作 cacheRead。项目从 `~/.codebuddy/logs/<日期>/<项目>__*.log` 的 `Workspace Path:` 首行按会话映射。 |
-| Antigravity（Google） | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/brain/*/.system_generated/logs/` | 读取 `PLANNER_RESPONSE` 的模型和用量，项目取自 `conversation_summaries.workspace_uris`。优先使用 `transcript_full.jsonl`，缺失时读取 `transcript.jsonl`，跳过 `chunks/` 切片。 |
+| Antigravity（Google） | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli,antigravity-acp}/` 和 `~/.t3/userdata/providers/antigravity/*/antigravity-acp/` 下的 `brain/*/.system_generated/logs/` | 读取 `PLANNER_RESPONSE` 的模型和用量，项目取自所在目录的 `conversation_summaries.workspace_uris`。同一会话只取一份转录，优先使用 `transcript_full.jsonl`，缺失或为空时读取 `transcript.jsonl`，跳过 `chunks/` 切片。 |
 | Reasonix | `~/.reasonix/usage.jsonl` | 每行 usage 字段 |
 | Droid | `~/.factory/sessions/**` | 会话 JSON 的 `tokenUsage` 字段 |
 

@@ -4,6 +4,22 @@ import TokenMeterCore
 
 /// 订阅额度在界面 / 终端里的本地化文案与时间格式。
 enum QuotaText {
+    /// 接口可能改变分组顺序。摘要、环和明细固定从 Gemini 开始。
+    static func orderedGroups(_ provider: ProviderQuota) -> [QuotaGroup] {
+        let groups = provider.groups.filter { !$0.windows.isEmpty }
+        guard provider.id == SubscriptionQuota.antigravityProviderID else { return groups }
+        let order = ["gemini", "thirdParty"]
+        return groups.sorted { (order.firstIndex(of: $0.id) ?? order.count) < (order.firstIndex(of: $1.id) ?? order.count) }
+    }
+
+    static func heading(_ group: QuotaGroup, provider: ProviderQuota, position: Int) -> String? {
+        let count = provider.groups.filter { !$0.windows.isEmpty }.count
+        if count == 2 {
+            return L10n.t(position == 0 ? "左环" : "右环") + " · " + groupTitle(group)
+        }
+        return provider.id == SubscriptionQuota.antigravityProviderID || count > 1 ? groupTitle(group) : nil
+    }
+
     static func groupTitle(_ g: QuotaGroup) -> String {
         switch g.id {
         case "gemini": return L10n.t("Gemini 模型")
@@ -49,10 +65,12 @@ enum QuotaText {
             if provider.status != .ok { return L10n.t(provider.message ?? "暂时无法读取额度") }
             return L10n.t(provider.groups.allSatisfy { $0.windows.isEmpty } ? "订阅接口没有返回额度窗口" : "额度未知")
         }
-        let window = quota.items[quota.minimumIndex].window
-        let label = [quota.minimumHeading, windowTitle(window), remainingText(quota.percent)]
-            .compactMap { $0 }.joined(separator: " · ")
-        var lines = [label, resetLine(quota.resetAt, remaining: quota.percent, now: now)]
+        var lines: [String] = []
+        for limit in quota.limits {
+            lines.append([limit.heading, windowTitle(limit.window), remainingText(limit.percent)]
+                .compactMap { $0 }.joined(separator: " · "))
+            lines.append(resetLine(limit.window.resetAt, remaining: limit.percent, now: now))
+        }
         if quota.isHistorical(at: now) {
             let message = L10n.t(quota.refreshFailed ? "刷新失败，显示上次结果" : "上次结果")
             lines.append(message + " · " + updatedText(quota.updatedAt, now: now))

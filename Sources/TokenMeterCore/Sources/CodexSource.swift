@@ -15,8 +15,21 @@ public struct CodexSource: UsageSource {
     public var enabledByDefault: Bool { true }
 
     private let base: String
+    private let sampleRoot: String?
     public init(baseDir: String? = nil) {
         base = baseDir ?? ProcessInfo.processInfo.environment["TOKENMETER_CODEX_DIR"] ?? "~/.codex"
+        // 指到隔离的 Codex 目录时，不能混入当前账号的 T3 用量。
+        // .codex 可能还不存在，只解析父目录的 /var 与 /private/var 等别名。
+        let root = URL(fileURLWithPath: SourcePaths.expand(base), isDirectory: true)
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let isDefault = base == "~/.codex" || (root.lastPathComponent == ".codex"
+            && root.deletingLastPathComponent().resolvingSymlinksInPath().path == home.resolvingSymlinksInPath().path)
+        sampleRoot = baseDir == nil && isDefault ? AgentLogPaths().codexSamples : nil
+    }
+
+    init(baseDir: String, sampleRoot: String) {
+        base = baseDir
+        self.sampleRoot = sampleRoot
     }
 
     public func logFiles() -> [String] {
@@ -35,19 +48,23 @@ public struct CodexSource: UsageSource {
         var project = "-"
         var offset: Int64 = 0
         var readOK = true
+        var ledger: T3CodexSamples.NativeLedger?
     }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
         let files = logFiles()
+        let samples = T3CodexSamples(root: sampleRoot, cache: cache)
         let builder = BucketBuilder(tool: displayName)
         var threadModels = cache.threadModels ?? [:]
         typealias Job = (path: String, size: Int64, mtime: Double, old: ScanCache.Entry?)
         var jobs: [Job] = []
         var waiting: [(path: String, entry: ScanCache.Entry)] = []
-        var failed = 0
+        var failed = samples.failed
         let prints = SourcePaths.parallelFingerprints(files)
         for (i, path) in files.enumerated() {
             var old = cache.entries[path]
+            // 只有新出现 T3 补充记录的原生线程需要补建去重索引。
+            if let id = old?.threadID, samples.threads.contains(id), old?.t3Ledger == nil { old = nil }
             guard let fp = prints[i] else {
                 failed += 1
                 if let old { builder.merge(old.buckets) }
@@ -74,17 +91,18 @@ public struct CodexSource: UsageSource {
 
         BoundedParallel.chunkedMap(jobs, chunkSize: 16, transform: { job in
             defer { ScanProgressReporter.current?.bump() }
-            return parseFileDetailed(path: job.path, size: job.size, old: job.old)
+            return parseFileDetailed(path: job.path, size: job.size, old: job.old, sampleThreads: samples.threads)
         }, handle: { job, parsed in
             guard parsed.readOK else {
                 failed += 1
                 if let old = cache.entries[job.path] { builder.merge(old.buckets) }
                 return
             }
-            let entry = ScanCache.Entry(size: job.size, mtime: job.mtime, buckets: parsed.buckets,
+            var entry = ScanCache.Entry(size: job.size, mtime: job.mtime, buckets: parsed.buckets,
                                         offset: parsed.offset, lastModel: parsed.model, lastTotalSig: parsed.lastTotalSig,
                                         parserRevision: 1, threadID: parsed.threadID, parentID: parsed.parentID,
                                         project: parsed.project, tailDigest: ScanCache.tailDigest(path: job.path, at: parsed.offset))
+            entry.t3Ledger = parsed.ledger
             cache.put(entry, for: job.path)
             if parsed.model == "unknown", parsed.parentID != nil {
                 waiting.append((job.path, entry))
@@ -117,9 +135,10 @@ public struct CodexSource: UsageSource {
             builder.merge(entry.buckets)
         }
         cache.threadModels = threadModels
-        return ScanResult(buckets: builder.buckets, files: files.count,
+        let paths = files + samples.merge(native: files, cache: &cache, into: builder)
+        return ScanResult(buckets: builder.buckets, files: paths.count,
                           note: failed == 0 ? nil : "\(failed) 份 Codex 日志未能更新，将重试",
-                          failedFiles: failed, sessionPaths: files)
+                          failedFiles: failed, sessionPaths: paths)
     }
 
     /// 旧 v9 可能将半条 JSON 的末尾当成了偏移。只在该文件首次增长时核对旧位置。
@@ -171,12 +190,17 @@ public struct CodexSource: UsageSource {
         parseFileDetailed(path: path).buckets
     }
 
-    func parseFileDetailed(path: String, size: Int64? = nil, old: ScanCache.Entry? = nil) -> Parsed {
+    func parseFileDetailed(path: String, size: Int64? = nil, old: ScanCache.Entry? = nil,
+                           sampleThreads: Set<String> = []) -> Parsed {
         let state = ParseState()
+        state.sampleThreads = sampleThreads
+        let keep: (UnsafeRawBufferPointer) -> Bool = { buf in
+            Self.needsLine(buf) || (state.ledger != nil && JSONUtil.bytesContain(buf, "\"token_usage_record\""))
+        }
         let failed = Parsed(buckets: [], model: "unknown", readOK: false)
         var boundary: Int64 = 0
         if path.hasSuffix(".zst") {
-            guard Zstd.forEachDecompressedLine(path: path, where: Self.needsLine, state.consume) else { return failed }
+            guard Zstd.forEachDecompressedLine(path: path, where: keep, state.consume) else { return failed }
         } else {
             guard let size = size ?? ScanCache.currentFingerprint(path: path)?.size,
                   let end = LineReader.lastCompleteLineBoundary(path: path, limit: size, acceptFinalJSON: true)
@@ -188,6 +212,7 @@ public struct CodexSource: UsageSource {
                 state.builder.merge(old.buckets)
                 state.model = old.lastModel ?? "unknown"
                 state.threadID = old.threadID
+                state.ledger = old.t3Ledger
                 state.parentID = old.parentID
                 state.lastTotalSig = old.lastTotalSig
                 state.builder.project = old.project ?? old.buckets.first?.project ?? "-"
@@ -203,12 +228,12 @@ public struct CodexSource: UsageSource {
                 }
             }
             guard let reader = LineReader(path: path, offset: UInt64(start), endOffset: UInt64(end)) else { return failed }
-            reader.forEachLine(where: Self.needsLine, state.consume)
+            reader.forEachLine(where: keep, state.consume)
             guard reader.readSucceeded else { return failed }
         }
         return Parsed(buckets: state.builder.buckets, model: state.model,
                       threadID: state.threadID, parentID: state.parentID, lastTotalSig: state.lastTotalSig,
-                      project: state.builder.project, offset: boundary)
+                      project: state.builder.project, offset: boundary, ledger: state.ledger)
     }
 
     /// 字节层谓词：这行是否可能影响解析结果。
@@ -221,19 +246,37 @@ public struct CodexSource: UsageSource {
             || JSONUtil.bytesContain(buf, "\"turn_context\"")
     }
 
+    static func counts(_ usage: [String: Any]) -> TokenCounts {
+        let input = JSONUtil.int(usage, "input_tokens")
+        let cached = JSONUtil.int(usage, "cached_input_tokens")
+        let written = JSONUtil.int(usage, "cache_write_input_tokens")
+        // output_tokens 已含 reasoning_output_tokens。
+        return TokenCounts(input: max(0, input - cached - written), output: JSONUtil.int(usage, "output_tokens"),
+                           cacheRead: cached, cacheWrite: written)
+    }
+
     final class ParseState {
         let builder = BucketBuilder(tool: "Codex")
         var model = "unknown"
         var threadID: String?
         var parentID: String?
         var lastTotalSig: String?
+        var sampleThreads = Set<String>()
+        var ledger: T3CodexSamples.NativeLedger?
 
         func consume(_ line: String) {
+            if ledger != nil, line.contains("\"token_usage_record\""),
+               let o = JSONUtil.object(line), JSONUtil.string(o, "type") == "token_usage_record",
+               let payload = JSONUtil.dict(o, "payload") {
+                ledger?.response(payload)
+                return
+            }
             if line.contains("\"session_meta\"") || line.contains("thread_settings_applied") || line.contains("\"turn_context\"") {
                 if let m = CodexSource.extractModel(line: line) { model = m }
                 if let o = JSONUtil.object(line), let payload = JSONUtil.dict(o, "payload") {
                     if JSONUtil.string(o, "type") == "session_meta" {
                         threadID = JSONUtil.string(payload, "id") ?? JSONUtil.string(payload, "session_id")
+                        if let threadID, sampleThreads.contains(threadID), ledger == nil { ledger = .init() }
                         parentID = JSONUtil.string(payload, "parent_thread_id")
                             ?? JSONUtil.dict(payload, "source")
                                 .flatMap { JSONUtil.dict($0, "subagent") }
@@ -267,18 +310,10 @@ public struct CodexSource: UsageSource {
                 }
             }
             let inputAll = JSONUtil.int(u, "input_tokens")
-            let cached = JSONUtil.int(u, "cached_input_tokens")
-            let cacheWrite = JSONUtil.int(u, "cache_write_input_tokens")
-            // output_tokens 已含 reasoning_output_tokens（total=input+output 恒等式验证）
-            let output = JSONUtil.int(u, "output_tokens")
-            let counts = TokenCounts(
-                input: max(0, inputAll - cached - cacheWrite),
-                output: output,
-                cacheRead: cached,
-                cacheWrite: cacheWrite
-            )
+            let counts = CodexSource.counts(u)
             guard counts.total > 0 else { return }
             let date = JSONUtil.date(o, "timestamp") ?? Date()
+            ledger?.counted(counts, at: date, id: JSONUtil.string(payload, "response_id"))
             let isLongContext = Int64(inputAll) > PricingTable.openAILongContextThreshold
             builder.add(date: date, model: model, counts: counts, longContext: isLongContext)
         }

@@ -23,6 +23,8 @@ public struct CacheVerification: Codable, Sendable {
 
     public init(cache: ScanCache, limit: Int = 10, now: Date = Date(), quietSeconds: TimeInterval = 60) {
         let candidates = cache.entries.filter { path, entry in
+            // T3 补充记录需要与原生线程合并去重，不能用单份 rollout 的解析器复算。
+            guard entry.t3Samples == nil else { return false }
             guard let name = entry.buckets.first?.tool else {
                 return path.contains("/.dsh/sessions/") || path.contains("/.codex/sessions/") ||
                     path.contains("/.codex/archived_sessions/")

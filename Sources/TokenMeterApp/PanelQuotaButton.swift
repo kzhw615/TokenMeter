@@ -7,32 +7,30 @@ struct PanelQuotaButton<Detail: View>: View {
     let provider: ProviderQuota
     let tint: Color
     let fitNames: Bool
+    let compact: Bool
     @ViewBuilder var detail: () -> Detail
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
     @State private var showing = false
 
     var body: some View {
         let quota = DockQuota(provider: provider)
-        let value = QuotaText.remainingText(quota?.percent, compact: true)
         let stale = quota?.isHistorical(at: .now) ?? false
         let hint = QuotaText.summaryHelp(provider, quota: quota)
         Button {
             showing.toggle()
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: compact ? 2.5 : 4) {
                 indicator(quota, stale: stale)
                     .frame(width: 13, height: 13)
                 Text(provider.displayName).lineLimit(1).minimumScaleFactor(0.9)
-                Text(value)
-                    .fontWeight(.semibold).monospacedDigit().fixedSize()
-                    .foregroundStyle(quota == nil || stale ? Color.secondary : .primary)
-                    .rolling(value)
+                values(quota, stale: stale)
             }
-            .font(.system(size: 11.5))
+            .font(.system(size: compact ? 10.5 : 11.5))
             .fixedSize(horizontal: fitNames, vertical: false)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, compact ? 3 : 6)
             .frame(maxWidth: .infinity, minHeight: 28)
             .background(RoundedRectangle(cornerRadius: 6)
                 .fill(Color.primary.opacity(showing ? 0.12 : hovered ? 0.08 : 0)))
@@ -50,17 +48,25 @@ struct PanelQuotaButton<Detail: View>: View {
         }
     }
 
+    private func values(_ quota: DockQuota?, stale: Bool) -> some View {
+        let values = quota?.limits.map(\.percent) ?? [nil]
+        return HStack(spacing: 1) {
+            ForEach(values.indices, id: \.self) { i in
+                if i > 0 { Text("/").foregroundStyle(.tertiary) }
+                let value = QuotaText.remainingText(values[i], compact: true)
+                Text(value)
+                    .foregroundStyle(stale || values[i] == nil ? Color.secondary
+                                     : values.count > 1 && values[i] == 0 ? .red : .primary)
+                    .rolling(value)
+            }
+        }
+        .fontWeight(.semibold).monospacedDigit().fixedSize()
+    }
+
     @ViewBuilder
     private func indicator(_ quota: DockQuota?, stale: Bool) -> some View {
         if let quota, !stale {
-            let color = quota.percent <= 10 ? Color.red : quota.percent <= 30 ? .orange : tint
-            ZStack {
-                Circle().strokeBorder(color.opacity(0.2), lineWidth: 2.5)
-                Circle().inset(by: 1.25).trim(from: 0, to: quota.percent / 100)
-                    .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-            }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: quota.percent)
+            QuotaRingMark(quota: quota, diameter: 13, dark: colorScheme == .dark, panelTint: tint)
         } else {
             Image(systemName: stale ? "clock" : "questionmark.circle")
                 .font(.callout)

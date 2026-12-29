@@ -16,10 +16,15 @@ final class FolderWatcher {
 
     private let paths: [String]
     private let latency: TimeInterval
+    private var watched: [String] = []
 
-    func start() {
+    /// 首次使用某个工具可能晚于 App 启动。只在根目录集合发生变化时重建监听。
+    @discardableResult
+    func startIfPathsChanged() -> Bool {
         let existing = paths.filter { FileManager.default.fileExists(atPath: $0) }
-        guard !existing.isEmpty else { return }
+        guard existing != watched else { return false }
+        stop()
+        guard !existing.isEmpty else { return true }
         let cfPaths = existing as CFArray
         var ctx = FSEventStreamContext(
             version: 0,
@@ -48,10 +53,12 @@ final class FolderWatcher {
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             latency,
             FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagUseCFTypes)
-        ) else { return }
+        ) else { return false }
         stream = s
         FSEventStreamSetDispatchQueue(s, DispatchQueue.main)
-        FSEventStreamStart(s)
+        guard FSEventStreamStart(s) else { stop(); return false }
+        watched = existing
+        return true
     }
 
     func stop() {
@@ -60,6 +67,7 @@ final class FolderWatcher {
         FSEventStreamInvalidate(s)
         FSEventStreamRelease(s)
         stream = nil
+        watched = []
     }
 }
 #endif

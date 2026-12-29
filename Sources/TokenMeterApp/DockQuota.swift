@@ -2,7 +2,7 @@
 import Foundation
 import TokenMeterCore
 
-/// 面板和悬浮坞共用同一份摘要。取所有模型组和周期中的最低剩余比例，保留原顺序供核对。
+/// 同组周期同时生效，取其中的最低值。不同模型组能独立使用，各自占一段圆环。
 struct DockQuota: Equatable {
     struct Item: Equatable {
         let heading: String?
@@ -15,8 +15,17 @@ struct DockQuota: Equatable {
     let staleAt: Date
     let refreshFailed: Bool
     let items: [Item]
-    let minimumIndex: Int
-    let percent: Double
+    struct Limit: Equatable {
+        let heading: String?
+        let index: Int
+        let window: QuotaWindow
+        var percent: Double? { window.remainingPercent }
+    }
+    let limits: [Limit]
+
+    var compactText: String {
+        limits.map { QuotaText.remainingText($0.percent, compact: true) }.joined(separator: "/")
+    }
 
     init?(source: String, providers: [ProviderQuota]) {
         // 用户手动标记的包月工具只有费用估算，不能据此推算剩余额度。
@@ -37,21 +46,25 @@ struct DockQuota: Equatable {
         guard provider.status == .ok else { return nil }
         let id = provider.providerID
         var rows: [Item] = []
-        for group in provider.groups {
-            let showGroup = id == SubscriptionQuota.antigravityProviderID || provider.groups.count > 1
+        var limits: [Limit] = []
+        let groups = QuotaText.orderedGroups(provider)
+        for (position, group) in groups.enumerated() {
+            let start = rows.count
+            let heading = QuotaText.heading(group, provider: provider, position: position)
             for (i, var window) in group.windows.enumerated() {
                 window.remainingPercent = window.remainingPercent.flatMap { $0.isFinite ? min(100, max(0, $0)) : nil }
-                rows.append(Item(heading: showGroup && i == 0 ? QuotaText.groupTitle(group) : nil, window: window))
+                rows.append(Item(heading: i == 0 ? heading : nil, window: window))
+            }
+            // 相同百分比优先较早重置的周期。未知组保留自己的位置，不冒充 0%。
+            if let index = (start..<rows.count).min(by: { a, b in
+                let x = rows[a].window, y = rows[b].window
+                return (x.remainingPercent ?? .infinity, x.resetAt ?? .distantFuture)
+                    < (y.remainingPercent ?? .infinity, y.resetAt ?? .distantFuture)
+            }) {
+                limits.append(Limit(heading: heading, index: index, window: rows[index].window))
             }
         }
-        // 同比例优先显示最近有重置时间的窗口。未知值不能当成 0%，也不能当成满额。
-        guard let minimum = rows.indices.min(by: { a, b in
-            let x = rows[a].window, y = rows[b].window
-            if x.remainingPercent == y.remainingPercent {
-                return (x.resetAt ?? .distantFuture) < (y.resetAt ?? .distantFuture)
-            }
-            return (x.remainingPercent ?? .infinity) < (y.remainingPercent ?? .infinity)
-        }), let remaining = rows[minimum].window.remainingPercent else { return nil }
+        guard limits.contains(where: { $0.percent != nil }) else { return nil }
         name = provider.displayName
         plan = provider.plan
         updatedAt = provider.updatedAt
@@ -59,20 +72,12 @@ struct DockQuota: Equatable {
         staleAt = updatedAt.addingTimeInterval(QuotaStore.freshInterval(id) + 60)
         refreshFailed = provider.warning != nil
         items = rows
-        minimumIndex = minimum
-        percent = remaining
-    }
-
-    var resetAt: Date? { items[minimumIndex].window.resetAt }
-
-    /// 分组标题只标在组内第一项，最低额度可能来自同组的后续周期。
-    var minimumHeading: String? {
-        items[...minimumIndex].last(where: { $0.heading != nil })?.heading
+        self.limits = limits
     }
 
     /// 日期到点不等于已拿到新额度。保留最后一次读数，直至服务返回新快照。
     func isHistorical(at now: Date) -> Bool {
-        refreshFailed || now >= staleAt || (resetAt.map { $0 <= now } ?? false)
+        refreshFailed || now >= staleAt || limits.contains { ($0.window.resetAt ?? .distantFuture) <= now }
     }
 
     func accessibilityText(now: Date = Date()) -> String {
@@ -81,7 +86,8 @@ struct DockQuota: Equatable {
         for (i, item) in items.enumerated() {
             if let heading = item.heading { lines.append(heading) }
             let w = item.window
-            let prefix = i == minimumIndex && items.count > 1 ? L10n.t("圆环") + " · " : ""
+            let selected = limits.contains { $0.index == i && $0.percent != nil }
+            let prefix = selected && items.count > 1 ? L10n.t("圆环") + " · " : ""
             lines.append(prefix + QuotaText.windowTitle(w) + " · " + QuotaText.remainingText(w.remainingPercent))
             lines.append(QuotaText.resetLine(w.resetAt, remaining: w.remainingPercent, now: now, countdown: .absoluteOnly))
         }

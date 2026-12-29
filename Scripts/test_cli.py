@@ -170,6 +170,46 @@ assert sys.stdin.buffer.read() == b""
         self.assertEqual(window["remainingPercent"], 24.5)
         self.assertEqual(window["kind"], "fiveHour")
 
+    def test_t3_history_goes_to_the_native_tool_once(self):
+        agy = self.home / ".t3/userdata/providers/antigravity/instance/antigravity-acp"
+        logs = agy / "brain/fake-thread/.system_generated/logs"
+        logs.mkdir(parents=True)
+        old = (self.now - timedelta(days=10)).isoformat(timespec="seconds")
+        entry = line(dict(type="PLANNER_RESPONSE", model="claude-opus", created_at=old,
+                          input_tokens=80, cache_read_tokens=10, output_tokens=5))
+        for name in ["transcript.jsonl", "transcript_full.jsonl"]:
+            (logs / name).write_text(entry)
+        self.codex("t3", "Demo", 200)
+        samples = self.home / ".t3/userdata/usage/codex-samples/profile/thread.jsonl"
+        samples.parent.mkdir(parents=True)
+        record = line(dict(type="token_usage_record", timestamp=old, payload=dict(
+            response_id="sample", usage=dict(input_tokens=50, cached_input_tokens=20, output_tokens=2))))
+        samples.write_text(line(dict(type="session_meta", payload=dict(id="test-secret-t3")))
+                           + line(dict(type="turn_context", payload=dict(model="qwen-new"))) + record * 2)
+        report = self.result("report", "-r", "all")
+        self.assertEqual({t["tool"] for t in report["tools"]}, {"Codex", "Antigravity"})
+        self.assertEqual(report["requests"], 3)
+        self.assertEqual(self.result("report", "-r", "today")["requests"], 1)
+        for tool, total in [("Codex", 252), ("Antigravity", 95)]:
+            ranking = self.result("sessions", "--tool", tool, "-r", "all")
+            self.assertEqual(ranking["sessionCount"], 1)
+            self.assertEqual(ranking["attributedTokens"], total)
+        self.assertEqual(report["counts"], self.result("report", "-r", "all", "--no-cache")["counts"])
+        with (logs / "transcript_full.jsonl").open("a") as fp:
+            fp.write(entry.replace(old, self.now.isoformat(timespec="seconds")))
+        self.assertEqual(self.result("report", "-r", "today", "--tool", "Antigravity")["requests"], 1)
+
+    def test_t3_codex_samples_respect_overridden_codex_home(self):
+        samples = self.home / ".t3/userdata/usage/codex-samples/profile/thread.jsonl"
+        samples.parent.mkdir(parents=True)
+        samples.write_text(line(dict(type="session_meta", payload=dict(id="thread")))
+                           + line(dict(type="turn_context", payload=dict(model="qwen")))
+                           + line(dict(type="token_usage_record", timestamp=self.now.isoformat(), payload=dict(
+                               response_id="id", usage=dict(input_tokens=40, cached_input_tokens=0, output_tokens=1)))))
+        self.assertEqual(self.result("report", "-r", "all")["requests"], 1)
+        self.env["TOKENMETER_CODEX_DIR"] = str(self.home / "isolated")
+        self.assertEqual(self.result("report", "-r", "all")["requests"], 0)
+
     def test_reports_and_filters(self):
         self.codex("one", "alpha", 100, cached=35)
         self.codex("two", "private-project", 200)

@@ -16,25 +16,50 @@ public struct AntigravitySource: UsageSource {
     public var displayName: String { "Antigravity" }
     public var enabledByDefault: Bool { true }
 
-    private static var bases: [String] {
-        ["~/.gemini/antigravity", "~/.gemini/antigravity-ide", "~/.gemini/antigravity-cli"]
-    }
-
-    public init() {}
+    private let paths: AgentLogPaths
+    public init(paths: AgentLogPaths = AgentLogPaths()) { self.paths = paths }
 
     public func scan(cache: inout ScanCache) -> ScanResult {
         let builder = BucketBuilder(tool: "Antigravity")
         var files: [String] = []
-        for rawBase in Self.bases {
-            let base = SourcePaths.expand(rawBase)
-            guard FileManager.default.fileExists(atPath: base) else { continue }
+        let bases = paths.antigravityBases
+        // 同一会话可能在原生目录与多个 ACP 配置间迁移。只取一份用量记录最完整的转录。
+        var chosen: [String: (base: String, path: String)] = [:]
+        var mergedProjects: [String: ProjectName.Resolution] = [:]
+        var projectMaps: [String: [String: ProjectName.Resolution]] = [:]
+        for base in bases {
             let projects = Self.projectMap(base: base)
+            projectMaps[base] = projects
+            for (id, project) in projects where project.name != "-" && mergedProjects[id] == nil {
+                mergedProjects[id] = project
+            }
+            for path in Self.transcriptFiles(base: base) {
+                guard let id = Self.conversationID(path: path) else { continue }
+                let alternate = path.hasSuffix("/transcript_full.jsonl") ? "transcript.jsonl" : "transcript_full.jsonl"
+                cache.dropEntry(path: (path as NSString).deletingLastPathComponent + "/" + alternate)
+                if let prior = chosen[id] {
+                    if priority(path, cache: cache) <= priority(prior.path, cache: cache) {
+                        cache.dropEntry(path: path)
+                        continue
+                    }
+                    cache.dropEntry(path: prior.path)
+                }
+                chosen[id] = (base, path)
+            }
+        }
+        let byBase = Dictionary(grouping: chosen.values, by: \.base)
+        for base in bases {
+            guard let transcripts = byBase[base]?.map(\.path) else { continue }
+            var resolved = projectMaps[base] ?? [:]
+            for path in transcripts {
+                if let id = Self.conversationID(path: path), resolved[id] == nil { resolved[id] = mergedProjects[id] }
+            }
+            let projects = resolved
             if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
                 let browserCount = projects.values.filter { $0.name == "浏览器会话" }.count
                 let text = "DBG antigravity base=\(base) 映射=\(projects.count) 浏览器会话=\(browserCount)\n"
                 FileHandle.standardError.write(Data(text.utf8))
             }
-            let transcripts = Self.transcriptFiles(base: base)
             files.append(contentsOf: transcripts)
             let prints = SourcePaths.parallelFingerprints(transcripts)
             var toParse: [String] = []
@@ -66,6 +91,14 @@ public struct AntigravitySource: UsageSource {
         return ScanResult(buckets: builder.buckets, files: files.count, sessionPaths: files)
     }
 
+    /// 只在跨目录出现相同会话 ID 时比较。旧目录的 full 可能早已停止更新。
+    private func priority(_ path: String, cache: ScanCache) -> (Int, Int, Double) {
+        let fp = ScanCache.fingerprint(path: path)
+        let buckets = cache.cachedBuckets(path: path) ?? parse(path: path, projects: [:])
+        let requests = buckets.reduce(0) { $0 + $1.requests }
+        return (requests, path.hasSuffix("/transcript_full.jsonl") ? 1 : 0, fp?.mtime ?? 0)
+    }
+
     /// brain/<会话 id>/.system_generated/logs/ 下的完整转录（不含 chunks/ 切片）
     static func transcriptFiles(base: String) -> [String] {
         let fm = FileManager.default
@@ -80,6 +113,7 @@ public struct AntigravitySource: UsageSource {
                 let url = URL(fileURLWithPath: p)
                 guard let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
                       let mtime = vals.contentModificationDate else { continue }
+                if vals.fileSize == 0 { continue }
                 if let cutoff, mtime < cutoff { break }
                 if let size = vals.fileSize {
                     SourcePaths.rememberAttr(p, size: Int64(size), mtime: mtime.timeIntervalSince1970)
@@ -94,7 +128,7 @@ public struct AntigravitySource: UsageSource {
     /// 会话 id → 项目名。
     ///
     /// 数据源是 conversation_summaries：
-    ///   - workspace_uris：file:// 数组，取最后一个路径的 basename 最准
+    ///   - workspace_uris：file:// 数组，取第一个工作区
     ///   - agent_name = "browser"：Antigravity 的浏览器 agent 会话，本来就没有 workspace
     ///   - project_id：同一项目下所有会话共享。没有 workspace 的会话可以借同项目的
     ///     其他会话推断出项目名；整个项目都没 workspace 时，只要其中有浏览器会话，

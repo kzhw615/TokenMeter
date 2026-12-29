@@ -20,6 +20,10 @@ public struct ScanCache: Codable, Sendable {
         public var project: String?
         /// 对文件标识和已消费前缀的多处样本做摘要，检测常见轮换或重写。
         public var tailDigest: UInt64?
+        // 仅参与 T3 对账的 Codex 线程需要这些字段。旧缓存可直接读取。
+        var t3Ledger: T3CodexSamples.NativeLedger?
+        var t3Inputs: String?
+        var t3Samples: [T3CodexSamples.Record]?
         public init(size: Int64, mtime: Double, buckets: [UsageBucket], offset: Int64 = 0,
                     lastModel: String? = nil, lastTotalSig: String? = nil,
                     parserRevision: Int? = nil, threadID: String? = nil, parentID: String? = nil, project: String? = nil,
