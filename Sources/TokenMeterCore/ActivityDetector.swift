@@ -27,6 +27,7 @@ public enum ActivityDetector {
         case "DSH": return "依据：DSH 会话锁 + 日志事件"
         case "Antigravity": return "依据：Antigravity CLI 进程 + 日志写入"
         case "CodeBuddy": return "依据：CodeBuddy CLI 进程 + 日志写入"
+        case "Oh My Pi": return "依据：Oh My Pi CLI 进程 + 日志写入"
         default: return "依据：日志写入时间（推断）"
         }
     }
@@ -37,7 +38,7 @@ public enum ActivityDetector {
         case "WorkBuddy": return "真实已读"
         case "Codex": return "任务状态库"
         case "DSH": return "会话锁"
-        case "Antigravity", "CodeBuddy": return "进程+日志"
+        case "Antigravity", "CodeBuddy", "Oh My Pi": return "进程+日志"
         default: return "日志时间"
         }
     }
@@ -317,6 +318,7 @@ public enum ActivityDetector {
             }
             if item.name == "Antigravity", cli.antigravity { return item.name }
             if item.name == "CodeBuddy", cli.codebuddy { return item.name }
+            if item.name == "Oh My Pi", cli.ohMyPi { return item.name }
             if let d = item.lastActive, now.timeIntervalSince(d) <= window { return item.name }
             return nil
         }
@@ -328,6 +330,8 @@ public enum ActivityDetector {
     public struct CLIProcessState: Sendable {
         public var antigravity = false
         public var codebuddy = false
+        /// `omp --print` 非交互任务在跑（这类调用整轮结束才写会话日志）
+        public var ohMyPi = false
     }
 
     /// 扫描进程表：`agy`（Antigravity CLI）与带 codebuddy 脚本参数的 node（CodeBuddy Code CLI）。
@@ -348,6 +352,10 @@ public enum ActivityDetector {
             if path.hasSuffix("/agy") {
                 // 常驻 ACP 连接和 TokenMeter 自己的额度查询都不能证明有任务在运行。
                 if isActiveAgyCommand(processArguments(pid: pid)) { out.antigravity = true }
+            } else if path.hasSuffix("/omp") {
+                // Oh My Pi 的 --print 非交互模式整轮结束前不写会话日志，只看 mtime 会在长请求里熄灯；
+                // 进程还在跑就说明这一轮在工作。
+                if isActiveOmpCommand(processArguments(pid: pid)) { out.ohMyPi = true }
             } else {
                 let base = (path as NSString).lastPathComponent.lowercased()
                 if base.contains("node") || base.contains("codebuddy") || base.contains("bun") {
@@ -356,7 +364,7 @@ public enum ActivityDetector {
                     }
                 }
             }
-            if out.antigravity && out.codebuddy { break }
+            if out.antigravity && out.codebuddy && out.ohMyPi { break }
         }
         return out
         #else
@@ -367,6 +375,15 @@ public enum ActivityDetector {
     static func isActiveAgyCommand(_ arguments: [String]) -> Bool {
         let command = arguments.dropFirst().first
         return command != "acp" && command != "usage"
+    }
+
+    /// `omp --print` / `-p`（非交互模式）进程在跑 = 这一轮正在工作。
+    /// 排除常驻 worker daemon、空闲的交互 TUI（只写着 omp）与 --help/--version 等瞬时命令。
+    static func isActiveOmpCommand(_ arguments: [String]) -> Bool {
+        let args = Array(arguments.dropFirst())
+        if args.contains(where: { $0.hasPrefix("__omp_") }) { return false }
+        if args.contains("--version") || args.contains("-v") || args.contains("--help") || args.contains("-h") { return false }
+        return args.contains("--print") || args.contains("-p")
     }
 
     /// 读取进程命令行参数（KERN_PROCARGS2）。读不到（权限/已退出）返回空数组。

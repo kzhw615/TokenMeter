@@ -742,6 +742,7 @@ final class AppModel: ObservableObject {
                 switch item.name {
                 case "Antigravity": procRunning = cliProc.antigravity
                 case "CodeBuddy": procRunning = cliProc.codebuddy
+                case "Oh My Pi": procRunning = cliProc.ohMyPi
                 default: procRunning = false
                 }
                 guard let last = item.lastActive ?? (procRunning ? now : nil) else { return nil }   // 无日志且没在跑 = 未安装
