@@ -42,10 +42,13 @@ public struct UsageBucket: Codable, Hashable, Sendable {
     public var unassigned: UnassignedReason?
     /// 项目名是否由会话内工具调用推断得出（UI 标「推断」，不当精确归属）
     public var projectInferred: Bool
+    /// 项目名是否由 project-rules.json 的路径前缀规则归类（UI 标「规则」）
+    public var projectFromRule: Bool
 
     public init(day: String, hour: Int = 0, tool: String, model: String, project: String = "-",
                 counts: TokenCounts, requests: Int, longContext: Bool = false,
-                unassigned: UnassignedReason? = nil, projectInferred: Bool = false) {
+                unassigned: UnassignedReason? = nil, projectInferred: Bool = false,
+                projectFromRule: Bool = false) {
         self.day = day
         self.hour = hour
         self.tool = tool
@@ -56,10 +59,11 @@ public struct UsageBucket: Codable, Hashable, Sendable {
         self.longContext = longContext
         self.unassigned = unassigned
         self.projectInferred = projectInferred
+        self.projectFromRule = projectFromRule
     }
 
     private enum CodingKeys: String, CodingKey {
-        case day, hour, tool, model, project, counts, requests, longContext, unassigned, projectInferred
+        case day, hour, tool, model, project, counts, requests, longContext, unassigned, projectInferred, projectFromRule
     }
 
     public init(from decoder: Decoder) throws {
@@ -74,6 +78,7 @@ public struct UsageBucket: Codable, Hashable, Sendable {
         longContext = try c.decodeIfPresent(Bool.self, forKey: .longContext) ?? false
         unassigned = try c.decodeIfPresent(UnassignedReason.self, forKey: .unassigned)
         projectInferred = try c.decodeIfPresent(Bool.self, forKey: .projectInferred) ?? false
+        projectFromRule = try c.decodeIfPresent(Bool.self, forKey: .projectFromRule) ?? false
     }
 }
 
@@ -416,6 +421,8 @@ public struct Summary: Codable, Sendable {
     public var nonProject: [NonProjectStat]?
     /// 项目名由会话内工具调用推断得出的项目（UI 加「推断」标记）
     public var inferredProjects: [String]?
+    /// 含「按路径规则归类」用量的项目（UI 加「规则」标记）
+    public var ruleProjects: [String]?
 }
 
 /// 某个工具的模型构成（parts 已按用量降序）

@@ -187,6 +187,15 @@ public struct ScanCache: Codable, Sendable {
         for path in stale { dropEntry(path: path) }
     }
 
+    /// 项目归类规则变更时：丢掉「未归属临时目录」与「已按规则归类」的条目，让它们按新规则重解析。
+    /// 其它真实项目的缓存不受影响（不触发全量重扫）。
+    public mutating func dropEntriesAffectedByProjectRules() {
+        let affected = entries.filter { _, e in
+            e.buckets.contains { $0.projectFromRule || ($0.project == "-" && $0.unassigned == .ephemeral) }
+        }.keys
+        for path in affected { dropEntry(path: path) }
+    }
+
     /// 丢掉某个文件的缓存条目，强制下次重新解析。
     /// 用于「解析逻辑升级了，但文件本身没变」的情况——否则会一直用旧结果。
     public mutating func dropEntry(path: String) {

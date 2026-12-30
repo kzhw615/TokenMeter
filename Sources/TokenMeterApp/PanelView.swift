@@ -568,6 +568,15 @@ struct PanelView: View {
         }
     }
 
+    /// 非项目会话的按工具拆分明细（拆成独立函数，避免 ViewBuilder 内类型推断过载）
+    private func toolBreakdownText(_ counts: [String: Int64]) -> String {
+        let parts: [(key: String, value: Int64)] = counts.sorted { a, b in
+            a.value == b.value ? a.key < b.key : a.value > b.value
+        }
+        let items: [String] = parts.map { $0.key + " " + Fmt.tokens($0.value) }
+        return items.joined(separator: " · ")
+    }
+
     private func quotaCard(_ p: ProviderQuota) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
@@ -794,12 +803,26 @@ struct PanelView: View {
                 ForEach(Array(list.enumerated()), id: \.element.project) { _, p in
                     let share = metricShare(counts: p.counts, cost: p.cost, totalTokens: totalDisp, totalCost: totalCost)
                     let isInferred = inferred.contains(p.project)
-                    let projectHint = isInferred
-                        ? p.project + "\n≈ " + L10n.t("项目名由会话内工具调用推断得出，不是日志里的启动目录")
-                        : p.project
+                    let isRule = (s.ruleProjects ?? []).contains(p.project)
+                    let projectHint: String = {
+                        var parts: [String] = [p.project]
+                        if isInferred { parts.append("≈ " + L10n.t("项目名由会话内工具调用推断得出，不是日志里的启动目录")) }
+                        if isRule { parts.append(L10n.t("含按路径规则归类的会话")) }
+                        return parts.joined(separator: "\n")
+                    }()
                     HStack(spacing: 10) {
-                        Text((isInferred ? "≈ " : "") + p.project).font(.callout).frame(width: 110, alignment: .leading)
-                            .lineLimit(1).truncationMode(.middle)
+                        HStack(spacing: 3) {
+                            Text((isInferred ? "≈ " : "") + p.project).font(.callout)
+                                .lineLimit(1).truncationMode(.middle)
+                            if isRule {
+                                Text(L10n.t("规则")).font(.system(size: 8, weight: .medium))
+                                    .padding(.horizontal, 3).padding(.vertical, 1)
+                                    .background(Capsule().fill(model.theme.primary.opacity(0.16)))
+                                    .foregroundStyle(model.theme.primary)
+                                    .fixedSize()
+                                    .help(L10n.t("含按路径规则归类的会话"))
+                            }
+                        }.frame(width: 110, alignment: .leading)
                         bar(share: share, color: projColors[p.project] ?? palette[0])
                         Text(Fmt.tokens(disp(p.counts))).font(.callout).monospacedDigit()
                             .rolling(Fmt.tokens(disp(p.counts))).frame(width: 62, alignment: .trailing)
@@ -821,6 +844,10 @@ struct PanelView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             if isInferred {
                                 Text(L10n.t("推断归属：项目名来自该会话工具调用的实际工作目录，不是日志里的启动目录"))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            if isRule {
+                                Text(L10n.t("含按路径规则归类的会话：project-rules.json 的路径前缀规则命中的用量记到本项目"))
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
                             HStack {
@@ -875,10 +902,7 @@ struct PanelView: View {
                                 }
                                 .help(UnassignedReasonLabel.help(np.reason))
                                 if !np.toolCounts.isEmpty {
-                                    let parts = np.toolCounts.sorted {
-                                        $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
-                                    }
-                                    Text(parts.map { "\($0.key) \(Fmt.tokens($0.value))" }.joined(separator: " · "))
+                                    Text(toolBreakdownText(np.toolCounts))
                                         .font(.caption2).foregroundStyle(.tertiary)
                                         .lineLimit(2)
                                         .padding(.leading, 120)

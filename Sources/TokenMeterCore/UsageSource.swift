@@ -84,9 +84,12 @@ public enum ProjectName {
     public struct Resolution: Equatable, Sendable {
         public var name: String
         public var unassigned: UnassignedReason?
-        public init(name: String, unassigned: UnassignedReason? = nil) {
+        /// true = 由 project-rules.json 的路径前缀规则归类（不是日志自带项目）
+        public var viaRule: Bool
+        public init(name: String, unassigned: UnassignedReason? = nil, viaRule: Bool = false) {
             self.name = name
             self.unassigned = unassigned
+            self.viaRule = viaRule
         }
     }
 
@@ -239,6 +242,11 @@ public enum ProjectName {
     /// - 项目里的自动生成目录 `<项目>/runs/<flow>/<请求 id>` → 归回 `<项目>`
     /// - 路径尾部的生成 ID（hex / 时间戳 / UUID）跳过，取最近一个像项目名的段
     public static func resolve(_ path: String) -> Resolution {
+        resolve(path, rules: ProjectPathRules.load())
+    }
+
+    /// 纯解析版本（可注入规则，供测试与规则变更使用；不读磁盘）。
+    static func resolve(_ path: String, rules: [ProjectPathRule]) -> Resolution {
         var p = path.trimmingCharacters(in: .whitespacesAndNewlines)
         if p.hasPrefix("file://") { p = String(p.dropFirst("file://".count)) }
         if let decoded = p.removingPercentEncoding, !decoded.isEmpty { p = decoded }
@@ -247,6 +255,11 @@ public enum ProjectName {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         if p == "~" { p = home }
         else if p.hasPrefix("~/") { p = home + String(p.dropFirst(1)) }
+        // 用户配置的「路径前缀 → 项目」归类规则优先（如 /private/tmp/ledger- → 记账）；
+        // 规则命中的 cwd 即使本来是临时目录，也算回指定项目，并带 viaRule 标记。
+        if let rule = ProjectPathRules.match(path: p, rules: rules) {
+            return Resolution(name: rule.project, viaRule: true)
+        }
         let trivial: Set<String> = [basename(home), "tmp", "private", "var", "Volumes", "/", "~"]
         let comps = p.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
         guard !comps.isEmpty else { return Resolution(name: "-", unassigned: .unknown) }
@@ -306,6 +319,7 @@ public final class BucketBuilder {
         let longContext: Bool
         let unassigned: UnassignedReason?
         let inferred: Bool
+        let fromRule: Bool
     }
     private var map: [Key: UsageBucket] = [:]
     private let tool: String
@@ -314,20 +328,25 @@ public final class BucketBuilder {
     public var unassigned: UnassignedReason?
     /// 项目名是否由「会话内工具调用」推断得出（UI 标记「推断」，不当精确归属）
     public var projectInferred = false
+    /// 项目名是否由 project-rules.json 的路径前缀规则归类（UI 标记「规则」）
+    public var projectFromRule = false
     public init(tool: String) { self.tool = tool }
 
-    /// 用路径解析结果设置项目（同时记录未归属原因，清掉推断标记）
+    /// 用路径解析结果设置项目（同时记录未归属原因、规则归类标记，清掉推断标记）
     public func setProject(_ resolution: ProjectName.Resolution) {
         project = resolution.name
         unassigned = resolution.unassigned
         projectInferred = false
+        projectFromRule = resolution.viaRule
     }
     public func setProject(path: String) { setProject(ProjectName.resolve(path)) }
     /// 直接按名字设置（用于「浏览器会话」、推断出的项目、OpenMausBot 任务等）
-    public func setProject(name: String, unassigned: UnassignedReason? = nil, inferred: Bool = false) {
+    public func setProject(name: String, unassigned: UnassignedReason? = nil, inferred: Bool = false,
+                           fromRule: Bool = false) {
         project = name
         self.unassigned = unassigned ?? (name == "-" ? .unknown : nil)
         projectInferred = inferred
+        projectFromRule = fromRule
     }
 
     private var effectiveUnassigned: UnassignedReason? {
@@ -347,8 +366,9 @@ public final class BucketBuilder {
     public func add(day: String, hour: Int, model: String, counts: TokenCounts, longContext: Bool = false) {
         let model = Self.normalizeModel(model)
         let reason = effectiveUnassigned
+        let fromRule = project == "-" ? false : projectFromRule
         let key = Key(day: day, hour: hour, model: model, project: project, longContext: longContext,
-                      unassigned: reason, inferred: projectInferred)
+                      unassigned: reason, inferred: projectInferred, fromRule: fromRule)
         if var b = map[key] {
             b.counts += counts
             b.requests += 1
@@ -356,7 +376,8 @@ public final class BucketBuilder {
         } else {
             map[key] = UsageBucket(day: day, hour: hour, tool: tool, model: model, project: project,
                                    counts: counts, requests: 1, longContext: longContext,
-                                   unassigned: reason, projectInferred: projectInferred)
+                                   unassigned: reason, projectInferred: projectInferred,
+                                   projectFromRule: fromRule)
         }
     }
 
@@ -373,7 +394,8 @@ public final class BucketBuilder {
         for b in buckets {
             let reason = b.project == "-" ? (b.unassigned ?? .unknown) : nil
             let key = Key(day: b.day, hour: b.hour, model: b.model, project: b.project,
-                          longContext: b.longContext, unassigned: reason, inferred: b.projectInferred)
+                          longContext: b.longContext, unassigned: reason, inferred: b.projectInferred,
+                          fromRule: b.projectFromRule)
             if var e = map[key] {
                 e.counts += b.counts
                 e.requests += b.requests

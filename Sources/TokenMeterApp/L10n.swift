@@ -405,5 +405,8 @@ enum L10n {
         "Copilot CLI 额度读取超时": "Copilot CLI quota request timed out",
         "无法读取 Copilot 额度，请检查网络和 CLI 版本": "Could not read Copilot quota. Check your network and CLI version.",
         "Copilot 未返回可显示的有限额度": "Copilot returned no measurable quota",
+        "规则": "Rule",
+        "含按路径规则归类的会话": "Includes sessions assigned by path rules",
+        "含按路径规则归类的会话：project-rules.json 的路径前缀规则命中的用量记到本项目": "Includes sessions assigned by path rules: usage matching a prefix in project-rules.json is counted under this project",
     ]
 }

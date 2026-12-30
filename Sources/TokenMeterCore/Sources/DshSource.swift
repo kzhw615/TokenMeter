@@ -69,7 +69,8 @@ public struct DshSource: UsageSource {
                 builder.merge(old.buckets)
                 // 增量从 session 头之后开始读，读不到 cwd；沿用旧桶已解析好的项目（可能是 cwd 得来的）
                 if let sample = old.buckets.first(where: { $0.project != "-" }) ?? old.buckets.first {
-                    builder.setProject(name: sample.project, unassigned: sample.unassigned)
+                    builder.setProject(name: sample.project, unassigned: sample.unassigned,
+                                       fromRule: sample.projectFromRule)
                 }
                 state.currentModel = old.lastModel ?? "unknown"
             }

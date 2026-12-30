@@ -122,6 +122,17 @@ public enum Aggregator {
         // P0 迁移：旧缓存里 project=="-" 的桶没有未归属原因（unassigned == nil）。
         // 只丢这些条目重解析（通常几十个文件），剩余缓存照常复用，不触发全量重扫。
         cache.dropLegacyUnassignedEntries()
+        // 项目归类规则（project-rules.json）变更时，只重解析「临时目录 / 已按规则归类」的缓存条目；
+        // 用单独的 stamp 文件记上次生效规则签名，避免修改 ScanCache 主/差量结构。
+        ProjectPathRules.reload()
+        let ruleSignature = ProjectPathRules.signature()
+        let stampURL = ScanCache.cacheDir.appendingPathComponent("project-rules-applied.txt")
+        let appliedRules = (try? String(contentsOf: stampURL, encoding: .utf8)) ?? ""
+        if appliedRules != ruleSignature {
+            cache.dropEntriesAffectedByProjectRules()
+            try? FileManager.default.createDirectory(at: ScanCache.cacheDir, withIntermediateDirectories: true)
+            try? ruleSignature.write(to: stampURL, atomically: true, encoding: .utf8)
+        }
         let sources = allSources()
         cache.sessionPaths.removeAll(keepingCapacity: true)
         // 进度总数由调用方通过 progress.start(total:) 传入（上次扫描的文件数），
@@ -237,6 +248,8 @@ public enum Aggregator {
             var nonProjectMap: [UnassignedReason: (counts: TokenCounts, cost: Double, tools: Set<String>, toolCounts: [String: Int64])] = [:]
             /// 由会话内工具调用推断得出项目名的项目（UI 标「推断」）
             var inferredProjects = Set<String>()
+            /// 含按路径规则归类用量的项目（UI 标「规则」）
+            var ruleProjects = Set<String>()
             var prevCounts = TokenCounts()
             var prevCost = 0.0
             var comparableCounts = TokenCounts()
@@ -366,6 +379,7 @@ public enum Aggregator {
                     accs[idx].nonProjectMap[reason] = np
                 }
                 if b.projectInferred { accs[idx].inferredProjects.insert(b.project) }
+                if b.projectFromRule { accs[idx].ruleProjects.insert(b.project) }
 
                 var d = accs[idx].dayMap[b.day] ?? (TokenCounts(), 0)
                 d.counts += b.counts; d.cost += c
@@ -557,7 +571,8 @@ public enum Aggregator {
                 projectModels: projectModels,
                 toolModels: toolModels,
                 nonProject: nonProject.isEmpty ? nil : nonProject,
-                inferredProjects: acc.inferredProjects.isEmpty ? nil : acc.inferredProjects.sorted()
+                inferredProjects: acc.inferredProjects.isEmpty ? nil : acc.inferredProjects.sorted(),
+                ruleProjects: acc.ruleProjects.isEmpty ? nil : acc.ruleProjects.sorted()
             )
         }
         return out

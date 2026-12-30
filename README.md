@@ -165,6 +165,12 @@ tokenmeter sources                # 查看数据源状态
 - **家族兜底价**：未单列的型号按家族估价（GLM 1.4/4.4、豆包方舟 0.11/0.28、MiniMax 0.3/1.2、混元 0.15/0.4、千问 0.4/1.2、阶跃 0.5/2、MiMo 0.4/2）
 - **免费模型**：GLM-4.7-Flash 官方免费，费用记 0
 
+**项目归类规则**：在 `~/Library/Application Support/TokenMeter/project-rules.json` 写「路径前缀 → 项目」映射，可以把临时目录（如隔离 QA 工作区）里跑的会话算回项目：
+```json
+{"version": 1, "rules": [{"prefix": "/private/tmp/ledger-", "project": "记账"}]}
+```
+前缀最长优先；命中的用量在按项目榜里带「规则」小标，展开有说明。改动规则文件后，刷新/下次扫描会自动重解析临时目录与已按规则归类的缓存条目（不会全量重扫）。文件不存在时无效果。
+
 **自定义价格**：编辑 `~/Library/Application Support/TokenMeter/pricing.json`（首次启动自动生成）。
 格式 `{"prices":[{"pattern":"子串(小写无关)","input":2,"output":10,"cacheRead":0.1,"cacheWrite":2.5}]}`，
 同一家族中更具体的匹配优先。例如先写 `qwen`，再写 `qwen-new`，后者仍会命中 `qwen-new`。互不包含的规则按行顺序取第一条。悬停面板里的模型名可查看命中的规则。编辑器会拒绝空模型名、重复规则、负数和无效价格，并指出出错行。保存后会按新价重算现有用量。
