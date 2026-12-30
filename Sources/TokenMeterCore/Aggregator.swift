@@ -179,7 +179,7 @@ public enum Aggregator {
                                     customWindow: (start: String, end: String)? = nil,
                                     series: Bool = true) -> [RangeKind: Summary] {
         summarizeRanges(buckets: buckets, ranges: ranges, pricing: pricing, statuses: statuses, now: now,
-                        customWindow: customWindow, series: series, toolsOnly: false)
+                        customWindow: customWindow, series: series, detail: .full)
     }
 
     /// 终端 watch 每帧只展示总量、缓存命中率和工具排名。限定返回字段，避免调用方误用省略的明细。
@@ -187,14 +187,23 @@ public enum Aggregator {
                                        pricing: PricingTable, now: Date = Date())
         -> (counts: TokenCounts, cost: Double, cacheHitRate: Double, tools: [ToolStat]) {
         let frame = summarizeRanges(buckets: buckets, ranges: [range], pricing: pricing, statuses: [],
-                                    now: now, customWindow: nil, series: false, toolsOnly: true)[range]!
+                                    now: now, customWindow: nil, series: false, detail: .watch)[range]!
         return (frame.counts, frame.cost, frame.cacheHitRate, frame.tools)
     }
+
+    /// 仅供终端文本 report / top，省去未显示的小时图和模型堆叠。JSON 仍走完整汇总。
+    package static func summarizeText(buckets: [UsageBucket], range: RangeKind, pricing: PricingTable,
+                                      statuses: [SourceStatus], now: Date) -> Summary {
+        summarizeRanges(buckets: buckets, ranges: [range], pricing: pricing, statuses: statuses,
+                        now: now, customWindow: nil, series: false, detail: .text)[range]!
+    }
+
+    private enum Detail { case full, text, watch }
 
     private static func summarizeRanges(buckets: [UsageBucket], ranges: [RangeKind], pricing: PricingTable,
                                         statuses: [SourceStatus], now: Date,
                                         customWindow: (start: String, end: String)?,
-                                        series: Bool, toolsOnly: Bool) -> [RangeKind: Summary] {
+                                        series: Bool, detail: Detail) -> [RangeKind: Summary] {
         let cal0 = Calendar.current
         let todayKey = DayKey.key(for: cal0.startOfDay(for: now), calendar: cal0)
         let nowHour = cal0.component(.hour, from: now)
@@ -332,7 +341,7 @@ public enum Aggregator {
                 var t = accs[idx].toolMap[b.tool] ?? (TokenCounts(), 0, 0)
                 t.counts += b.counts; t.cost += c; t.requests += b.requests
                 accs[idx].toolMap[b.tool] = t
-                if toolsOnly { continue }
+                if detail == .watch { continue }
 
                 var m = accs[idx].modelMap[model] ?? (TokenCounts(), 0, 0, [])
                 m.counts += b.counts; m.cost += c; m.requests += b.requests; m.tools.insert(b.tool)
@@ -352,6 +361,11 @@ public enum Aggregator {
                 }
                 if b.projectInferred { accs[idx].inferredProjects.insert(b.project) }
 
+                var d = accs[idx].dayMap[b.day] ?? (TokenCounts(), 0)
+                d.counts += b.counts; d.cost += c
+                accs[idx].dayMap[b.day] = d
+                if detail == .text { continue }
+
                 var tm = accs[idx].toolModelMap[b.tool]?[model] ?? (TokenCounts(), 0)
                 tm.0 += b.counts; tm.1 += c
                 accs[idx].toolModelMap[b.tool, default: [:]][model] = tm
@@ -367,10 +381,6 @@ public enum Aggregator {
                 var hm = accs[idx].hourModelMap[b.hour]?[model] ?? (TokenCounts(), 0)
                 hm.0 += b.counts; hm.1 += c
                 accs[idx].hourModelMap[b.hour, default: [:]][model] = hm
-
-                var d = accs[idx].dayMap[b.day] ?? (TokenCounts(), 0)
-                d.counts += b.counts; d.cost += c
-                accs[idx].dayMap[b.day] = d
             }
         }
 
@@ -442,13 +452,13 @@ public enum Aggregator {
             let days = acc.dayMap.map { DayStat(day: $0.key, counts: $0.value.counts, cost: $0.value.cost) }
                 .sorted { $0.day < $1.day }
 
-            let projectModels: [ProjectModels] = acc.projectMap.keys.map { key in
+            let projectModels: [ProjectModels] = detail != .full ? [] : acc.projectMap.keys.map { key in
                 let parts = (acc.projectModelMap[key] ?? [:])
                     .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
                     .sorted { $0.counts.total > $1.counts.total }
                 return ProjectModels(project: key, parts: parts)   // 全量：面板/小票都要完整列表
             }
-            let toolModels: [ToolModels] = acc.toolMap.keys.map { key in
+            let toolModels: [ToolModels] = detail != .full ? [] : acc.toolMap.keys.map { key in
                 let parts = (acc.toolModelMap[key] ?? [:])
                     .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }
                     .sorted { $0.counts.total > $1.counts.total }
@@ -469,7 +479,7 @@ public enum Aggregator {
             }.sorted { $0.counts.total > $1.counts.total }
 
             let singleDay = (acc.range == .today || acc.range == .yesterday)
-            let hours = (0..<24).map { h -> HourStat in
+            let hours = detail != .full ? [] : (0..<24).map { h -> HourStat in
                 let e = acc.hourMap[h]
                 return HourStat(hour: h, counts: e?.counts ?? TokenCounts(), cost: e?.cost ?? 0)
             }
@@ -480,7 +490,7 @@ public enum Aggregator {
                 }
                 return singleDay ? (acc.range == .today ? "今日逐小时" : "昨日逐小时") : "按钟点分布（范围内汇总）"
             }()
-            let hoursByModel = (0..<24).map { h -> HourStack in
+            let hoursByModel = detail != .full ? [] : (0..<24).map { h -> HourStack in
                 let parts = (acc.hourModelMap[h] ?? [:])
                     .filter { !ignoredModels.contains($0.key.lowercased()) }
                     .map { StackPart(name: $0.key, counts: $0.value.0, cost: $0.value.1) }

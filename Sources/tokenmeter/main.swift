@@ -319,8 +319,12 @@ let reportDate = Date()
 let selected = scope.filter(scanned.buckets)
 func reportSummary(series: Bool) -> Summary {
     timed("summarize") {
-        Aggregator.summarizeAll(buckets: selected, ranges: [opts.range], pricing: pricing,
-                                statuses: scanned.statuses, now: reportDate, series: series)[opts.range]!
+        if !series {
+            return Aggregator.summarizeText(buckets: selected, range: opts.range, pricing: pricing,
+                                            statuses: scanned.statuses, now: reportDate)
+        }
+        return Aggregator.summarizeAll(buckets: selected, ranges: [opts.range], pricing: pricing,
+                                       statuses: scanned.statuses, now: reportDate)[opts.range]!
     }
 }
 
