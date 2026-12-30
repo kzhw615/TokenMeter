@@ -138,6 +138,7 @@ final class SideDockController: ObservableObject {
     private var panel: DockPanel?
     private var glassBackdrop: DockBackdropView? { panel?.contentView as? DockBackdropView }
     private var detail: NSWindow?
+    private let detailDelegate = DetailWindowDelegate()
     private var screenObserver: NSObjectProtocol?
     private var moveObserver: NSObjectProtocol?
     private var mouseUpLocal: Any?
@@ -353,7 +354,7 @@ final class SideDockController: ObservableObject {
             // 留着就会在窗口关着的时候继续跟着每个 @Published（扫描进度 0.3s 一次）
             // 重算整棵 PanelView。与 StatusBarController.hidePanel 同一个道理，
             // 下次 showDetail 会重建。
-            win.delegate = DetailWindowDelegate.shared
+            win.delegate = detailDelegate
             detail = win
         }
         if detail?.contentView == nil {
@@ -363,18 +364,26 @@ final class SideDockController: ObservableObject {
                     .environmentObject(AppActions.shared)
                     .background(.regularMaterial))
         }
+        detailDelegate.model = model
         detail?.center()
         detail?.makeKeyAndOrderFront(nil)
+        model.detailOpen = detail?.isMiniaturized == false
         NSApp.activate(ignoringOtherApps: true)
         model.quota.refreshIfStale()
     }
 }
 
 /// 详情窗口关闭时释放 SwiftUI 视图树（窗口本身保留，下次打开始终复用）
+@MainActor
 private final class DetailWindowDelegate: NSObject, NSWindowDelegate {
-    static let shared = DetailWindowDelegate()
+    weak var model: AppModel?
+
+    func windowDidMiniaturize(_ notification: Notification) { model?.detailOpen = false }
+    func windowDidDeminiaturize(_ notification: Notification) { model?.detailOpen = true }
+
     func windowWillClose(_ notification: Notification) {
         guard let win = notification.object as? NSWindow else { return }
+        model?.detailOpen = false
         win.contentView = nil
         malloc_zone_pressure_relief(nil, 0)
     }
