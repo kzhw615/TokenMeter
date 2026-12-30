@@ -123,7 +123,8 @@ public enum ActivityDetector {
         return out
     }
 
-    private static var snapshotCache: (at: Date, value: [SourceActivity])?
+    private typealias Snapshot = (activities: [SourceActivity], codexTurn: (running: Bool, lastActive: Date?, lastCompleted: Date?)?)
+    private static var snapshotCache: (at: Date, hasTurnDetails: Bool, value: Snapshot)?
     private static let snapshotLock = NSLock()
 
     public static func activitySnapshot(now: Date = Date()) -> [SourceActivity] {
@@ -131,25 +132,27 @@ public enum ActivityDetector {
     }
 
     public static func activitySnapshotWithDetails(now: Date = Date()) -> (activities: [SourceActivity], codexTurn: (running: Bool, lastActive: Date?, lastCompleted: Date?)?) {
-        snapshotLock.lock()
-        if let c = snapshotCache, now.timeIntervalSince(c.at) < 1.5 {
-            let val = c.value
-            let turn = snapshotCodexTurn
-            snapshotLock.unlock()
-            return (val, turn)
-        }
-        snapshotLock.unlock()
-        let result = computeSnapshot(now: now)
-        snapshotLock.lock()
-        snapshotCache = (now, result.activities)
-        snapshotCodexTurn = result.codexTurn
-        snapshotLock.unlock()
-        return result
+        snapshot(now: now, includeTurnDetails: true)
     }
 
-    private static var snapshotCodexTurn: (running: Bool, lastActive: Date?, lastCompleted: Date?)?
+    private static func snapshot(now: Date, includeTurnDetails: Bool) -> Snapshot {
+        // 完整结果可供 CLI 使用。反过来必须重算，包括 Codex 的 topLevel。
+        func reusable() -> Snapshot? {
+            guard let c = snapshotCache, now.timeIntervalSince(c.at) < 1.5,
+                  c.hasTurnDetails || !includeTurnDetails else { return nil }
+            return c.value
+        }
+        if let hit = snapshotLock.withLock({ reusable() }) { return hit }
+        let result = computeSnapshot(now: now, includeTurnDetails: includeTurnDetails)
+        return snapshotLock.withLock {
+            // 并发完成的轻量读取不能覆盖仍然有效的完整快照。
+            if !includeTurnDetails, let hit = reusable() { return hit }
+            snapshotCache = (now, includeTurnDetails, result)
+            return result
+        }
+    }
 
-    private static func computeSnapshot(now: Date) -> (activities: [SourceActivity], codexTurn: (running: Bool, lastActive: Date?, lastCompleted: Date?)?) {
+    private static func computeSnapshot(now: Date, includeTurnDetails: Bool) -> Snapshot {
         let recentCutoff = now.addingTimeInterval(-600)
         // 同一棵目录树只走一遍：latest 与 topLevel 一起算出来。
         // 原来 latestMtime / latestTopLevelMtime 各遍历一次，等于每次轮询把上万文件 stat 两遍。
@@ -161,7 +164,7 @@ public enum ActivityDetector {
         let claude = latestBoth(under: "~/.claude/projects", suffixes: [".jsonl"], recentCutoff: recentCutoff) {
             !$0.contains("/subagents/")
         }
-        let codexTurn = codexTurnState(now: now)
+        let codexTurn = codexTurnState(now: now, includeDetails: includeTurnDetails)
         let codexFiles = codexBothMtime(now: now, recentCutoff: recentCutoff)
         let dsh = latestBoth(under: "~/.dsh/sessions", suffixes: [".zstd", ".jsonl"], recentCutoff: recentCutoff) {
             ($0 as NSString).lastPathComponent.hasPrefix("session.v") &&
@@ -302,8 +305,13 @@ public enum ActivityDetector {
 
     /// 兼容旧接口：是否正在燃烧
     public static func activeSources(now: Date = Date(), window: TimeInterval = defaultWindow) -> [String] {
+        activeSources(now: now, window: window, includeTurnDetails: true)
+    }
+
+    package static func activeSources(now: Date = Date(), window: TimeInterval = defaultWindow,
+                                      includeTurnDetails: Bool) -> [String] {
         let cli = runningCLIs()
-        return activitySnapshot(now: now).compactMap { item in
+        return snapshot(now: now, includeTurnDetails: includeTurnDetails).activities.compactMap { item in
             if item.name == "WorkBuddy", let st = workBuddyState(now: now, includeUnread: false) {
                 return st == 0 ? item.name : nil
             }
@@ -399,6 +407,11 @@ public enum ActivityDetector {
     /// status = inProgress / completed。比「日志 mtime」可靠得多——
     /// 被继续的会话会写回旧日期目录（如 sessions/2026/11/05/），只扫今天/昨天会完全看不到。
     public static func codexTurnState(now: Date = Date()) -> (running: Bool, lastActive: Date?, lastCompleted: Date?)? {
+        codexTurnState(now: now, includeDetails: true)
+    }
+
+    private static func codexTurnState(now: Date, includeDetails: Bool)
+        -> (running: Bool, lastActive: Date?, lastCompleted: Date?)? {
         #if os(macOS)
         let path = NSString(string: "~/.codex/thread_history_1.sqlite").expandingTildeInPath
         guard FileManager.default.fileExists(atPath: path) else { return nil }
@@ -412,8 +425,9 @@ public enum ActivityDetector {
             return sqlite3_column_type(stmt, 0) == SQLITE_NULL ? nil : sqlite3_column_int64(stmt, 0)
         }
         let nowSec = Int64(now.timeIntervalSince1970)
-        let running = (scalar("SELECT COUNT(*) FROM thread_turns WHERE status='inProgress' AND started_at > \(nowSec - 7200)") ?? 0) > 0
+        let running = includeDetails && (scalar("SELECT COUNT(*) FROM thread_turns WHERE status='inProgress' AND started_at > \(nowSec - 7200)") ?? 0) > 0
         let lastActive = scalar("SELECT MAX(COALESCE(completed_at, started_at)) FROM thread_turns").map { Date(timeIntervalSince1970: Double($0)) }
+        guard includeDetails else { return (false, lastActive, nil) }
         let lastCompleted = scalar("SELECT MAX(completed_at) FROM thread_turns WHERE status='completed'").map { Date(timeIntervalSince1970: Double($0)) }
         return (running, lastActive, lastCompleted)
         #else
