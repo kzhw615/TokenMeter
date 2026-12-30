@@ -67,8 +67,7 @@ struct SqlUsageSource: UsageSource {
 
     private func parse(dbPath: String) -> [UsageBucket] {
         let builder = BucketBuilder(tool: displayName)
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return [] }
+        guard let db = SourceDatabase.open(dbPath) else { return [] }
         defer { sqlite3_close(db) }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
@@ -197,8 +196,7 @@ struct QoderSource: UsageSource {
 
     private func parse(dbPath: String) -> [UsageBucket] {
         let builder = BucketBuilder(tool: "Qoder")
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return [] }
+        guard let db = SourceDatabase.open(dbPath) else { return [] }
         defer { sqlite3_close(db) }
         if parseElectron(db: db, builder: builder) { return builder.buckets }
         let sql = "SELECT COALESCE(model_info,''), COALESCE(token_info,''), gmt_create FROM chat_message WHERE token_info IS NOT NULL AND token_info != ''"

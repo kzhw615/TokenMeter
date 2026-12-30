@@ -395,8 +395,7 @@ public enum ActivityDetector {
         #if os(macOS)
         let path = NSString(string: "~/.codex/thread_history_1.sqlite").expandingTildeInPath
         guard FileManager.default.fileExists(atPath: path) else { return nil }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return nil }
+        guard let db = SourceDatabase.open(path) else { return nil }
         defer { sqlite3_close(db) }
         func scalar(_ sql: String) -> Int64? {
             var stmt: OpaquePointer?
@@ -591,8 +590,7 @@ public enum ActivityDetector {
         #if os(macOS)
         let path = SourcePaths.expand("~/.local/share/opencode/opencode.db")
         guard FileManager.default.fileExists(atPath: path) else { return nil }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return nil }
+        guard let db = SourceDatabase.open(path) else { return nil }
         defer { sqlite3_close(db) }
         func maxTime(_ sql: String) -> Int64? {
             var stmt: OpaquePointer?
@@ -624,8 +622,7 @@ public enum ActivityDetector {
         #if os(macOS)
         let path = NSString(string: "~/.workbuddy/workbuddy.db").expandingTildeInPath
         guard FileManager.default.fileExists(atPath: path) else { return nil }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return nil }
+        guard let db = SourceDatabase.open(path) else { return nil }
         defer { sqlite3_close(db) }
         func scalar(_ sql: String) -> Int64? {
             var stmt: OpaquePointer?
@@ -704,8 +701,7 @@ public enum ActivityDetector {
         #if os(macOS)
         let path = NSString(string: "~/.workbuddy/workbuddy.db").expandingTildeInPath
         guard FileManager.default.fileExists(atPath: path) else { return 0 }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return 0 }
+        guard let db = SourceDatabase.open(path) else { return 0 }
         defer { sqlite3_close(db) }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM sessions WHERE unread = 1", -1, &stmt, nil) == SQLITE_OK,
