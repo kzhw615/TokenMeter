@@ -53,12 +53,14 @@ enum UpdateKit {
 /// 仅匿名 GET 一次 Releases API（启动时 + 每 20 小时），不上传任何数据；
 /// 发现新版本只在面板提示并跳转 Release 页，不自动替换二进制。
 extension AppModel {
-    func checkForUpdates(force: Bool = false) {
+    func checkForUpdates(force: Bool = false, session: URLSession = .shared) {
         guard !UserDefaults.standard.bool(forKey: "disableUpdateCheck") else {
             updateNotice = "已在设置中关闭检查更新"
             scheduleNoticeClear()
             return
         }
+        // 启动检查、每日补检和手动检查共用正在进行的请求，强制刷新只跳过时间限制。
+        guard !updateChecking else { return }
         let last = UserDefaults.standard.double(forKey: "lastUpdateCheck")
         let now = Date().timeIntervalSince1970
         if !force, now - last < 20 * 3600 { return }
@@ -80,7 +82,7 @@ extension AppModel {
                 let data: Data
                 let resp: URLResponse
                 do {
-                    (data, resp) = try await URLSession.shared.data(for: req)
+                    (data, resp) = try await session.data(for: req)
                 } catch {
                     await MainActor.run { self.lastCheckError = Self.friendly(error) }
                     return nil
@@ -107,7 +109,7 @@ extension AppModel {
                 var req = URLRequest(url: URL(string: "https://github.com/\(UpdateKit.repo)/releases/latest")!)
                 req.setValue("TokenMeterApp", forHTTPHeaderField: "User-Agent")
                 req.timeoutInterval = 10
-                guard let (_, resp) = try? await URLSession.shared.data(for: req),
+                guard let (_, resp) = try? await session.data(for: req),
                       let finalURL = resp.url else { return nil }
                 let comps = finalURL.pathComponents
                 guard let idx = comps.firstIndex(of: "tag"), idx + 1 < comps.count else { return nil }
