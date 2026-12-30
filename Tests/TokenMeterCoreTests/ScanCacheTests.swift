@@ -27,6 +27,20 @@ final class ScanCacheTests: XCTestCase {
                     counts: TokenCounts(input: n), requests: 1)
     }
 
+    func testFullStoreUsesFileByteSizeAndHonorsExplicitOffset() throws {
+        let path = makeFile("log.jsonl", "项目")
+        var cache = ScanCache()
+        cache.store(path: path, buckets: [])
+        let entry = try XCTUnwrap(cache.entries[path])
+        XCTAssertEqual(entry.size, 6)
+        XCTAssertEqual(entry.offset, entry.size)
+
+        cache.store(path: path, buckets: [], offset: 3)
+        XCTAssertEqual(cache.entries[path]?.offset, 3)
+        cache.store(path: tmp + "/missing", buckets: [])
+        XCTAssertEqual(cache.entries.count, 1)
+    }
+
     /// 指纹一致才命中；文件变了（大小不同）必须当作 miss
     func testFingerprintGate() {
         let p = makeFile("a.jsonl", "12345")

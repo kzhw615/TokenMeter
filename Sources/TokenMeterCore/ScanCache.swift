@@ -163,7 +163,8 @@ public struct ScanCache: Codable, Sendable {
     }
 
     public mutating func store(path: String, buckets: [UsageBucket]) {
-        store(path: path, buckets: buckets, offset: Self.fingerprint(path: path)?.size ?? 0)
+        guard let fp = Self.fingerprint(path: path) else { return }
+        put(Entry(size: fp.size, mtime: fp.mtime, buckets: buckets, offset: fp.size), for: path)
     }
 
     public mutating func store(path: String, buckets: [UsageBucket], offset: Int64,
