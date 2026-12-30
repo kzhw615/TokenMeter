@@ -196,7 +196,8 @@ public struct AntigravitySource: UsageSource {
 
     /// workspace_uris（file:// 数组）→ 项目解析结果（含「家目录 / 临时目录」等未归属原因）
     static func workspaceResolution(_ raw: String) -> ProjectName.Resolution? {
-        guard let data = raw.data(using: .utf8),
+        guard !raw.isEmpty, raw != "[]",
+              let data = raw.data(using: .utf8),
               let list = (try? JSONSerialization.jsonObject(with: data)) as? [String],
               let first = list.first else { return nil }
         let path = first.hasPrefix("file://") ? String(first.dropFirst(7)) : first
