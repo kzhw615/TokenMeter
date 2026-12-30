@@ -444,19 +444,23 @@ public enum SourcePaths {
     }
 
     static func files(under dir: String, suffix: String) -> [String] {
-        let fm = FileManager.default
+        files(under: dir, suffixes: [suffix])
+    }
+
+    /// 单次遍历，按传入的后缀分组，保留逐个后缀扫描时的顺序。
+    static func files(under dir: String, suffixes: [String]) -> [String] {
         let base = expand(dir)
-        guard let root = fm.enumerator(atPath: base) else { return [] }
-        var out: [String] = []
+        guard !suffixes.isEmpty, let root = FileManager.default.enumerator(atPath: base) else { return [] }
+        var groups = Array(repeating: [String](), count: suffixes.count)
         let cutoff = recentOnlyCutoff
         for case let rel as String in root {
-            if rel.hasSuffix(suffix) {
+            for i in suffixes.indices where rel.hasSuffix(suffixes[i]) {
                 let full = base + "/" + rel
                 if let cutoff, let m = mtime(full), m < cutoff { continue }
-                out.append(full)
+                groups[i].append(full)
             }
         }
-        return out
+        return groups.count == 1 ? groups[0] : groups.flatMap { $0 }
     }
     static func mtime(_ path: String) -> Date? {
         try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate

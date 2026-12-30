@@ -35,6 +35,30 @@ final class SourceFixtures: XCTestCase {
         return path
     }
 
+    func testDroidWalksMixedSuffixesInOrderAndRespectsCutoff() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: tmp + "/nested", withIntermediateDirectories: true)
+        let json = #"{"usage":{"input_tokens":7,"output_tokens":3},"ts":1794156000}"#
+        let old = tmp + "/nested/a.json"
+        let new = tmp + "/z.jsonl"
+        for path in [old, new, tmp + "/ignore.json.bak"] {
+            try json.write(toFile: path, atomically: true, encoding: .utf8)
+        }
+        let suffixes = [".jsonl", ".json"]
+        XCTAssertEqual(SourcePaths.files(under: tmp, suffixes: suffixes), [new, old])
+        XCTAssertEqual(SourcePaths.files(under: tmp, suffixes: ["json", ".json", ".json"]), [old, old, old])
+        let droid = JsonlUsageSource(id: "droid", displayName: "Droid", dirs: [tmp], suffixes: suffixes)
+        var cache = ScanCache()
+        let full = droid.scan(cache: &cache)
+        XCTAssertEqual(full.files, 2)
+        XCTAssertEqual(CacheVerification.Totals(full.buckets).counts.total, 20)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: old)
+        let cutoff = SourcePaths.recentOnlyCutoff
+        defer { SourcePaths.recentOnlyCutoff = cutoff }
+        SourcePaths.recentOnlyCutoff = Date(timeIntervalSince1970: 2)
+        XCTAssertEqual(droid.scan(cache: &cache).files, 1)
+    }
+
     // MARK: Hermes（session_model_usage + sessions）
 
     func testHermesFixture() {

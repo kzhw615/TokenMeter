@@ -99,10 +99,7 @@ struct JsonlUsageSource: UsageSource {
     var enabledByDefault: Bool { true }
 
     func scan(cache: inout ScanCache) -> ScanResult {
-        var files: [String] = []
-        for d in dirs {
-            for s in suffixes { files += SourcePaths.files(under: d, suffix: s) }
-        }
+        let files = dirs.flatMap { SourcePaths.files(under: $0, suffixes: suffixes) }
         let builder = BucketBuilder(tool: displayName)
         for path in files {
             if let c = cache.cachedBuckets(path: path) { builder.merge(c); continue }
