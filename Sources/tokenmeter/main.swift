@@ -251,7 +251,7 @@ func projectReportLabel(_ name: String, _ s: Summary) -> String {
 
 switch opts.command {
 case "activity":
-    let active = ActivityDetector.activeSources()
+    let active = ActivityDetector.activeSources(includeTurnDetails: false)
     if opts.json {
         let payload: [String: Any] = ["burning": !active.isEmpty, "sources": active]
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
@@ -282,7 +282,7 @@ case "watch":
         let p = PricingTable.load()
         let sm = Aggregator.summarizeWatch(buckets: scope.filter(sc.buckets), range: opts.range, pricing: p)
         print("\u{1B}[2J\u{1B}[H", terminator: "")
-        let active = ActivityDetector.activeSources()
+        let active = ActivityDetector.activeSources(includeTurnDetails: false)
         let burning = active.isEmpty ? "" : "  ·  燃烧中: \(active.joined(separator: ", "))"
         print("TokenMeter · \(opts.range.label) · \(clock.string(from: Date()))\(burning)")
         print(String(repeating: "-", count: 64))
