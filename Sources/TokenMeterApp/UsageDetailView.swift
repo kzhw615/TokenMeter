@@ -44,7 +44,7 @@ struct UsageDetailView: View {
     @State private var tab: DetailTab
     @State private var grouping: Grouping = .project
     @State private var insights: UsageInsights?
-    @State private var ranking: SessionRanking?
+    @State private var ranked: (ranking: SessionRanking, paths: SessionIndex.LocalPaths)?
     @State private var sessionIndex: SessionIndex
     @State private var snippets: [String: String] = [:]
     @State private var copiedSessionID: String?
@@ -102,7 +102,7 @@ struct UsageDetailView: View {
             if !Task.isCancelled { insights = result }
         }
         .task(id: tab == .sessions ? byCost : nil) {
-            guard tab == .sessions, ranking?.byCost != byCost else { return }
+            guard tab == .sessions, ranked?.ranking.byCost != byCost else { return }
             let idx: SessionIndex
             if sessionIndex.isEmpty {
                 let loaded = await model.loadSessionsIfNeeded()
@@ -114,12 +114,13 @@ struct UsageDetailView: View {
             }
             let data = snapshot, sort = byCost
             let result = await Task.detached(priority: .userInitiated) {
-                SessionRanking(index: idx, buckets: data.buckets, pricing: data.pricing, range: data.range,
-                               scope: data.scope, now: data.asOf, byCost: sort, limit: 30)
+                let ranking = SessionRanking(index: idx, buckets: data.buckets, pricing: data.pricing, range: data.range,
+                                             scope: data.scope, now: data.asOf, byCost: sort, limit: 30)
+                return (ranking: ranking, paths: idx.localPaths(for: ranking.sessions))
             }.value
             if !Task.isCancelled {
-                ranking = result
-                loadSnippets(for: result.sessions, index: idx)
+                ranked = result
+                loadSnippets(for: result.ranking.sessions, paths: result.paths)
             }
         }
         .onAppear {
@@ -235,13 +236,13 @@ struct UsageDetailView: View {
         return short(f)
     }
 
-    private func loadSnippets(for rows: [SessionRanking.Row], index: SessionIndex) {
+    private func loadSnippets(for rows: [SessionRanking.Row], paths: SessionIndex.LocalPaths) {
         typealias Item = (id: String, tool: SessionPreviewLoader.Format, paths: [String])
         let items = rows.compactMap { row -> Item? in
             guard snippets[row.id] == nil, let format = SessionPreviewLoader.Format(rawValue: row.tool) else {
                 return nil
             }
-            return (row.id, format, index.localPaths(forShortID: row.id, tool: row.tool))
+            return (row.id, format, paths[row])
         }
         guard !items.isEmpty else { return }
         Task.detached(priority: .utility) {
@@ -264,7 +265,8 @@ struct UsageDetailView: View {
             Text(L10n.t("按用量")).tag(false)
             Text(L10n.t("按费用")).tag(true)
         }.labelsHidden().pickerStyle(.segmented).controlSize(.small)
-        if let ranking, ranking.byCost == byCost {
+        if let ranked, ranked.ranking.byCost == byCost {
+            let ranking = ranked.ranking
             let coverage = "\(Fmt.tokens(ranking.attributedTokens)) / \(Fmt.tokens(ranking.totalTokens)) tokens"
             note(en ? "\(ranking.sessionCount) sessions · Covered \(coverage)" : "可识别 \(ranking.sessionCount) 个会话 · 覆盖 \(coverage)")
             if !ranking.unattributedTools.isEmpty {
@@ -282,7 +284,7 @@ struct UsageDetailView: View {
                         Spacer(minLength: 4)
                         Text(Fmt.tokens(row.usage.tokens)).monospacedDigit()
                         Text(money(row.usage.cost)).monospacedDigit()
-                        let paths = sessionIndex.localPaths(forShortID: row.id, tool: row.tool)
+                        let paths = ranked.paths[row]
                         if !paths.isEmpty {
                             Button {
                                 let urls = paths.prefix(1).map { URL(fileURLWithPath: $0) }
