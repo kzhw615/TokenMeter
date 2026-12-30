@@ -23,11 +23,11 @@ struct ReportSnapshot: Sendable {
         self.range = range
     }
 
-    func summary(start: String, end: String) -> Summary {
-        // 日历和连续使用天数也只能取所选区间。汇总器默认会用全部输入构造历史图。
-        Aggregator.summarizeCustom(buckets: buckets.filter { $0.day >= start && $0.day <= end },
-                                   startKey: start, endKey: end,
-                                   pricing: pricing, statuses: [], now: asOf)
+    func summary(start: String, end: String, series: Bool = true) -> Summary {
+        // 日历和连续使用天数也只能取所选区间。小票预览只需要区间内的 days。
+        Aggregator.summarizeAll(buckets: buckets.filter { $0.day >= start && $0.day <= end },
+                                ranges: [.all], pricing: pricing, statuses: [], now: asOf,
+                                customWindow: (start, end), series: series)[.all]!
     }
 
     var label: String {

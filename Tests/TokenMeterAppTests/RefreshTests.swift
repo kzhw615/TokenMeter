@@ -152,6 +152,23 @@ final class RefreshTests: XCTestCase {
         let old = try XCTUnwrap(ReportSnapshot(model: model, range: .all, tool: "Codex", project: "B"))
         let oneDay = old.summary(start: today, end: today)
         XCTAssertEqual(oneDay.calendarDays?.reduce(0) { $0 + $1.counts.total }, 300)
+        let preview = old.summary(start: today, end: today, series: false)
+        XCTAssertNil(preview.calendarDays)
+        XCTAssertNil(preview.trendDays)
+        for mode in ReceiptData.BreakdownMode.allCases {
+            func receipt(_ summary: Summary) -> ReceiptData {
+                ReceiptData(summary: summary, now: old.asOf, customStart: today, customEnd: today,
+                            scope: old.scope, breakdown: mode)
+            }
+            let expected = receipt(oneDay), actual = receipt(preview)
+            XCTAssertEqual(actual.total, expected.total)
+            XCTAssertEqual(actual.totalCost, expected.totalCost)
+            XCTAssertEqual(actual.activeDays, expected.activeDays)
+            XCTAssertEqual(actual.streakDays, expected.streakDays)
+            XCTAssertEqual(actual.startDate, expected.startDate)
+            XCTAssertEqual(actual.endDate, expected.endDate)
+            XCTAssertEqual(actual.tools.map(\.tool), expected.tools.map(\.tool))
+        }
         let two = home.appendingPathComponent(".codex/sessions/two.jsonl")
         let backup = home.appendingPathComponent("two.jsonl")
         try fm.moveItem(at: two, to: backup)
