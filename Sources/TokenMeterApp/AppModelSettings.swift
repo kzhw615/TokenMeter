@@ -146,8 +146,9 @@ extension AppModel {
     }
 
     func updateRate(todayTotal: Int64, at now: Date) {
-        burnRate = rateSampler.push(total: todayTotal, at: now)
-        if burnRate == 0 && !isBurning { burnRate = nil }
+        let rate = rateSampler.push(total: todayTotal, at: now)
+        let displayed = rate == 0 && !isBurning ? nil : rate
+        if burnRate != displayed { burnRate = displayed }
         if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
             FileHandle.standardError.write(Data("DBG rate=\(burnRate ?? -1) samples=\(rateSampler.sampleCount) total=\(todayTotal) burning=\(isBurning)\n".utf8))
         }
@@ -155,7 +156,7 @@ extension AppModel {
 
     func clearRate() {
         rateSampler.reset()
-        burnRate = nil
+        if burnRate != nil { burnRate = nil }
     }
 
     func resetDockPosition() {
