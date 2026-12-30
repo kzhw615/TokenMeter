@@ -643,7 +643,7 @@ public enum ActivityDetector {
         workBuddyState(now: now, includeUnread: true)
     }
 
-    private static func workBuddyState(now: Date, includeUnread: Bool) -> Int? {
+    package static func workBuddyState(now: Date, includeUnread: Bool) -> Int? {
         #if os(macOS)
         let path = NSString(string: "~/.workbuddy/workbuddy.db").expandingTildeInPath
         return workBuddyState(path: path, now: now, includeUnread: includeUnread)
