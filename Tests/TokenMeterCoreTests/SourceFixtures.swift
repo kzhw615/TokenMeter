@@ -176,6 +176,25 @@ final class SourceFixtures: XCTestCase {
 
     // MARK: Antigravity（~/\.gemini/antigravity*/brain/*/.system_generated/logs/*.jsonl）
 
+    func testAntigravitySkipsNoiseAndReadsSplitAndUnterminatedUsage() throws {
+        let path = tmp + "/mixed.jsonl"
+        let noise = #"{"type":"USER_INPUT","input_tokens":900,"text":"无用量"}"#
+        let partial = #"{"type":"PLANNER_RESPONSE","output_tokens":900}"#
+        let payload = String(repeating: "工具输出", count: 92_000)
+        let response = """
+        {"value":"\(payload)","type":"PLANNER_RESPONSE","input_tokens":5,"output_tokens":7,"cache_write_tokens":9,"model":"测试"}
+        """
+        let combining = """
+        {"type":"USER_INPUT","text":"PLANNER_RESPONSE\u{0301}","input_tokens":999}
+        """
+        try [noise, partial, combining, response, response].joined(separator: "\r\n").write(
+            toFile: path, atomically: true, encoding: .utf8)
+        let buckets = AntigravitySource().parseForTest(path: path)
+        XCTAssertEqual(buckets.first?.model, "测试")
+        XCTAssertEqual(CacheVerification.Totals(buckets).requests, 2)
+        XCTAssertEqual(CacheVerification.Totals(buckets).counts, TokenCounts(input: 10, output: 14, cacheWrite: 18))
+    }
+
     func testAntigravityTranscriptFixture() {
         let conv = "11111111-2222-3333-4444-555555555555"
         let logsDir = tmp + "/antigravity/brain/\(conv)/.system_generated/logs"

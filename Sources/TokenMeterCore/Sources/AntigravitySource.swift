@@ -249,8 +249,12 @@ public struct AntigravitySource: UsageSource {
 
         let builder = BucketBuilder(tool: "Antigravity")
         if let project { builder.setProject(project) }
-        reader.forEachLine { line in
-            // 先做便宜的过滤：只有带用量的 PLANNER_RESPONSE 行才值得解析 JSON
+        // 在解码前排除不含用量的行，避免把大段工具结果和用户输入转成 String。
+        reader.forEachLine(where: {
+            $0.count > 40 && JSONUtil.bytesContain($0, "\"input_tokens\"")
+                && JSONUtil.bytesContain($0, "PLANNER_RESPONSE")
+        }) { line in
+            // 字节命中只是候选，仍保留原来的 Unicode 字符串检查。
             guard line.count > 40,
                   line.contains("\"input_tokens\""),
                   line.contains("PLANNER_RESPONSE"),
