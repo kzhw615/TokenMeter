@@ -200,6 +200,26 @@ final class SourceFixtures: XCTestCase {
         XCTAssertEqual(b[0].project, "qoder-demo")
     }
 
+    func testAntigravityEmptyWorkspaceStillAllowsProjectInheritance() {
+        _ = makeDB("conversation_summaries.db", [
+            "CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT, project_id TEXT)",
+            """
+            INSERT INTO conversation_summaries VALUES
+              ('missing',NULL,'p'),
+              ('empty','','p'),
+              ('array','[]','p'),
+              ('spaced','[ ]','p'),
+              ('unicode','["file:///Users/example/中文工作区"]','other'),
+              ('named','["file:///Users/example/Named"]','p')
+            """
+        ])
+        let projects = AntigravitySource.projectMap(base: tmp)
+        XCTAssertEqual(projects["unicode"]?.name, "中文工作区")
+        for id in ["missing", "empty", "array", "spaced", "named"] {
+            XCTAssertEqual(projects[id]?.name, "Named")
+        }
+    }
+
     // MARK: Antigravity（~/\.gemini/antigravity*/brain/*/.system_generated/logs/*.jsonl）
 
     func testAntigravitySkipsNoiseAndReadsSplitAndUnterminatedUsage() throws {
