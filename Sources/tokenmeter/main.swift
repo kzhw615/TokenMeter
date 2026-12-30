@@ -303,6 +303,15 @@ default:
     break
 }
 
+// 只有这些命令需要扫描。拼错命令时直接报告错误，避免读取日志和写入缓存。
+enum ScanCommand: String {
+    case report, top, insights, sessions, verify, export, sources
+}
+guard let scanCommand = ScanCommand(rawValue: opts.command) else {
+    FileHandle.standardError.write(Data("无法识别命令 \(opts.command)，请查看 tokenmeter --help\n".utf8))
+    exit(2)
+}
+
 Aggregator.timingEnabled = verbose
 func timed<T>(_ label: String, _ block: () -> T) -> T { verbose ? phase(label, block) : block() }
 
@@ -335,17 +344,17 @@ if !readFailures.isEmpty && !["verify", "sources"].contains(opts.command) {
     if opts.command == "export" { exit(1) }
 }
 
-switch opts.command {
-case "insights":
+switch scanCommand {
+case .insights:
     let result = UsageInsights(buckets: selected, pricing: pricing, range: opts.range, scope: scope,
                                now: reportDate, limit: opts.limit)
     if opts.json { printJSON(result) } else { printInsights(result) }
-case "sessions":
+case .sessions:
     let result = SessionRanking(index: sessions, buckets: selected, pricing: pricing,
                                 range: opts.range, scope: scope, now: reportDate,
                                 byCost: opts.selection.byCost, limit: opts.limit)
     if opts.json { printJSON(result) } else { printSessions(result) }
-case "verify":
+case .verify:
     var issues = DataCheck.run(buckets: scanned.buckets, statuses: scanned.statuses)
     issues += DataCheck.pricingIssues(buckets: scanned.buckets, pricing: pricing)
     if let verification {
@@ -373,7 +382,7 @@ case "verify":
             print("        \(i.detail)")
         }
     }
-case "export":
+case .export:
     let export = UsageCSV.report(buckets: selected, range: opts.range, pricing: pricing,
                                  includeCache: !opts.excludeCache, now: reportDate)
     let csv = export.csv
@@ -389,7 +398,7 @@ case "export":
     } else {
         print(csv, terminator: "")
     }
-case "top":
+case .top:
     let summary = reportSummary(series: false)
     let topDisp: (TokenCounts) -> Int64 = { c in opts.excludeCache ? c.input + c.output : c.total }
     print("TokenMeter · \(opts.range.label) · 前 \(opts.limit)")
@@ -408,14 +417,14 @@ case "top":
             print("  \(pad(item.0, 28)) \(pad(Fmt.tokens(topDisp(item.1)), 12)) \(share)  \(pad(Fmt.cost(item.2), 10))")
         }
     }
-case "sources":
+case .sources:
     print("数据来源：")
     for s in scanned.statuses {
         let flag = s.enabled ? "启用" : "禁用"
         let note = s.note.map { "（\($0)）" } ?? ""
         print("  \(pad(s.id, 14)) \(pad(s.name, 14)) \(flag)  文件 \(s.files)\(note)")
     }
-case "report":
+case .report:
     let summary = reportSummary(series: opts.json)
     if opts.json {
         let enc = JSONEncoder()
@@ -482,7 +491,4 @@ case "report":
         let note = s.note.map { " \($0)" } ?? ""
         print("  [\(flag)] \(pad(s.id, 14)) 文件 \(s.files)\(note)")
     }
-default:
-    FileHandle.standardError.write(Data("无法识别命令 \(opts.command)，请查看 tokenmeter --help\n".utf8))
-    exit(2)
 }
