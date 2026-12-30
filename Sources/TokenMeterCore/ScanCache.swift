@@ -123,7 +123,7 @@ public struct ScanCache: Codable, Sendable {
 
     /// SQLite 库专用：指纹命中才返回缓存桶
     public func cachedBuckets(dbPath: String) -> [UsageBucket]? {
-        guard let fp = Self.dbFingerprint(path: dbPath), let e = entries[dbPath] else { return nil }
+        guard let e = entries[dbPath], let fp = Self.dbFingerprint(path: dbPath) else { return nil }
         guard e.size == fp.size, abs(e.mtime - fp.mtime) < 0.001 else { return nil }
         return e.buckets
     }
@@ -156,8 +156,8 @@ public struct ScanCache: Codable, Sendable {
 
     /// 若文件未变化返回缓存桶（可能为空数组，表示该文件确实无用量）；未变化才返回，否则 nil
     public func cachedBuckets(path: String) -> [UsageBucket]? {
-        guard let fp = Self.fingerprint(path: path),
-              let e = entries[path],
+        guard let e = entries[path],
+              let fp = Self.fingerprint(path: path),
               e.size == fp.size, abs(e.mtime - fp.mtime) < 0.001 else { return nil }
         return e.buckets
     }
