@@ -242,12 +242,18 @@ public enum ActivityDetector {
     /// 只看实时信号：事件流 ndjson、SQLite 的 -wal、每回合的 usage 行、决策流；
     /// 刻意排除 engine-status.json / ai-checks.json 这类心跳，否则空闲也会被当成运行中。
     public static func openMausBotLastTouch() -> Date? {
-        #if os(macOS)
-        let base = SourcePaths.expand("~/.openmausbot")
-        let fm = FileManager.default
         var newest: Date?
-        // 每个子目录一次遍历（以前是「3 个目录 × 2 个后缀」= 6 次全树枚举，
-        // 再对每个文件 attributesOfItem —— 实测 ~7ms，占 pollActivity 的 1/8）。
+        _ = hasOpenMausBotTouch(base: SourcePaths.expand("~/.openmausbot")) { date in
+            if newest == nil || date > newest! { newest = date }
+            return false
+        }
+        return newest
+    }
+
+    /// 状态只关心有没有近期活动，查询精确时间的调用方则要遍历全部候选。
+    static func hasOpenMausBotTouch(base: String, matching: (Date) -> Bool) -> Bool {
+        #if os(macOS)
+        let fm = FileManager.default
         for dir in ["native", "usage", "decisions"] {
             let root = base + "/" + dir
             guard fm.fileExists(atPath: root),
@@ -257,33 +263,34 @@ public enum ActivityDetector {
                 let p = url.path
                 guard p.hasSuffix(".ndjson") || p.hasSuffix(".jsonl") else { continue }
                 if let d = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                   newest == nil || d > newest! { newest = d }
+                   matching(d) { return true }
             }
         }
         for p in [base + "/messages.db-wal", base + "/runtime.db-wal",
                   base + "/messages.db", base + "/runtime.db"] {
-            if let d = fileMtime(p), newest == nil || d > newest! { newest = d }
+            if let d = fileMtime(p), matching(d) { return true }
         }
-        return newest
-        #else
-        return nil
         #endif
+        return false
     }
 
     /// OpenMausBot 三态：用 bots.json 里的 unread 回执，而不是靠日志 mtime 猜。
-    /// - 0 运行中：30 秒内有新的用量写入
+    /// - 0 运行中：45 秒内有用量、事件流或数据库活动
     /// - 1 待阅读：任一 bot 标记 unread = true（用户读过之后它会立刻变 false）
     /// - 2 空闲：其余
     /// 返回 nil 表示没装或读不到 bots.json，调用方回退 mtime 启发式。
     public static func openMausBotState(now: Date = Date()) -> Int? {
+        openMausBotState(base: SourcePaths.expand("~/.openmausbot"), now: now)
+    }
+
+    static func openMausBotState(base: String, now: Date) -> Int? {
         #if os(macOS)
-        let path = SourcePaths.expand("~/.openmausbot/bots.json")
+        let path = base + "/bots.json"
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         else { return nil }
-        // 运行中不能只看 usage/*.jsonl：那是【回合结束】才写的，跑长任务时中间几分钟没有新行。
-        // 真正的实时信号是 native/*.ndjson 事件流和 SQLite 的 WAL（每次写入都会更新 mtime）。
-        if let touched = openMausBotLastTouch(), now.timeIntervalSince(touched) <= 45 {
+        // 长任务可能只更新事件流或 SQLite 的 WAL，usage 要等回合结束才写入。
+        if hasOpenMausBotTouch(base: base, matching: { now.timeIntervalSince($0) <= 45 }) {
             return 0
         }
         if list.contains(where: { ($0["unread"] as? Bool) == true }) { return 1 }
