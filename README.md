@@ -203,7 +203,7 @@ tokenmeter sources                # 查看数据源状态
 - 费用为**估算**：按官方公开单价 × 本地日志口径折算，不等于实际账单（折扣、Batch、区域加价、高峰时段等未计入）
 - Codex `token_count` 为会话内增量事件，极早期版本日志若无该事件则统计不到
 - 首次扫描大日志（数 GB + 数千个压缩会话）需要几分钟，面板显示真实进度与骨架屏；之后为秒级增量
-- **任务状态是估算**：17 个工具里只有 WorkBuddy 提供真实已读回执（`sessions.unread`）；DSH 用日志尾部事件（`turn/end` 表示结束）判定；Antigravity CLI 与 CodeBuddy CLI 另看对应 CLI 进程是否在运行（它们可能整轮结束才落盘）；其余数据源靠「日志新鲜度 + 最近 10 分钟」启发式，长工具执行期间可能提前判定为结束
+- **任务状态是估算**：17 个工具里只有 WorkBuddy 提供真实已读回执（`sessions.unread`）；DSH 用日志尾部事件（`turn/end` 表示结束）判定；Antigravity CLI、CodeBuddy CLI、Oh My Pi、OpenCode 以及 Codex / Claude Code 的非交互调用（`agy -p`、`omp --print`、`opencode run`、`codex exec`、`claude -p/--print` 等）另看对应 CLI 进程是否在运行（它们可能整轮结束才落盘，或因 `--ephemeral` / `--no-session-persistence` 完全不落盘）；其余数据源靠「日志新鲜度 + 最近 10 分钟」启发式，长工具执行期间可能提前判定为结束
 - `codex-auto-review`（Codex 内部自动审查模型）官方无公开单价，默认记 0，可在 pricing.json 补
 
 ## 跨平台状态

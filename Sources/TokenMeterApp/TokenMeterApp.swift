@@ -715,8 +715,9 @@ final class AppModel: ObservableObject {
             }
             // 精确状态信号（放在后台线程，避免阻塞 UI）
             let dshRunning = snapshot.first(where: { $0.name == "DSH" })?.taskRunning(now: now)
-            // 这三个来源没有进程兜底。没有日志时间时下方会跳过该来源，
-            // 有旧日志时仍要检查数据库、回执和 hook，不能按日志新鲜度过滤。
+            // WorkBuddy / OpenMausBot 没有进程兜底；Claude 除 hook 外还有会话事件与
+            // 非交互进程兜底。没有日志时间时下方会跳过该来源，有旧日志时仍要检查
+            // 数据库、回执和 hook，不能只按日志新鲜度过滤。
             let debug = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
             let wb = snapshot.first { $0.name == "WorkBuddy" }
             let hideWBUnread = Self.hideWorkBuddyUnread(done: wb?.topLevel ?? wb?.lastActive,
@@ -728,8 +729,10 @@ final class AppModel: ObservableObject {
             let claudeHook = lastActiveMap["Claude Code"] == nil ? nil : ActivityDetector.claudeHookState(now: now)
             let claudeRunning = claudeHook == nil
                 ? snapshot.first(where: { $0.name == "Claude Code" })?.taskRunning(now: now) : nil
-            // Antigravity CLI / CodeBuddy CLI 只有结束时才落盘或写入间隔可超过 60 秒：
-            // 进程还在跑就按「运行中」算
+            // 非交互 CLI 任务（Antigravity / CodeBuddy / Oh My Pi / Codex exec /
+            // Claude -p / OpenCode run）可能整轮结束才落盘、写入间隔超过 60 秒，
+            // 甚至完全不写日志（--ephemeral / --no-session-persistence）：
+            // 进程还在跑就按「运行中」算。
             let cliProc = ActivityDetector.runningCLIs()
             let frontSource = ActivityDetector.sourceName(matching: frontName, bundleID: frontBundle)
             let claudeInObsidian = ActivityDetector.claudeViewedInObsidian(
@@ -743,6 +746,9 @@ final class AppModel: ObservableObject {
                 case "Antigravity": procRunning = cliProc.antigravity
                 case "CodeBuddy": procRunning = cliProc.codebuddy
                 case "Oh My Pi": procRunning = cliProc.ohMyPi
+                case "Codex": procRunning = cliProc.codexExec
+                case "Claude Code": procRunning = cliProc.claudePrint
+                case "OpenCode": procRunning = cliProc.openCodeRun
                 default: procRunning = false
                 }
                 guard let last = item.lastActive ?? (procRunning ? now : nil) else { return nil }   // 无日志且没在跑 = 未安装
@@ -769,6 +775,8 @@ final class AppModel: ObservableObject {
                         if cs.running {
                             signal = .turnDatabase
                             st = 0
+                        } else if procRunning {
+                            // codex exec --ephemeral 不写任务库也不写会话日志：进程在跑就是运行中
                         } else if let cdone = cs.lastCompleted {
                             done = cdone
                             if now.timeIntervalSince(cdone) < 180 {
@@ -781,7 +789,10 @@ final class AppModel: ObservableObject {
                     // ① 装了 hooks ⇒ 用事件精确判定（Stop 一触发就是结束）
                     // ② 否则回退日志尾部 stop_reason：
                     //    end_turn ⇒ 立刻熄灭；tool_use ⇒ 长工具期间保持亮灯
-                    if let hook = claudeHook {
+                    // ③ 非交互 -p/--print 进程（含 --no-session-persistence）在跑 ⇒ 运行中
+                    if procRunning {
+                        break
+                    } else if let hook = claudeHook {
                         signal = .hook
                         if hook.running { st = 0 } else if st == 0 { st = 1 }
                     } else if let running = claudeRunning {

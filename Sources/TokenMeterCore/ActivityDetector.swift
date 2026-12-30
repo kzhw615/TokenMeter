@@ -23,11 +23,13 @@ public enum ActivityDetector {
     public static func stateBasis(for source: String) -> String {
         switch source {
         case "WorkBuddy": return "依据：WorkBuddy 真实已读状态"
-        case "Codex": return "依据：Codex 任务状态库"
+        case "Codex": return "依据：Codex 任务状态库 + CLI 进程"
+        case "Claude Code": return "依据：Claude 会话事件 / hook + CLI 进程"
         case "DSH": return "依据：DSH 会话锁 + 日志事件"
         case "Antigravity": return "依据：Antigravity CLI 进程 + 日志写入"
         case "CodeBuddy": return "依据：CodeBuddy CLI 进程 + 日志写入"
         case "Oh My Pi": return "依据：Oh My Pi CLI 进程 + 日志写入"
+        case "OpenCode": return "依据：OpenCode CLI 进程 + 会话数据库"
         default: return "依据：日志写入时间（推断）"
         }
     }
@@ -36,9 +38,11 @@ public enum ActivityDetector {
     public static func shortBasis(for source: String) -> String {
         switch source {
         case "WorkBuddy": return "真实已读"
-        case "Codex": return "任务状态库"
+        case "Codex": return "状态库+进程"
+        case "Claude Code": return "事件+进程"
         case "DSH": return "会话锁"
         case "Antigravity", "CodeBuddy", "Oh My Pi": return "进程+日志"
+        case "OpenCode": return "进程+数据库"
         default: return "日志时间"
         }
     }
@@ -310,8 +314,9 @@ public enum ActivityDetector {
     }
 
     package static func activeSources(now: Date = Date(), window: TimeInterval = defaultWindow,
-                                      includeTurnDetails: Bool) -> [String] {
-        let cli = runningCLIs()
+                                      includeTurnDetails: Bool,
+                                      cliProcesses: CLIProcessState? = nil) -> [String] {
+        let cli = cliProcesses ?? runningCLIs()
         return snapshot(now: now, includeTurnDetails: includeTurnDetails).activities.compactMap { item in
             if item.name == "WorkBuddy", let st = workBuddyState(now: now, includeUnread: false) {
                 return st == 0 ? item.name : nil
@@ -319,6 +324,9 @@ public enum ActivityDetector {
             if item.name == "Antigravity", cli.antigravity { return item.name }
             if item.name == "CodeBuddy", cli.codebuddy { return item.name }
             if item.name == "Oh My Pi", cli.ohMyPi { return item.name }
+            if item.name == "Codex", cli.codexExec { return item.name }
+            if item.name == "Claude Code", cli.claudePrint { return item.name }
+            if item.name == "OpenCode", cli.openCodeRun { return item.name }
             if let d = item.lastActive, now.timeIntervalSince(d) <= window { return item.name }
             return nil
         }
@@ -332,9 +340,16 @@ public enum ActivityDetector {
         public var codebuddy = false
         /// `omp --print` 非交互任务在跑（这类调用整轮结束才写会话日志）
         public var ohMyPi = false
+        /// `codex exec` 非交互子任务在跑（`--ephemeral` 不写会话日志，也不进任务库）
+        public var codexExec = false
+        /// `claude -p/--print` 非交互任务在跑（`--no-session-persistence` 完全不写日志）
+        public var claudePrint = false
+        /// `opencode run` / `-p` 非交互任务在跑（用量数据库在结束时才更新）
+        public var openCodeRun = false
     }
 
-    /// 扫描进程表：`agy`（Antigravity CLI）与带 codebuddy 脚本参数的 node（CodeBuddy Code CLI）。
+    /// 扫描进程表：所有可能被其它 agent 以非交互方式拉起、且在运行期间日志/数据库更新
+    /// 不及时的 CLI（Antigravity、CodeBuddy、Oh My Pi、Codex、Claude Code、OpenCode）。
     /// 实测 600+ 进程约 3–6ms，只在活动轮询里调用。
     public static func runningCLIs() -> CLIProcessState {
         #if os(macOS)
@@ -349,22 +364,44 @@ public enum ActivityDetector {
             let len = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
             guard len > 0 else { continue }
             let path = String(cString: pathBuf)
-            if path.hasSuffix("/agy") {
-                // 常驻 ACP 连接和 TokenMeter 自己的额度查询都不能证明有任务在运行。
-                if isActiveAgyCommand(processArguments(pid: pid)) { out.antigravity = true }
-            } else if path.hasSuffix("/omp") {
+            let base = (path as NSString).lastPathComponent.lowercased()
+            let lowerPath = path.lowercased()
+            let maybeAgy = path.hasSuffix("/agy")
+            let maybeOmp = path.hasSuffix("/omp")
+            let maybeCodex = base == "codex" || base == "codex.exe"
+            let maybeOpenCode = base == "opencode" || base == "opencode.exe"
+            // Claude Code 的 npm 原生二进制叫 claude.exe；原生安装器则落在
+            // ~/.local/share/claude/versions/<版本号>，两种都要覆盖。
+            let maybeClaude = base == "claude" || base == "claude.exe"
+                || lowerPath.contains("/claude/versions/")
+            let maybeNode = base.contains("node") || base.contains("codebuddy") || base.contains("bun")
+            guard maybeAgy || maybeOmp || maybeCodex || maybeOpenCode || maybeClaude || maybeNode else { continue }
+
+            let arguments = processArguments(pid: pid)
+            let argvBase = arguments.first.map { ($0 as NSString).lastPathComponent.lowercased() } ?? ""
+            if maybeAgy || argvBase == "agy" {
+                // 常驻 ACP 连接、Web UI（--hub）、额度查询（usage）与空闲交互 TUI 都不能证明有任务在运行。
+                if isActiveAgyCommand(arguments) { out.antigravity = true }
+            } else if maybeOmp || argvBase == "omp" {
                 // Oh My Pi 的 --print 非交互模式整轮结束前不写会话日志，只看 mtime 会在长请求里熄灯；
                 // 进程还在跑就说明这一轮在工作。
-                if isActiveOmpCommand(processArguments(pid: pid)) { out.ohMyPi = true }
-            } else {
-                let base = (path as NSString).lastPathComponent.lowercased()
-                if base.contains("node") || base.contains("codebuddy") || base.contains("bun") {
-                    if processArguments(pid: pid).contains(where: { $0.lowercased().contains("codebuddy") }) {
-                        out.codebuddy = true
-                    }
+                if isActiveOmpCommand(arguments) { out.ohMyPi = true }
+            } else if maybeCodex || argvBase == "codex" {
+                // 嵌套 codex exec（尤其 --ephemeral）不写会话文件，任务库也没有对应记录。
+                if isActiveCodexExecCommand(arguments) { out.codexExec = true }
+            } else if maybeClaude || argvBase == "claude" || argvBase == "claude.exe" {
+                // 常驻 stream-json SDK 进程不带 --print，不会被当成一次任务。
+                if isActiveClaudePrintCommand(arguments) { out.claudePrint = true }
+            } else if maybeOpenCode || argvBase == "opencode" {
+                // 常驻后台服务 opencode serve --service 不算任务。
+                if isActiveOpenCodeRunCommand(arguments) { out.openCodeRun = true }
+            } else if maybeNode {
+                if arguments.contains(where: { $0.lowercased().contains("codebuddy") }) {
+                    out.codebuddy = true
                 }
             }
-            if out.antigravity && out.codebuddy && out.ohMyPi { break }
+            if out.antigravity && out.codebuddy && out.ohMyPi
+                && out.codexExec && out.claudePrint && out.openCodeRun { break }
         }
         return out
         #else
@@ -372,9 +409,15 @@ public enum ActivityDetector {
         #endif
     }
 
+    /// Antigravity CLI 非交互任务：`-p` / `--print` / `--prompt`。
+    /// 空闲交互 TUI（无参数）、`acp`、`usage`、`--hub` 常驻服务本身不含 print 参数，不会被算进来；
+    /// 再排除 `--prompt-interactive` 与 help/version 瞬时命令。
     static func isActiveAgyCommand(_ arguments: [String]) -> Bool {
-        let command = arguments.dropFirst().first
-        return command != "acp" && command != "usage"
+        let args = Array(arguments.dropFirst())
+        if args.contains(where: { $0 == "--help" || $0 == "-h" || $0 == "--version" || $0 == "-v" }) { return false }
+        if args.contains(where: { $0 == "--prompt-interactive" || $0 == "-i" }) { return false }
+        return args.contains("-p") || args.contains("--print") || args.contains("--prompt")
+            || args.contains(where: { $0.hasPrefix("--prompt=") })
     }
 
     /// `omp --print` / `-p`（非交互模式）进程在跑 = 这一轮正在工作。
@@ -384,6 +427,57 @@ public enum ActivityDetector {
         if args.contains(where: { $0.hasPrefix("__omp_") }) { return false }
         if args.contains("--version") || args.contains("-v") || args.contains("--help") || args.contains("-h") { return false }
         return args.contains("--print") || args.contains("-p")
+    }
+
+    /// `codex exec ...` 非交互任务在跑 = 这一轮正在工作。
+    /// 排除常驻 `app-server` / MCP server / daemon 与 help/version。
+    static func isActiveCodexExecCommand(_ arguments: [String]) -> Bool {
+        let args = Array(arguments.dropFirst())
+        if args.contains(where: { $0 == "--help" || $0 == "-h" || $0 == "--version" || $0 == "-V" || $0 == "-v" }) { return false }
+        if args.contains(where: {
+            $0 == "app-server" || $0 == "exec-server" || $0 == "mcp-server" || $0 == "mcp"
+                || $0 == "daemon" || $0 == "__daemon"
+        }) { return false }
+        return args.contains("exec")
+    }
+
+    /// `claude -p` / `claude --print` 非交互任务在跑 = 这一轮正在工作。
+    /// 排除长驻的 stream-json SDK 进程（不带 --print）、交互 TUI 与 help/version。
+    static func isActiveClaudePrintCommand(_ arguments: [String]) -> Bool {
+        let args = Array(arguments.dropFirst())
+        if args.contains(where: { $0 == "--help" || $0 == "-h" || $0 == "--version" || $0 == "-v" }) { return false }
+        return args.contains("--print") || args.contains("-p")
+    }
+
+    /// `opencode run` 或 `opencode -p/--prompt` 非交互任务在跑 = 这一轮正在工作。
+    /// 排除常驻后台服务 `opencode serve --service`、web/acp/mcp、交互 TUI 与 help/version。
+    static func isActiveOpenCodeRunCommand(_ arguments: [String]) -> Bool {
+        let args = Array(arguments.dropFirst())
+        if args.contains(where: { $0 == "--help" || $0 == "-h" || $0 == "--version" || $0 == "-v" }) { return false }
+        let hasPromptFlag = args.contains("-p") || args.contains("--prompt")
+            || args.contains(where: { $0.hasPrefix("--prompt=") })
+        // 跳过全局 flag，找到第一个位置参数（子命令或目录）；避免
+        // `opencode serve` 或 `opencode /path/run` 被 prompt 里的词误伤。
+        let valueFlags: Set<String> = ["--server", "--session", "-s", "--prompt", "-p", "--log-level",
+                                       "--log-file", "--model", "-m", "--agent", "--format"]
+        var firstPositional: String?
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            if arg == "--" {
+                i += 1
+                if i < args.count { firstPositional = args[i] }
+                break
+            }
+            if arg.hasPrefix("-") {
+                i += valueFlags.contains(arg) ? 2 : 1
+                continue
+            }
+            firstPositional = arg
+            break
+        }
+        if firstPositional == "run" { return true }
+        return hasPromptFlag
     }
 
     /// 读取进程命令行参数（KERN_PROCARGS2）。读不到（权限/已退出）返回空数组。

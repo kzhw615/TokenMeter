@@ -34,7 +34,8 @@ final class TurnSnapshotTests: XCTestCase {
         let now = Date(timeIntervalSince1970: Double(t))
         func active(_ time: Date) -> Bool {
             ActivityDetector.activeSources(now: time,
-                                           includeTurnDetails: false).contains("Codex")
+                                           includeTurnDetails: false,
+                                           cliProcesses: ActivityDetector.CLIProcessState()).contains("Codex")
         }
         let sql = """
         CREATE TABLE thread_turns(status TEXT, started_at INTEGER, completed_at INTEGER);
