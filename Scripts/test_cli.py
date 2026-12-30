@@ -273,6 +273,30 @@ assert sys.stdin.buffer.read() == b""
         self.assertEqual(before, snapshot())
         self.call("verify", "--deep", "--no-cache", status=2)
 
+    def test_unknown_command_fails_before_scanning(self):
+        self.codex("one", "alpha", 90)
+
+        def snapshot():
+            return {p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+                    for p in self.cache.parent.glob("*") if p.is_file()}
+
+        def check_unknown(*args):
+            before = snapshot()
+            p = subprocess.run([binary, *args], env=self.env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(p.returncode, 2)
+            self.assertEqual(p.stdout, "")
+            self.assertEqual(p.stderr, "无法识别命令 repotr，请查看 tokenmeter --help\n")
+            self.assertEqual(snapshot(), before)
+
+        check_unknown("repotr")
+        check_unknown("--timing", "repotr")
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(self.result("-r", "all")["requests"], 1)
+        self.codex("two", "beta", 110)
+        check_unknown("repotr", "--json")
+        self.assertEqual(self.call("repotr", "--help"), self.call("--help"))
+        self.assertEqual(self.result("report", "-r", "all")["requests"], 2)
+
     def test_watch_keeps_old_files_between_iterations(self):
         self.codex("recent", "alpha", 100)
         self.codex("older", "alpha", 700, days=8)
