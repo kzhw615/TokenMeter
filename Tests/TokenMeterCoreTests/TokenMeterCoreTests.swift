@@ -364,10 +364,17 @@ final class TokenMeterCoreTests: XCTestCase {
 
     /// 工具自带的 provider 前缀要去掉（WorkBuddy 把本地 provider 写成 custom-local:xxx）
     func testModelPrefixNormalization() {
-        XCTAssertEqual(Aggregator.normalizedModel("custom-local:deepseek-flash"), "deepseek-flash")
+        XCTAssertEqual(Aggregator.normalizedModel("custom-local:deepseek-flash"), "deepseek-v4.1-flash",
+                       "deepseek-flash 是 DSH 公司账号渠道的 DeepSeek V4.1 Flash，要并回同族")
         XCTAssertEqual(Aggregator.normalizedModel("custom-local:deepseek/deepseek-flash"),
                        "deepseek/deepseek-flash")
         XCTAssertEqual(Aggregator.normalizedModel("gpt-6.1-sol"), "gpt-6.1-sol")
+        // DSH 两个渠道 ID 的同一模型要并成同一行：opencode-go/deepseek-v4.1-flash & deepseek/deepseek-flash
+        XCTAssertEqual(Aggregator.normalizedModel("deepseek-flash"), "deepseek-v4.1-flash")
+        XCTAssertEqual(Aggregator.normalizedModel("deepseek-v4.1-flash"), "deepseek-v4.1-flash")
+        XCTAssertEqual(Aggregator.normalizedModel("deepseek-flash-xhigh"), "deepseek-v4.1-flash")
+        XCTAssertEqual(Aggregator.normalizedModel("deepseek-v4.1-flash-fast"), "deepseek-v4.1-flash-fast", "fast 是单独的模型档位，不合并")
+        XCTAssertEqual(Aggregator.normalizedModel("deepseek-v4.1-flash-free"), "deepseek-v4.1-flash-free", "free 是单独的模型档位，不合并")
         // 中转 API 的自动路由别名要并回官方模型名
         XCTAssertEqual(Aggregator.normalizedModel("auto-gpt-6-1-sol"), "gpt-6.1-sol")
         XCTAssertEqual(Aggregator.normalizedModel("gpt-6-1-sol"), "gpt-6.1-sol")
@@ -376,6 +383,24 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(Aggregator.normalizedModel("auto-gpt-6-2-sol"), "gpt-6.2-sol")
         XCTAssertEqual(Aggregator.normalizedModel("auto-gpt-6-terra"), "gpt-6-terra")
         XCTAssertEqual(Aggregator.normalizedModel("auto-qwen3.8-max"), "qwen3.8-max")
+    }
+
+    /// DSH 同一个 DeepSeek V4.1 Flash 的两个渠道 ID 在「按模型」里必须合并成一行
+    func testDeepSeekFlashChannelsMergeIntoOneModelRow() {
+        let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12))!
+        let a = UsageBucket(day: "2026-12-14", hour: 9, tool: "DSH", model: "deepseek-flash",
+                            counts: TokenCounts(input: 1000, cacheRead: 500), requests: 1)
+        let b = UsageBucket(day: "2026-12-14", hour: 10, tool: "DSH", model: "deepseek-v4.1-flash",
+                            counts: TokenCounts(input: 2000, cacheRead: 800), requests: 1)
+        let s = Aggregator.summarize(buckets: [a, b], range: .all,
+                                     pricing: PricingTable(prices: PricingTable.builtin),
+                                     statuses: [], now: now)
+        XCTAssertEqual(s.models.count, 1, "不应出现 deepseek-flash 与 deepseek-v4.1-flash 两行")
+        XCTAssertEqual(s.models.first?.model, "deepseek-v4.1-flash")
+        XCTAssertEqual(s.models.first?.counts.input, 3000)
+        XCTAssertEqual(s.models.first?.counts.cacheRead, 1300)
+        XCTAssertEqual(s.models.first?.requests, 2)
+        XCTAssertEqual(s.models.first?.tools, ["DSH"])
     }
 
     /// 中转 API 的模型别名要靠**归一化**并回同族模型（auto-gpt-6-1-sol → gpt-6.1-sol），

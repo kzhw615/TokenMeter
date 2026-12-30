@@ -65,6 +65,10 @@ public enum Aggregator {
     static let modelAliases: [String: String] = [
         "auto-gpt-6-1-sol": "gpt-6.1-sol",
         "gpt-6-1-sol": "gpt-6.1-sol",
+        // DSH 的同一个「DeepSeek V4.1 Flash」有两个渠道 ID：
+        // opencode-go/deepseek-v4.1-flash（OpenCode Go）与 deepseek/deepseek-flash（公司账号）。
+        // 剥掉 provider 前缀后一个叫 deepseek-v4.1-flash、一个叫 deepseek-flash，需并回同一模型。
+        "deepseek-flash": "deepseek-v4.1-flash",
     ]
 
     public static func normalizedModel(_ raw: String) -> String {
@@ -75,7 +79,9 @@ public enum Aggregator {
         }
         if let mapped = modelAliases[name.lowercased()] { return mapped }
         if let auto = normalizeAutoAlias(name) { name = auto }
-        return strippingEffort(name)
+        let stripped = strippingEffort(name)
+        // 剥掉思考档位后可能才露出别名（如 deepseek-flash-xhigh → deepseek-flash）
+        return modelAliases[stripped.lowercased()] ?? stripped
     }
 
     /// 思维强度/档位后缀：同一模型的不同思考强度不该拆成多行。
