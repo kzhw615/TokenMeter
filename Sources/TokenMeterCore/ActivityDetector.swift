@@ -304,7 +304,7 @@ public enum ActivityDetector {
     public static func activeSources(now: Date = Date(), window: TimeInterval = defaultWindow) -> [String] {
         let cli = runningCLIs()
         return activitySnapshot(now: now).compactMap { item in
-            if item.name == "WorkBuddy", let st = workBuddyState(now: now) {
+            if item.name == "WorkBuddy", let st = workBuddyState(now: now, includeUnread: false) {
                 return st == 0 ? item.name : nil
             }
             if item.name == "Antigravity", cli.antigravity { return item.name }
@@ -626,16 +626,20 @@ public enum ActivityDetector {
     /// 注意：DB 的 last_activity_at 只在若干事件点更新（实测可落后 3 分钟以上），
     /// 单靠它会把正在跑的长任务判成空闲；真正的活跃信号是 traces 目录里持续追加的日志。
     public static func workBuddyState(now: Date = Date()) -> Int? {
+        workBuddyState(now: now, includeUnread: true)
+    }
+
+    private static func workBuddyState(now: Date, includeUnread: Bool) -> Int? {
         #if os(macOS)
         let path = NSString(string: "~/.workbuddy/workbuddy.db").expandingTildeInPath
-        return workBuddyState(path: path, now: now)
+        return workBuddyState(path: path, now: now, includeUnread: includeUnread)
         #else
         return nil
         #endif
     }
 
     #if os(macOS)
-    static func workBuddyState(path: String, now: Date) -> Int? {
+    static func workBuddyState(path: String, now: Date, includeUnread: Bool = true) -> Int? {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         guard let db = SourceDatabase.open(path) else { return nil }
         defer { sqlite3_close(db) }
@@ -678,6 +682,8 @@ public enum ActivityDetector {
            last > 0, nowMs - last <= freshWindow {
             return 0
         }
+        // activeSources 只区分是否运行。保留上方的 nil，让无法开库时仍按日志时间判断。
+        guard includeUnread else { return 2 }
         // ② 待阅读：有未读会话（24 小时内活动过的）
         if scalar("SELECT 1 FROM sessions WHERE unread = 1 AND last_activity_at > \(nowMs - 86_400_000) LIMIT 1") != nil {
             return 1
