@@ -244,6 +244,9 @@ struct QoderSource: UsageSource {
         var found = false
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let cstr = sqlite3_column_text(stmt, 0) else { continue }
+            // 保留原查询与行顺序。SQLite 返回的 UTF-8 指针只在当前行使用。
+            let bytes = UnsafeRawBufferPointer(start: cstr, count: Int(sqlite3_column_bytes(stmt, 0)))
+            guard JSONUtil.bytesContain(bytes, "token") else { continue }
             let payload = String(cString: cstr)
             guard payload.contains("token") else { continue }
             guard let data = payload.data(using: .utf8),
