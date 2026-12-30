@@ -236,9 +236,14 @@ struct UsageDetailView: View {
     }
 
     private func loadSnippets(for rows: [SessionRanking.Row], index: SessionIndex) {
-        let missing = rows.filter { snippets[$0.id] == nil }
-        guard !missing.isEmpty else { return }
-        let items = missing.map { (id: $0.id, tool: $0.tool, paths: index.localPaths(forShortID: $0.id, tool: $0.tool)) }
+        typealias Item = (id: String, tool: SessionPreviewLoader.Format, paths: [String])
+        let items = rows.compactMap { row -> Item? in
+            guard snippets[row.id] == nil, let format = SessionPreviewLoader.Format(rawValue: row.tool) else {
+                return nil
+            }
+            return (row.id, format, index.localPaths(forShortID: row.id, tool: row.tool))
+        }
+        guard !items.isEmpty else { return }
         Task.detached(priority: .utility) {
             var loaded: [String: String] = [:]
             for item in items where !item.paths.isEmpty {
