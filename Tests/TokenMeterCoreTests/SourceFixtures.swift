@@ -126,6 +126,32 @@ final class SourceFixtures: XCTestCase {
         XCTAssertEqual(b[0].project, "notes-bot")
     }
 
+    func testQoderSkipsNoiseBeforeDecoding() {
+        let db = makeDB("qoder-mixed.sqlite", [
+            "CREATE TABLE chat_sessions (session_id TEXT PRIMARY KEY, cwd TEXT, model TEXT)",
+            "CREATE TABLE chat_session_messages (session_id TEXT, role TEXT, payload_json, created_at INTEGER)",
+            "INSERT INTO chat_sessions VALUES ('s','/Users/example/demo','fixture')",
+            "CREATE INDEX by_role_time ON chat_session_messages(role, created_at DESC) WHERE instr(payload_json,'token') > 0",
+            """
+            INSERT INTO chat_session_messages VALUES
+              ('missing','assistant','{"usage":{"input_tokens":5}}',1794155999000),
+              ('s','assistant',NULL,1794156000000),
+              ('s','assistant','{"text":"not a token count"}',1794156000000),
+              ('s','assistant','{"text":"无用量"}',1794156000000),
+              ('s','user','{"usage":{"input_tokens":999}}',1794156000000),
+              ('s','assistant','{"metadata":{"usage":{"input_tokens":12}}}',1794156000000),
+              ('s','assistant',CAST('{"parts":[{"usage":{"output_tokens":4}}]}' AS BLOB),1794156000000)
+            """
+        ])
+        let buckets = QoderSource().parseForTest(dbPath: db)
+        XCTAssertEqual(buckets.count, 2)
+        XCTAssertEqual(buckets.first { $0.model == "unknown" }?.counts.input, 5)
+        let demo = buckets.first { $0.model == "fixture" }
+        XCTAssertEqual(demo?.project, "demo")
+        XCTAssertEqual(demo?.requests, 2)
+        XCTAssertEqual(demo?.counts, TokenCounts(input: 12, output: 4))
+    }
+
     // MARK: Qoder（Electron schema：主库 main.sqlite）
 
     /// 新版 Qoder 把聊天记录存在 chat_session_messages.payload_json 里。
