@@ -291,6 +291,37 @@ final class SourceFixtures: XCTestCase {
         XCTAssertEqual(b[0].day, DayKey.key(for: AntigravitySource.parseISO("2026-11-21T18:01:48Z")!))
     }
 
+    func testAntigravityCanBorrowMappingFromProfileWithoutTranscripts() throws {
+        let native = "/.gemini/antigravity"
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: tmp + native + "/brain", withIntermediateDirectories: true)
+        _ = makeDB(".gemini/antigravity/conversation_summaries.db", [
+            "CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)",
+            #"INSERT INTO conversation_summaries VALUES ('shared','["file:///Users/example/FromNative"]')"#
+        ])
+        let source = AntigravitySource(paths: AgentLogPaths(home: tmp))
+        var cache = ScanCache()
+        XCTAssertEqual(source.scan(cache: &cache).files, 0)
+
+        let logs = tmp + "/.gemini/antigravity-acp/brain/shared/.system_generated/logs"
+        try fm.createDirectory(atPath: logs, withIntermediateDirectories: true)
+        try #"{"type":"PLANNER_RESPONSE","input_tokens":12}"#.write(
+            toFile: logs + "/transcript.jsonl", atomically: true, encoding: .utf8)
+        let previous = SourcePaths.recentOnlyCutoff
+        defer { SourcePaths.recentOnlyCutoff = previous }
+        SourcePaths.recentOnlyCutoff = .distantFuture
+        XCTAssertEqual(source.scan(cache: &cache).files, 0)
+        SourcePaths.recentOnlyCutoff = nil
+        let result = source.scan(cache: &cache)
+        XCTAssertEqual(result.files, 1)
+        XCTAssertEqual(result.buckets.first?.project, "FromNative")
+        XCTAssertEqual(result.buckets.first?.counts.input, 12)
+        _ = makeDB(".gemini/antigravity/conversation_summaries.db", [
+            #"UPDATE conversation_summaries SET workspace_uris = '["file:///Users/example/Renamed"]'"#
+        ])
+        XCTAssertEqual(source.scan(cache: &cache).buckets.first?.project, "Renamed")
+    }
+
     /// 空表不应该崩，也不该造出假数据
     func testEmptyDatabasesAreSafe() {
         let db = makeDB("empty.db", [
