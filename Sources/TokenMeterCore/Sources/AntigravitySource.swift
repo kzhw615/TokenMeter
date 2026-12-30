@@ -41,24 +41,11 @@ public struct AntigravitySource: UsageSource {
             }
         }
         guard !chosen.isEmpty else { return ScanResult() }
-        // 有待统计的转录时仍需查询所有配置：其他目录可能补全同一会话的项目归属。
-        var mergedProjects: [String: ProjectName.Resolution] = [:]
-        var projectMaps: [String: [String: ProjectName.Resolution]] = [:]
-        for base in bases {
-            let projects = Self.projectMap(base: base)
-            projectMaps[base] = projects
-            for (id, project) in projects where project.name != "-" && mergedProjects[id] == nil {
-                mergedProjects[id] = project
-            }
-        }
+        let projectMaps = Self.projectMaps(bases: bases, chosen: chosen, load: Self.projectMap)
         let byBase = Dictionary(grouping: chosen.values, by: \.base)
         for base in bases {
             guard let transcripts = byBase[base]?.map(\.path) else { continue }
-            var resolved = projectMaps[base] ?? [:]
-            for path in transcripts {
-                if let id = Self.conversationID(path: path), resolved[id] == nil { resolved[id] = mergedProjects[id] }
-            }
-            let projects = resolved
+            let projects = projectMaps[base] ?? [:]
             if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
                 let browserCount = projects.values.filter { $0.name == "浏览器会话" }.count
                 let text = "DBG antigravity base=\(base) 映射=\(projects.count) 浏览器会话=\(browserCount)\n"
@@ -127,6 +114,31 @@ public struct AntigravitySource: UsageSource {
             }
         }
         return out
+    }
+
+    /// 先解析有入选转录的配置。只有本地映射缺失时，才按原配置顺序跨库补名。
+    static func projectMaps(bases: [String], chosen: [String: (base: String, path: String)],
+                            load: (String) -> [String: ProjectName.Resolution])
+        -> [String: [String: ProjectName.Resolution]] {
+        let selected = Set(chosen.values.map(\.base))
+        var maps: [String: [String: ProjectName.Resolution]] = [:]
+        for base in bases where selected.contains(base) { maps[base] = load(base) }
+
+        // 本地的 "-" 带有未归属原因，不能用其他目录的同名会话覆盖。
+        var missing = chosen.compactMap { id, file in
+            maps[file.base]?[id] == nil ? (id: id, owner: file.base) : nil
+        }
+        for base in bases {
+            if missing.isEmpty { break }
+            let candidates = maps[base] ?? load(base)
+            if candidates.isEmpty { continue }
+            missing.removeAll { item in
+                guard let value = candidates[item.id], value.name != "-" else { return false }
+                maps[item.owner]?[item.id] = value
+                return true
+            }
+        }
+        return maps
     }
 
     /// 会话 id → 项目名。
