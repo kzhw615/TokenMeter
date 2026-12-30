@@ -704,11 +704,17 @@ final class AppModel: ObservableObject {
             let snapshot = details.activities
             let codexTurn = details.codexTurn
             let now = Date()
+            var lastActiveMap: [String: Date] = [:]
+            for item in snapshot {
+                if let d = item.lastActive { lastActiveMap[item.name] = d }
+            }
             // 精确状态信号（放在后台线程，避免阻塞 UI）
             let dshRunning = snapshot.first(where: { $0.name == "DSH" })?.taskRunning(now: now)
-            let wbState = ActivityDetector.workBuddyState(now: now)
-            let ombState = ActivityDetector.openMausBotState(now: now)
-            let claudeHook = ActivityDetector.claudeHookState(now: now)
+            // 这三个来源没有进程兜底。没有日志时间时下方会跳过该来源，
+            // 有旧日志时仍要检查数据库、回执和 hook，不能按日志新鲜度过滤。
+            let wbState = lastActiveMap["WorkBuddy"] == nil ? nil : ActivityDetector.workBuddyState(now: now)
+            let ombState = lastActiveMap["OpenMausBot"] == nil ? nil : ActivityDetector.openMausBotState(now: now)
+            let claudeHook = lastActiveMap["Claude Code"] == nil ? nil : ActivityDetector.claudeHookState(now: now)
             let claudeRunning = claudeHook == nil
                 ? snapshot.first(where: { $0.name == "Claude Code" })?.taskRunning(now: now) : nil
             // Antigravity CLI / CodeBuddy CLI 只有结束时才落盘或写入间隔可超过 60 秒：
@@ -717,10 +723,6 @@ final class AppModel: ObservableObject {
             let frontSource = ActivityDetector.sourceName(matching: frontName, bundleID: frontBundle)
             let claudeInObsidian = ActivityDetector.claudeViewedInObsidian(
                 frontName: frontName, frontBundle: frontBundle)
-            var lastActiveMap: [String: Date] = [:]
-            for item in snapshot {
-                if let d = item.lastActive { lastActiveMap[item.name] = d }
-            }
 
             let dbgElapsed = Date().timeIntervalSince(dbgT0)
             await MainActor.run { [weak self] in self?.dbgPollSeconds += dbgElapsed }
