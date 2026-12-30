@@ -153,7 +153,7 @@ public enum ActivityDetector {
     }
 
     private static func computeSnapshot(now: Date, includeTurnDetails: Bool) -> Snapshot {
-        let recentCutoff = now.addingTimeInterval(-600)
+        let recentCutoff = includeTurnDetails ? now.addingTimeInterval(-600) : nil
         // 同一棵目录树只走一遍：latest 与 topLevel 一起算出来。
         // 原来 latestMtime / latestTopLevelMtime 各遍历一次，等于每次轮询把上万文件 stat 两遍。
         func walk(_ dir: String, _ suffixes: [String], skipDirs: Set<String> = []) -> (Date?, Date?) {
@@ -765,7 +765,7 @@ public enum ActivityDetector {
     }
 
     /// Codex 只扫今天/昨天的日期目录，一次遍历同时算出 latest 与 topLevel
-    private static func codexBothMtime(now: Date, recentCutoff: Date) -> (latest: Date?, top: Date?) {
+    private static func codexBothMtime(now: Date, recentCutoff: Date?) -> (latest: Date?, top: Date?) {
         let cal = Calendar.current
         var latest: Date?
         var top: Date?
@@ -824,9 +824,10 @@ public enum ActivityDetector {
     /// 一次遍历同时算出「最新活动时间」和「最新顶层时间」。
     /// 原来 latestMtime / latestTopLevelMtime 各走一遍目录树，
     /// 而 activitySnapshot 对每个源都两个都要 —— 等于每次轮询把上万个文件 stat 两遍。
+    /// recentCutoff 为 nil 时只取最新活动，不筛选顶层会话或读取日志头。
     /// skipDirs：不进这些名字的子目录（如 WorkBuddy 的 tool-results 下上千个 .txt）。
     private static func latestBoth(under dir: String, suffixes: [String],
-                                   recentCutoff: Date, skipDirs: Set<String> = [],
+                                   recentCutoff: Date?, skipDirs: Set<String> = [],
                                    candidate: ((String) -> Bool)? = nil)
             -> (latest: Date?, top: Date?, file: (path: String, mtime: Date)?) {
         let fm = FileManager.default
@@ -849,8 +850,9 @@ public enum ActivityDetector {
             guard suffixes.contains(where: p.hasSuffix) else { continue }
             guard let v = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             else { continue }
-            if let candidate, v > (file?.mtime ?? .distantPast), candidate(p) { file = (p, v) }
             if latest == nil || v > latest! { latest = v }
+            guard let recentCutoff else { continue }
+            if let candidate, v > (file?.mtime ?? .distantPast), candidate(p) { file = (p, v) }
             if v >= recentCutoff {
                 recent.append((p, v))
             } else if olderMax == nil || v > olderMax! {

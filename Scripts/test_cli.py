@@ -297,6 +297,22 @@ assert sys.stdin.buffer.read() == b""
         self.assertEqual(self.call("repotr", "--help"), self.call("--help"))
         self.assertEqual(self.result("report", "-r", "all")["requests"], 2)
 
+    def test_activity_counts_subagents_but_skips_workbuddy_tool_results(self):
+        day = self.now.strftime("%Y/%m/%d")
+        for name in [f".codex/sessions/{day}/rollout-one.jsonl",
+                     ".claude/projects/sample/subagents/only.jsonl",
+                     ".dsh/sessions/sample/other.jsonl",
+                     ".workbuddy/projects/sample/tool-results/ignored.jsonl"]:
+            p = self.home / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(line({"thread_source": "subagent"}))
+        active = self.result("activity")["sources"]
+        for agent in ["Codex", "Claude Code", "DSH"]:
+            self.assertIn(agent, active)
+        self.assertNotIn("WorkBuddy", active)
+        (self.home / ".workbuddy/projects/sample/actual.jsonl").write_text("{}\n")
+        self.assertIn("WorkBuddy", self.result("activity")["sources"])
+
     def test_watch_keeps_old_files_between_iterations(self):
         self.codex("recent", "alpha", 100)
         self.codex("older", "alpha", 700, days=8)
