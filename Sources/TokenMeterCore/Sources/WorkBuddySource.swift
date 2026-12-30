@@ -78,9 +78,7 @@ public struct WorkBuddySource: UsageSource {
             JSONUtil.bytesContain(buf, "/Users/") || JSONUtil.bytesContain(buf, "\"generation\"")
         }) { line in
             if line.contains("/Users/") {
-                for p in projects where line.contains(p.path) {
-                    hits[p.path, default: 0] += 1
-                }
+                Self.recordProjectHits(in: line, projects: projects, hits: &hits)
                 for root in Self.pathCandidateRoots(in: line) { candidates[root, default: 0] += 1 }
             }
             guard line.contains("\"generation\""), line.contains("span_end") else { return }
@@ -120,6 +118,20 @@ public struct WorkBuddySource: UsageSource {
             builder.add(date: p.date, model: p.model, counts: p.counts)
         }
         return builder.buckets
+    }
+
+    /// 旧 trace 会逐行比对所有工作区。只在双方都是 ASCII 时用字节排除不匹配，
+    /// 命中仍按原字符串语义确认。限制临时副本大小，避免复制大段工具输出。
+    static func recordProjectHits(in line: String, projects: [(path: String, name: String)],
+                                  hits: inout [String: Int]) {
+        let bytes = projects.count > 1 && line.utf8.count <= 64 << 10 && line.utf8.allSatisfy { $0 < 128 }
+            ? Data(line.utf8) : nil
+        for project in projects {
+            let path = project.path
+            if let bytes, path.hasPrefix("/Users/"), path.utf8.allSatisfy({ $0 < 128 }),
+               path.utf8.count > bytes.count || bytes.range(of: Data(path.utf8)) == nil { continue }
+            if line.contains(path) { hits[path, default: 0] += 1 }
+        }
     }
 
     /// 新版会话日志（projects/<工作区>/<会话>.jsonl）解析。
