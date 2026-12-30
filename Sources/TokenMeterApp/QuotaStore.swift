@@ -93,7 +93,7 @@ final class QuotaStore: ObservableObject {
     private func startFetch(_ id: String, at now: Date) {
         inFlight.insert(id)
         lastAttempt[id] = now
-        refreshing = true
+        if !refreshing { refreshing = true }
         Task.detached(priority: .utility) { [weak self] in
             let result = SubscriptionQuota.fetch(id)
             await self?.finish(result)
@@ -120,7 +120,7 @@ final class QuotaStore: ObservableObject {
     private func finish(_ result: ProviderQuota) {
         let id = result.providerID
         inFlight.remove(id)
-        refreshing = !inFlight.isEmpty
+        if inFlight.isEmpty && refreshing { refreshing = false }
         let clearsCache = Self.invalidatesCache(result) && providers.contains { $0.providerID == id && $0.status == .ok }
         if result.status != .ok, !clearsCache, let idx = providers.firstIndex(where: { $0.providerID == id }),
            providers[idx].status == .ok, !providers[idx].groups.isEmpty {
