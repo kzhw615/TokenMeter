@@ -63,6 +63,24 @@ final class ScanCacheTests: XCTestCase {
         XCTAssertEqual(cache.cachedBuckets(path: p, size: fp.size, mtime: fp.mtime)?.count, 0)
     }
 
+    func testColdMissAndEmptyHitStillValidateLogAndWAL() throws {
+        let db = makeFile("source.sqlite", "base")
+        let log = makeFile("source.jsonl", "{}")
+        var cache = ScanCache()
+        XCTAssertNil(cache.cachedBuckets(dbPath: db))
+        XCTAssertNil(cache.cachedBuckets(path: log))
+        cache.store(dbPath: db, buckets: [])
+        cache.store(path: log, buckets: [])
+        XCTAssertEqual(cache.cachedBuckets(dbPath: db), [])
+        XCTAssertEqual(cache.cachedBuckets(path: log), [])
+        _ = makeFile("source.sqlite-wal", "append")
+        _ = makeFile("source.jsonl", "{}\n{}")
+        XCTAssertNil(cache.cachedBuckets(dbPath: db))
+        XCTAssertNil(cache.cachedBuckets(path: log))
+        try FileManager.default.removeItem(atPath: db)
+        XCTAssertNil(cache.cachedBuckets(dbPath: db))
+    }
+
     /// dropEntry 之后必须 miss（解析器升级靠它强制重算）
     func testDropEntryForcesReparse() {
         let p = makeFile("b.jsonl", "abc")
