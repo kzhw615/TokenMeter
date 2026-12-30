@@ -41,17 +41,37 @@ public struct AntigravitySource: UsageSource {
             }
         }
         guard !chosen.isEmpty else { return ScanResult() }
-        let projectMaps = Self.projectMaps(bases: bases, chosen: chosen, load: Self.projectMap)
-        let byBase = Dictionary(grouping: chosen.values, by: \.base)
+        let dbg = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
+        let byBase = Dictionary(grouping: chosen, by: { $0.value.base })
+        // 命中空桶时没有需要归属的用量。只使用本次枚举已拿到的指纹，
+        // 对这些文件不再二次采样，避免解析新追加的内容时缺少对应的映射。
+        var toResolve = chosen
+        if !dbg {
+            for (id, file) in chosen where cache.entries[file.path]?.buckets.isEmpty == true {
+                if let fp = SourcePaths.cachedAttr(file.path),
+                   cache.cachedBuckets(path: file.path, size: fp.size, mtime: fp.mtime)?.isEmpty == true {
+                    toResolve.removeValue(forKey: id)
+                }
+            }
+        }
+        let projectMaps = Self.projectMaps(bases: bases, chosen: toResolve, load: Self.projectMap)
         for base in bases {
-            guard let transcripts = byBase[base]?.map(\.path) else { continue }
+            guard let group = byBase[base] else { continue }
+            let transcripts = group.compactMap { id, file -> String? in
+                files.append(file.path)
+                guard toResolve[id] != nil else {
+                    ScanProgressReporter.current?.bump()
+                    return nil
+                }
+                return file.path
+            }
+            guard !transcripts.isEmpty else { continue }
             let projects = projectMaps[base] ?? [:]
-            if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
+            if dbg {
                 let browserCount = projects.values.filter { $0.name == "浏览器会话" }.count
                 let text = "DBG antigravity base=\(base) 映射=\(projects.count) 浏览器会话=\(browserCount)\n"
                 FileHandle.standardError.write(Data(text.utf8))
             }
-            files.append(contentsOf: transcripts)
             let prints = SourcePaths.parallelFingerprints(transcripts)
             var toParse: [String] = []
             for (i, path) in transcripts.enumerated() {
@@ -64,7 +84,6 @@ public struct AntigravitySource: UsageSource {
                     toParse.append(path)
                 }
             }
-            let dbg = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
             BoundedParallel.chunkedMap(toParse, chunkSize: 16, transform: { path in
                 let buckets = self.parse(path: path, projects: projects)
                 ScanProgressReporter.current?.bump()
