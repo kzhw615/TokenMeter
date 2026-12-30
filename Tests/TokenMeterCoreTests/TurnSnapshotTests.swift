@@ -1,4 +1,5 @@
 #if os(macOS)
+import Darwin
 import SQLite3
 import XCTest
 @testable import TokenMeterCore
@@ -13,13 +14,22 @@ final class TurnSnapshotTests: XCTestCase {
         let fm = FileManager.default
         guard home.lastPathComponent.hasPrefix("tokenmeter-tests-"),
               home == fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath(),
-              dir.path == NSString(string: "~/.codex").expandingTildeInPath,
-              !fm.fileExists(atPath: dir.path) else { return XCTFail("Expected an empty isolated home") }
-        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: dir) }
+              dir.path == NSString(string: "~/.codex").expandingTildeInPath else {
+            return XCTFail("Expected an isolated home")
+        }
+        // 部分 SwiftPM 版本让 App 与 Core 共用 HOME。只独占本用例的库，保留其他测试的会话。
+        let ownsDirectory = !fm.fileExists(atPath: dir.path)
+        if ownsDirectory { try fm.createDirectory(at: dir, withIntermediateDirectories: false) }
+        defer { if ownsDirectory { _ = rmdir(dir.path) } }
+        guard dir.resolvingSymlinksInPath().path == dir.path else { return XCTFail("Unexpected symlink") }
+        let path = dir.appendingPathComponent("thread_history_1.sqlite").path
+        let fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard fd >= 0 else { return XCTFail("Expected a new test database") }
+        close(fd)
+        defer { _ = unlink(path) }
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
-        XCTAssertEqual(sqlite3_open(dir.appendingPathComponent("thread_history_1.sqlite").path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
         let t = Int(Date().timeIntervalSince1970) + 5
         let now = Date(timeIntervalSince1970: Double(t))
         func active(_ time: Date) -> Bool {
