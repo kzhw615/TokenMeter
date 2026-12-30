@@ -355,7 +355,7 @@ struct ReceiptPreview: View {
         let mode = breakdown
         let data = snapshot
         let sum = await Task.detached(priority: .userInitiated) {
-            data.summary(start: sKey, end: eKey)
+            data.summary(start: sKey, end: eKey, series: false)
         }.value
         guard !Task.isCancelled, key == renderKey else { return }
         image = ReceiptRenderer.render(
