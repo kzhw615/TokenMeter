@@ -54,25 +54,49 @@ public struct SessionIndex: Sendable {
         }
     }
 
-    /// 仅供本机 UI 使用：按排行短标识反查对应日志路径（绝不进序列化或外部报告）
+    /// 只用于本机排行视图，路径不进入可编码的 SessionRanking。
+    package struct LocalPaths: Sendable {
+        fileprivate var matches: [String: [String: [String]]] = [:]
+
+        package subscript(row: SessionRanking.Row) -> [String] {
+            matches[row.tool]?[row.id] ?? []
+        }
+    }
+
     public func localPaths(forShortID id: String, tool: String) -> [String] {
-        var matched: [String] = []
+        localPaths(requested: [tool: [id]]).matches[tool]?[id] ?? []
+    }
+
+    package func localPaths(for rows: [SessionRanking.Row]) -> LocalPaths {
+        var requested: [String: Set<String>] = [:]
+        for row in rows { requested[row.tool, default: []].insert(row.id) }
+        return localPaths(requested: requested)
+    }
+
+    private func localPaths(requested: [String: Set<String>]) -> LocalPaths {
+        var result = LocalPaths()
+        guard !requested.isEmpty else { return result }
+        // 同一会话可能跨文件和日期，沿用完整索引及其顺序，Finder 取第一个路径。
         for file in files {
-            guard file.buckets.contains(where: { $0.tool == tool }) else { continue }
-            if tool == "OpenMausBot" {
-                let projects = Set(file.buckets.filter { $0.tool == tool }.map(\.project))
-                for project in projects {
-                    if let key = SessionIdentity.key(for: file, tool: tool, project: project),
-                       SessionIdentity.short(key) == id {
-                        matched.append(file.path)
-                        break
+            for (tool, ids) in requested where file.buckets.contains(where: { $0.tool == tool }) {
+                if tool == "OpenMausBot" {
+                    let projects = Set(file.buckets.filter { $0.tool == tool }.map(\.project))
+                    var seen = Set<String>()
+                    for project in projects {
+                        guard let key = SessionIdentity.key(for: file, tool: tool, project: project) else { continue }
+                        let id = SessionIdentity.short(key)
+                        if ids.contains(id), seen.insert(id).inserted {
+                            result.matches[tool, default: [:]][id, default: []].append(file.path)
+                        }
+                    }
+                } else if let key = SessionIdentity.key(for: file, tool: tool) {
+                    let id = SessionIdentity.short(key)
+                    if ids.contains(id) {
+                        result.matches[tool, default: [:]][id, default: []].append(file.path)
                     }
                 }
-            } else if let key = SessionIdentity.key(for: file, tool: tool),
-                      SessionIdentity.short(key) == id {
-                matched.append(file.path)
             }
         }
-        return matched
+        return result
     }
 }
