@@ -682,6 +682,11 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    nonisolated static func hideWorkBuddyUnread(done: Date?, previousExitAt: Date?, frontBundle: String?) -> Bool {
+        if let previousExitAt, let done, done <= previousExitAt { return true }
+        return ActivityDetector.sourceBundleIDs["WorkBuddy"] == frontBundle
+    }
+
     func pollActivity() {
         guard startServices, !pollingActivity, ProcessInfo.processInfo.environment["TOKENMETER_NO_POLL"] == nil else { return }
         if watcher?.startIfPathsChanged() == true { scheduleDebouncedRefresh() }
@@ -698,7 +703,7 @@ final class AppModel: ObservableObject {
         let frontApp = NSWorkspace.shared.frontmostApplication
         let frontName = frontApp?.localizedName
         let frontBundle = frontApp?.bundleIdentifier
-        Task.detached(priority: .utility) { [weak self] in
+        Task.detached(priority: .utility) { [weak self, previousExitAt] in
             // 单次合并遍历：各源最后活动 + 顶层活动 + codexTurnState（不再重复打开 SQLite）
             let details = ActivityDetector.activitySnapshotWithDetails()
             let snapshot = details.activities
@@ -712,7 +717,13 @@ final class AppModel: ObservableObject {
             let dshRunning = snapshot.first(where: { $0.name == "DSH" })?.taskRunning(now: now)
             // 这三个来源没有进程兜底。没有日志时间时下方会跳过该来源，
             // 有旧日志时仍要检查数据库、回执和 hook，不能按日志新鲜度过滤。
-            let wbState = lastActiveMap["WorkBuddy"] == nil ? nil : ActivityDetector.workBuddyState(now: now)
+            let debug = ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil
+            let wb = snapshot.first { $0.name == "WorkBuddy" }
+            let hideWBUnread = Self.hideWorkBuddyUnread(done: wb?.topLevel ?? wb?.lastActive,
+                                                       previousExitAt: previousExitAt, frontBundle: frontBundle)
+            // 即使待阅读不会显示，仍需查询运行态。调试输出保留未经调整的三态。
+            let wbState = wb?.lastActive == nil ? nil
+                : ActivityDetector.workBuddyState(now: now, includeUnread: debug || !hideWBUnread)
             let ombState = lastActiveMap["OpenMausBot"] == nil ? nil : ActivityDetector.openMausBotState(now: now)
             let claudeHook = lastActiveMap["Claude Code"] == nil ? nil : ActivityDetector.claudeHookState(now: now)
             let claudeRunning = claudeHook == nil
@@ -809,7 +820,7 @@ final class AppModel: ObservableObject {
                 if !active.isEmpty {
                     self.updateRate(todayTotal: self.summariesByRange[.today]?.counts.total ?? 0, at: now)
                 }
-                if ProcessInfo.processInfo.environment["TOKENMETER_DEBUG"] != nil {
+                if debug {
                     FileHandle.standardError.write(Data(String(format: "DBG pollWall=%.2fs\n", Date().timeIntervalSince(pollWall)).utf8))
                     let desc = snapshot.map { "\($0.name):last=\($0.lastActive.map { String(format: "%.0fs", now.timeIntervalSince($0)) } ?? "-")" }.joined(separator: " ")
                     FileHandle.standardError.write(Data("DBG snapshot \(desc)\n".utf8))
@@ -819,13 +830,13 @@ final class AppModel: ObservableObject {
                 // 之后即使切走也不再亮绿（此前只在当前台时抑制，一离开就绿回来）
                 let adjusted = states.map { item -> (String, Int) in
                     guard item.st == 1 else { return (item.name, item.st) }
+                    // 与查询时共享同一轮的前台和退出时间判断，开库失败时的时间戳推断也适用。
+                    if item.name == "WorkBuddy" {
+                        return (item.name, hideWBUnread ? 2 : item.st)
+                    }
                     // 上次退出之前就完成的 → 直接视为已读（重启后不会再骗我们「刚完成」）
                     if let prev = self.previousExitAt, let done = item.done, done <= prev {
                         return (item.name, 2)
-                    }
-                    // WorkBuddy 有自己的真实已读回执，不用我们猜
-                    if item.name == "WorkBuddy" {
-                        return (item.name, ActivityDetector.sourceBundleIDs[item.name] == frontBundle ? 2 : item.st)
                     }
                     let isFrontHost = frontSource == item.name
                         || (ActivityDetector.sourceBundleIDs[item.name].map { $0 == frontBundle } ?? false)
