@@ -26,7 +26,7 @@ extension SubscriptionQuota {
             // CLI 原文可能带有工作区名称、账号或其他诊断信息，不写入面板、日志及缓存。
             out.status = .failed
             switch error {
-            case GoError.timeout: out.message = "OpenCode Go 额度读取超时"
+            case QuotaCommandOutput.Failure.timeout: out.message = "OpenCode Go 额度读取超时"
             case is DecodingError, GoError.invalid: out.message = "OpenCode Go 额度数据解析失败"
             default: out.message = "OpenCode Go 额度读取失败，请检查网络和 OpenCode CLI 版本"
             }
@@ -88,7 +88,7 @@ extension SubscriptionQuota {
         return out
     }
 
-    private enum GoError: Error { case timeout, invalid, failed }
+    private enum GoError: Error { case invalid, failed }
 
     private static func readOpenCodeLimits(path: String, timeout: TimeInterval) throws -> Data {
         let process = Process()
@@ -116,27 +116,7 @@ extension SubscriptionQuota {
             }
         }
 
-        // 先排空管道再等待退出，避免工作区预算较多时子进程写满管道。两步共用同一截止时间。
-        let deadline = DispatchTime.now() + timeout
-        let fd = pipe.fileHandleForReading.fileDescriptor
-        var pollFD = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        var buffer = [UInt8](repeating: 0, count: 16_384)
-        var data = Data()
-        while true {
-            let now = DispatchTime.now()
-            guard now < deadline else { throw GoError.timeout }
-            let ms = (deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000
-            let ready = poll(&pollFD, 1, Int32(clamping: ms + 1))
-            if ready < 0 && errno == EINTR { continue }
-            if ready == 0 { throw GoError.timeout }
-            guard ready > 0 else { throw GoError.failed }
-            let count = read(fd, &buffer, buffer.count)
-            if count < 0 && errno == EINTR { continue }
-            guard count >= 0, data.count + count <= 1_048_576 else { throw GoError.failed }
-            if count == 0 { break }
-            data.append(buffer, count: count)
-        }
-        guard done.wait(timeout: deadline) == .success else { throw GoError.timeout }
+        let data = try QuotaCommandOutput.collect(pipe, done: done, timeout: timeout, limit: 1_048_576)
         guard process.terminationStatus == 0 else { throw GoError.failed }
         return data
     }

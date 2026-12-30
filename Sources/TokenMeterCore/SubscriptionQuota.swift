@@ -283,15 +283,25 @@ public enum SubscriptionQuota {
             out.message = "无法启动 Antigravity CLI（agy）"
             return out
         }
-        if sem.wait(timeout: .now() + timeout) == .timedOut {
-            process.terminate()
-            _ = sem.wait(timeout: .now() + 1)
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        let data: Data
+        do {
+            // 包括 CLI 可能附加的诊断前缀，限制异常输出的内存占用。
+            data = try QuotaCommandOutput.collect(outPipe, done: sem, timeout: timeout, limit: 8 * 1_048_576)
+        } catch {
+            if process.isRunning {
+                process.terminate()
+                if sem.wait(timeout: .now() + 1) == .timedOut, process.isRunning {
+                    kill(process.processIdentifier, SIGKILL)
+                }
+            }
             out.status = .failed
-            out.message = "Antigravity 额度读取超时"
+            if case QuotaCommandOutput.Failure.timeout = error {
+                out.message = "Antigravity 额度读取超时"
+            } else {
+                out.message = "Antigravity 额度读取失败"
+            }
             return out
         }
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
         guard process.terminationStatus == 0 else {
             // 非零退出时看 stdout 有没有可读的 JSON 错误说明
             if let parsed = try? parseAntigravity(data, now: now), parsed.status != .ok {
