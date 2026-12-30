@@ -33,8 +33,7 @@ public struct OpenCodeSource: UsageSource {
 
     private func parse(dbPath: String) -> [UsageBucket] {
         let builder = BucketBuilder(tool: "OpenCode")
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+        guard let db = SourceDatabase.open(dbPath) else {
             return []
         }
         defer { sqlite3_close(db) }

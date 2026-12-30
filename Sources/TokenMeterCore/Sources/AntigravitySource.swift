@@ -140,17 +140,11 @@ public struct AntigravitySource: UsageSource {
     static func projectMap(base: String) -> [String: ProjectName.Resolution] {
         let dbPath = base + "/conversation_summaries.db"
         guard FileManager.default.fileExists(atPath: dbPath) else { return [:] }
-        var db: OpaquePointer?
         // 这个库是 WAL 模式且 WAL 可能很大：
         // 只读连接无法创建 -shm，第一次 prepare 就会报 "unable to open database file"(rc=14)，
         // 项目归属会全部丢失。所以优先读写打开（只碰 -shm/-wal），失败再退回只读。
-        var rc = sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READWRITE, nil)
-        if rc != SQLITE_OK {
-            sqlite3_close(db)
-            db = nil
-            rc = sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil)
-        }
-        guard rc == SQLITE_OK, let db else { return [:] }
+        guard let db = SourceDatabase.open(dbPath, flags: SQLITE_OPEN_READWRITE)
+                ?? SourceDatabase.open(dbPath) else { return [:] }
         defer { sqlite3_close(db) }
 
         // 老库里没有 agent_name / project_id 列，先用 PRAGMA 探测，缺列时补空串

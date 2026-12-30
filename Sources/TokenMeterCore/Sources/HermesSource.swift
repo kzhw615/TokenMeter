@@ -58,8 +58,7 @@ public struct HermesSource: UsageSource {
 
     private func parse(dbPath: String) -> [UsageBucket] {
         var builders: [String: BucketBuilder] = [:]
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return [] }
+        guard let db = SourceDatabase.open(dbPath) else { return [] }
         defer { sqlite3_close(db) }
         // sessions 表里有 cwd / git_repo_root，用它把用量归到项目（取不到时退回 "-"）
         let sql = """

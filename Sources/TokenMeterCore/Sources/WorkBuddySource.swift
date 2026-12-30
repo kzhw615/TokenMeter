@@ -300,8 +300,7 @@ public struct WorkBuddySource: UsageSource {
     private static func loadProjects() -> [(path: String, name: String)] {
         #if os(macOS)
         let dbPath = SourcePaths.expand("~/.workbuddy/workbuddy.db")
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return [] }
+        guard let db = SourceDatabase.open(dbPath) else { return [] }
         defer { sqlite3_close(db) }
         let sql = """
         SELECT f.path, s.name FROM spaces s JOIN space_folders f ON f.space_id = s.id
