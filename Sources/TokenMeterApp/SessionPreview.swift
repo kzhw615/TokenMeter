@@ -4,7 +4,11 @@ import Foundation
 /// 仅供本机「会话排行」弹窗展示的轻量标题/摘要提取：只读首个可读 `.jsonl` 的头部 64 KB，
 /// 不全量解压 `.zst`，不落盘、不进入导出/CLI 报告。
 enum SessionPreviewLoader {
-    static func snippet(tool: String, paths: [String]) -> String? {
+    enum Format: String, Sendable {
+        case codex = "Codex", claude = "Claude Code", workBuddy = "WorkBuddy", dsh = "DSH"
+    }
+
+    static func snippet(tool: Format, paths: [String]) -> String? {
         for path in paths {
             guard !path.hasSuffix(".zst"), !path.hasSuffix(".zstd"),
                   let data = readHead(path, maxBytes: 65_536),
@@ -27,13 +31,13 @@ enum SessionPreviewLoader {
         return try? fh.read(upToCount: maxBytes)
     }
 
-    private static func extractPrompt(line: String, tool: String) -> String? {
+    private static func extractPrompt(line: String, tool: Format) -> String? {
         guard let data = line.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return nil
         }
         switch tool {
-        case "Codex":
+        case .codex:
             if obj["type"] as? String == "event_msg",
                let payload = obj["payload"] as? [String: Any],
                payload["type"] as? String == "user_message",
@@ -46,21 +50,19 @@ enum SessionPreviewLoader {
                let content = payload["content"] {
                 return cleanSnippet(firstText(in: content))
             }
-        case "Claude Code":
+        case .claude:
             if obj["type"] as? String == "user",
                let message = obj["message"] as? [String: Any],
                let content = message["content"] {
                 return cleanSnippet(firstText(in: content))
             }
-        case "WorkBuddy", "DSH":
+        case .workBuddy, .dsh:
             if let role = obj["role"] as? String, role == "user" {
                 return cleanSnippet(firstText(in: obj["content"]) ?? (obj["text"] as? String))
             }
             if obj["type"] as? String == "user", let text = firstText(in: obj["content"]) ?? (obj["text"] as? String) {
                 return cleanSnippet(text)
             }
-        default:
-            break
         }
         return nil
     }
