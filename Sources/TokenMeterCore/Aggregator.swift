@@ -178,6 +178,23 @@ public enum Aggregator {
                                     now: Date = Date(),
                                     customWindow: (start: String, end: String)? = nil,
                                     series: Bool = true) -> [RangeKind: Summary] {
+        summarizeRanges(buckets: buckets, ranges: ranges, pricing: pricing, statuses: statuses, now: now,
+                        customWindow: customWindow, series: series, toolsOnly: false)
+    }
+
+    /// 终端 watch 每帧只展示总量、缓存命中率和工具排名。限定返回字段，避免调用方误用省略的明细。
+    package static func summarizeWatch(buckets: [UsageBucket], range: RangeKind,
+                                       pricing: PricingTable, now: Date = Date())
+        -> (counts: TokenCounts, cost: Double, cacheHitRate: Double, tools: [ToolStat]) {
+        let frame = summarizeRanges(buckets: buckets, ranges: [range], pricing: pricing, statuses: [],
+                                    now: now, customWindow: nil, series: false, toolsOnly: true)[range]!
+        return (frame.counts, frame.cost, frame.cacheHitRate, frame.tools)
+    }
+
+    private static func summarizeRanges(buckets: [UsageBucket], ranges: [RangeKind], pricing: PricingTable,
+                                        statuses: [SourceStatus], now: Date,
+                                        customWindow: (start: String, end: String)?,
+                                        series: Bool, toolsOnly: Bool) -> [RangeKind: Summary] {
         let cal0 = Calendar.current
         let todayKey = DayKey.key(for: cal0.startOfDay(for: now), calendar: cal0)
         let nowHour = cal0.component(.hour, from: now)
@@ -315,6 +332,7 @@ public enum Aggregator {
                 var t = accs[idx].toolMap[b.tool] ?? (TokenCounts(), 0, 0)
                 t.counts += b.counts; t.cost += c; t.requests += b.requests
                 accs[idx].toolMap[b.tool] = t
+                if toolsOnly { continue }
 
                 var m = accs[idx].modelMap[model] ?? (TokenCounts(), 0, 0, [])
                 m.counts += b.counts; m.cost += c; m.requests += b.requests; m.tools.insert(b.tool)

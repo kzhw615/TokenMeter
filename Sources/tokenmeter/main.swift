@@ -280,8 +280,7 @@ case "watch":
             FileHandle.standardError.write(Data("无法写入扫描缓存，下次重试\n".utf8))
         }
         let p = PricingTable.load()
-        let sm = Aggregator.summarizeAll(buckets: scope.filter(sc.buckets), ranges: [opts.range],
-                                         pricing: p, statuses: sc.statuses, series: false)[opts.range]!
+        let sm = Aggregator.summarizeWatch(buckets: scope.filter(sc.buckets), range: opts.range, pricing: p)
         print("\u{1B}[2J\u{1B}[H", terminator: "")
         let active = ActivityDetector.activeSources()
         let burning = active.isEmpty ? "" : "  ·  燃烧中: \(active.joined(separator: ", "))"
