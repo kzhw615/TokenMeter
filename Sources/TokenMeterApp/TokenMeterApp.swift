@@ -64,6 +64,12 @@ final class AppModel: ObservableObject {
     /// 当前正在扫描的数据源（骨架屏展示用）
     @Published var scanLabel: String = ""
     private var scanProgress: ScanProgress?
+    /// 悬浮坞的独立详情窗口与菜单栏面板都能显示进度，坞图标本身不显示。
+    var detailOpen = false {
+        didSet {
+            if scanning && detailOpen != oldValue { updateScanProgressTimer() }
+        }
+    }
     @Published var updateChecking = false
     @Published var pricingSyncing = false
     /// 检查更新的结果提示（已是最新 / 失败原因 / 发现新版），面板头部展示
@@ -556,24 +562,36 @@ final class AppModel: ObservableObject {
         flameTimer = t
     }
 
-    /// 扫描进度沿用较低的刷新频率，独立于火焰播放。
+    func beginScanProgress() -> ScanProgress {
+        scanning = true
+        scanStartedAt = Date()
+        scanSnapshot = ScanProgressSnapshot()
+        scanLabel = ""
+        let progress = ScanProgress()
+        progress.start(total: lastFileTotal)
+        scanProgress = progress
+        return progress
+    }
+
+    private func sampleScanProgress() {
+        guard let p = scanProgress else { return }
+        let next = ScanProgressSnapshot(fraction: p.fraction, done: p.done, total: p.total)
+        if scanLabel != p.label { scanLabel = p.label }
+        if scanSnapshot != next { scanSnapshot = next }
+    }
+
     private func updateScanProgressTimer() {
-        guard scanning else {
+        guard scanning && (panelOpen || detailOpen) else {
             scanProgressTimer?.invalidate()
             scanProgressTimer = nil
             return
         }
+        sampleScanProgress()   // 打开面板即显示最新进度
         let interval: TimeInterval = panelOpen || sideDock != "off" ? 0.30 : 0.75
         if scanProgressTimer?.timeInterval == interval { return }
         scanProgressTimer?.invalidate()
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, let p = self.scanProgress else { return }
-                let next = ScanProgressSnapshot(fraction: p.fraction, done: p.done, total: p.total)
-                if self.scanLabel != p.label { self.scanLabel = p.label }
-                // 值没变就不发布，避免无谓的整树重绘
-                if self.scanSnapshot != next { self.scanSnapshot = next }
-            }
+            MainActor.assumeIsolated { self?.sampleScanProgress() }
         }
         t.tolerance = interval * 0.2
         RunLoop.main.add(t, forMode: .common)
@@ -864,13 +882,7 @@ final class AppModel: ObservableObject {
             return
         }
         dbgRefreshCount += 1
-        scanning = true
-        scanStartedAt = Date()
-        scanSnapshot = ScanProgressSnapshot()
-        scanLabel = ""
-        let progress = ScanProgress()
-        progress.start(total: lastFileTotal)
-        scanProgress = progress
+        let progress = beginScanProgress()
         lastRefreshAt = Date()
         let previous = refreshKey
         let previousBuckets = lastBuckets
