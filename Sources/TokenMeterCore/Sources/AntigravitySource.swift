@@ -25,14 +25,7 @@ public struct AntigravitySource: UsageSource {
         let bases = paths.antigravityBases
         // 同一会话可能在原生目录与多个 ACP 配置间迁移。只取一份用量记录最完整的转录。
         var chosen: [String: (base: String, path: String)] = [:]
-        var mergedProjects: [String: ProjectName.Resolution] = [:]
-        var projectMaps: [String: [String: ProjectName.Resolution]] = [:]
         for base in bases {
-            let projects = Self.projectMap(base: base)
-            projectMaps[base] = projects
-            for (id, project) in projects where project.name != "-" && mergedProjects[id] == nil {
-                mergedProjects[id] = project
-            }
             for path in Self.transcriptFiles(base: base) {
                 guard let id = Self.conversationID(path: path) else { continue }
                 let alternate = path.hasSuffix("/transcript_full.jsonl") ? "transcript.jsonl" : "transcript_full.jsonl"
@@ -45,6 +38,17 @@ public struct AntigravitySource: UsageSource {
                     cache.dropEntry(path: prior.path)
                 }
                 chosen[id] = (base, path)
+            }
+        }
+        guard !chosen.isEmpty else { return ScanResult() }
+        // 有待统计的转录时仍需查询所有配置：其他目录可能补全同一会话的项目归属。
+        var mergedProjects: [String: ProjectName.Resolution] = [:]
+        var projectMaps: [String: [String: ProjectName.Resolution]] = [:]
+        for base in bases {
+            let projects = Self.projectMap(base: base)
+            projectMaps[base] = projects
+            for (id, project) in projects where project.name != "-" && mergedProjects[id] == nil {
+                mergedProjects[id] = project
             }
         }
         let byBase = Dictionary(grouping: chosen.values, by: \.base)
