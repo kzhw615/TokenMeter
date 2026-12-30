@@ -66,7 +66,8 @@ public struct WorkBuddySource: UsageSource {
 
     public func parseFile(path: String) -> [UsageBucket] {
         if Self.isSessionLog(path) { return Self.parseSessionLog(path: path) }
-        let projects = Self.projects()
+        // 旧 trace 没有用户路径时无需查询工作区数据库。
+        lazy var projects = Self.projects()
         let builder = BucketBuilder(tool: "WorkBuddy")
         guard let reader = LineReader(path: path) else { return [] }
         var pending: [(date: Date, model: String, counts: TokenCounts)] = []
@@ -76,12 +77,10 @@ public struct WorkBuddySource: UsageSource {
             // 字节层先过滤：只有含 /Users/ 或 generation 的行才需要解码
             JSONUtil.bytesContain(buf, "/Users/") || JSONUtil.bytesContain(buf, "\"generation\"")
         }) { line in
-            if !projects.isEmpty, line.contains("/Users/") {
+            if line.contains("/Users/") {
                 for p in projects where line.contains(p.path) {
                     hits[p.path, default: 0] += 1
                 }
-            }
-            if line.contains("/Users/") {
                 for root in Self.pathCandidateRoots(in: line) { candidates[root, default: 0] += 1 }
             }
             guard line.contains("\"generation\""), line.contains("span_end") else { return }
