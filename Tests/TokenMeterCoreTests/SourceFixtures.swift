@@ -291,6 +291,50 @@ final class SourceFixtures: XCTestCase {
         XCTAssertEqual(b[0].day, DayKey.key(for: AntigravitySource.parseISO("2026-11-21T18:01:48Z")!))
     }
 
+    func testAntigravityEmptyCacheStillTracksFilesAndCanProvideNames() throws {
+        let fm = FileManager.default
+        let root = tmp + "/.gemini/"
+        func log(_ base: String, _ id: String, _ text: String) throws -> String {
+            let dir = root + base + "/brain/" + id + "/.system_generated/logs"
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            let path = dir + "/transcript.jsonl"
+            try text.write(toFile: path, atomically: true, encoding: .utf8)
+            return path
+        }
+        let empty = try log("antigravity", "noise", "{}\n")
+        _ = makeDB(".gemini/antigravity/conversation_summaries.db", [
+            "CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)",
+            #"INSERT INTO conversation_summaries VALUES ('used','["file:///Users/example/Borrowed"]')"#,
+            #"INSERT INTO conversation_summaries VALUES ('noise','["file:///Users/example/NowUsed"]')"#
+        ])
+        let source = AntigravitySource(paths: AgentLogPaths(home: tmp))
+        var cache = ScanCache()
+        let previous = ScanProgressReporter.current
+        defer { ScanProgressReporter.current = previous }
+        let progress = ScanProgress()
+        ScanProgressReporter.current = progress
+        for _ in 0..<2 {
+            progress.start(total: 1)
+            let result = source.scan(cache: &cache)
+            XCTAssertTrue(result.buckets.isEmpty)
+            XCTAssertEqual(result.sessionPaths, [empty])
+            XCTAssertEqual(result.files, 1)
+            XCTAssertEqual(progress.done, 1)
+        }
+        let usage = #"{"type":"PLANNER_RESPONSE","input_tokens":123}"#
+        let used = try log("antigravity-acp", "used", usage)
+        progress.start(total: 2)
+        let mixed = source.scan(cache: &cache)
+        XCTAssertEqual(Set(mixed.sessionPaths), [empty, used])
+        XCTAssertEqual(mixed.buckets.map(\.project), ["Borrowed"])
+        XCTAssertEqual(progress.done, 2)
+        try ("{}\n" + usage).write(toFile: empty, atomically: true, encoding: .utf8)
+        progress.start(total: 2)
+        let changed = source.scan(cache: &cache)
+        XCTAssertEqual(changed.buckets.map(\.project).sorted(), ["Borrowed", "NowUsed"])
+        XCTAssertEqual(progress.done, 2)
+    }
+
     func testAntigravityCanBorrowMappingFromProfileWithoutTranscripts() throws {
         let native = "/.gemini/antigravity"
         let fm = FileManager.default
