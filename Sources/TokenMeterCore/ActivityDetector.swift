@@ -623,6 +623,14 @@ public enum ActivityDetector {
     public static func workBuddyState(now: Date = Date()) -> Int? {
         #if os(macOS)
         let path = NSString(string: "~/.workbuddy/workbuddy.db").expandingTildeInPath
+        return workBuddyState(path: path, now: now)
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(macOS)
+    static func workBuddyState(path: String, now: Date) -> Int? {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         var db: OpaquePointer?
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return nil }
@@ -659,7 +667,7 @@ public enum ActivityDetector {
         // 缺证据就判为空闲。漏判只是显示偏保守，误判才是真正误导用户的问题。
 
         if hasTable("automation_runtime_state"),
-           let running = scalar("SELECT COUNT(*) FROM automation_runtime_state WHERE running = 1"), running > 0 {
+           scalar("SELECT 1 FROM automation_runtime_state WHERE running = 1 LIMIT 1") != nil {
             return 0
         }
         if let last = scalar("SELECT MAX(last_activity_at) FROM sessions WHERE status='working'"),
@@ -667,14 +675,12 @@ public enum ActivityDetector {
             return 0
         }
         // ② 待阅读：有未读会话（24 小时内活动过的）
-        if let n = scalar("SELECT COUNT(*) FROM sessions WHERE unread = 1 AND last_activity_at > \(nowMs - 86_400_000)"), n > 0 {
+        if scalar("SELECT 1 FROM sessions WHERE unread = 1 AND last_activity_at > \(nowMs - 86_400_000) LIMIT 1") != nil {
             return 1
         }
         return 2
-        #else
-        return nil
-        #endif
     }
+    #endif
 
     /// traces 目录里是否还有近期写入（缓存 10 秒，避免每轮都 stat 数百个文件）
     private static var tracesCache: (at: Date, active: Bool)?
