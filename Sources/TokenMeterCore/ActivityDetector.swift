@@ -157,7 +157,8 @@ public enum ActivityDetector {
         }
     }
 
-    private static func computeSnapshot(now: Date, includeTurnDetails: Bool) -> Snapshot {
+    private static func computeSnapshot(now: Date, includeTurnDetails: Bool,
+                                        confirmedByProcess: CLIProcessState = .init()) -> Snapshot {
         let recentCutoff = includeTurnDetails ? now.addingTimeInterval(-600) : nil
         // 同一棵目录树只走一遍：latest 与 topLevel 一起算出来。
         // 原来 latestMtime / latestTopLevelMtime 各遍历一次，等于每次轮询把上万文件 stat 两遍。
@@ -169,7 +170,7 @@ public enum ActivityDetector {
         let claude = latestBoth(under: "~/.claude/projects", suffixes: [".jsonl"], recentCutoff: recentCutoff) {
             !$0.contains("/subagents/")
         }
-        let codexTurn = codexTurnState(now: now, includeDetails: includeTurnDetails)
+        let codexTurn = confirmedByProcess.codexExec ? nil : codexTurnState(now: now, includeDetails: includeTurnDetails)
         let codexFiles = codexBothMtime(now: now, recentCutoff: recentCutoff)
         let dsh = latestBoth(under: "~/.dsh/sessions", suffixes: [".zstd", ".jsonl"], recentCutoff: recentCutoff) {
             ($0 as NSString).lastPathComponent.hasPrefix("session.v") &&
@@ -186,7 +187,7 @@ public enum ActivityDetector {
         let reasonix = walk("~/.reasonix", ["usage.jsonl"])
         let droid = walk("~/.factory/sessions", [".jsonl", ".json"])
 
-        let openCode = openCodeLastActivity()
+        let openCode = confirmedByProcess.openCodeRun ? nil : openCodeLastActivity()
         let hermes = hermesMtime()
         let zcode = fileMtime("~/.zcode/cli/db/db.sqlite")
         let kiro = fileMtime("~/Library/Application Support/KiroUser/globalStorage/kiro.kiroagent/dev_data/devdata.sqlite")
@@ -317,7 +318,21 @@ public enum ActivityDetector {
                                       includeTurnDetails: Bool,
                                       cliProcesses: CLIProcessState? = nil) -> [String] {
         let cli = cliProcesses ?? runningCLIs()
-        return snapshot(now: now, includeTurnDetails: includeTurnDetails).activities.compactMap { item in
+        let activities = snapshot(now: now, includeTurnDetails: includeTurnDetails).activities
+        return activeNames(activities, cli: cli, now: now, window: window)
+    }
+
+    /// 只供一次性 activity 命令使用。进程已确认活跃时省去查库，
+    /// 这种不完整的快照不能写进 watch 和 App 共用的缓存。
+    package static func activeSourcesOnce(now: Date = Date(), cliProcesses: CLIProcessState? = nil) -> [String] {
+        let cli = cliProcesses ?? runningCLIs()
+        let activities = computeSnapshot(now: now, includeTurnDetails: false, confirmedByProcess: cli).activities
+        return activeNames(activities, cli: cli, now: now, window: defaultWindow)
+    }
+
+    private static func activeNames(_ activities: [SourceActivity], cli: CLIProcessState,
+                                    now: Date, window: TimeInterval) -> [String] {
+        activities.compactMap { item in
             if item.name == "WorkBuddy", let st = workBuddyState(now: now, includeUnread: false) {
                 return st == 0 ? item.name : nil
             }
