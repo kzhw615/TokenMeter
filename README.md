@@ -85,7 +85,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
 | Copilot CLI | `~/.copilot/cli/state.db` | `local_runtime_token_usage` 表 |
 | MiniMax Code | `~/.minimax/runtime-state.sqlite` | `token_usage` 表 |
 | Qoder | 旧版 `~/.qoder*/db.sqlite`；macOS Electron 版 `~/Library/Application Support/com.qoder{c,n}*.../main.sqlite` | 旧布局取 `chat_message.token_info/model_info`；Electron 布局取 `chat_session_messages.payload_json` 里的 usage（**实测该版本本地不写用量**，面板会提示） |
-| OpenMausBot | `~/.openmausbot/usage/*.jsonl` | 每行 usage 字段（模型名去掉 `chatgpt-http::` / `auto/` 等驱动前缀） |
+| OpenMausBot | `~/.openmausbot/usage/*.jsonl` + `~/.openmausbot/events/*.ndjson` | 已结束回合读 usage 行（模型名去掉 `chatgpt-http::` / `auto/` 等驱动前缀）；正在进行的回合从事件流实时汇总，长任务期间统计也会更新 |
 | oh-my-pi（omp） | `~/.omp/agent/sessions/**/*.jsonl` | 主对话取 `message.usage{input,output,cacheRead,cacheWrite}`（role=assistant）；标题生成、补全预测等辅助调用取 `model_usage` 行的 `usage`（单独计费，同样计入）。项目取会话 `cwd` 的目录名。 |
 | CodeBuddy（CodeBuddy Code CLI，T3 Code 里的 Codebuddy Code） | `~/.codebuddy/traces/<pid>/trace_*.jsonl` | `span_end` 的 `type=generation`：`inputTokens`/`outputTokens`/`model`；`inputTokens` 含 `cached_tokens`（在 `toolOutput` 的 `usage.prompt_tokens_details`），扣出记作 cacheRead。项目从 `~/.codebuddy/logs/<日期>/<项目>__*.log` 的 `Workspace Path:` 首行按会话映射。 |
 | Antigravity（Google） | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli,antigravity-acp}/` 和 `~/.t3/userdata/providers/antigravity/*/antigravity-acp/` 下的 `brain/*/.system_generated/logs/` | 读取 `PLANNER_RESPONSE` 的模型和用量，项目取自所在目录的 `conversation_summaries.workspace_uris`。同一会话只取一份转录，优先使用 `transcript_full.jsonl`，缺失或为空时读取 `transcript.jsonl`，跳过 `chunks/` 切片。 |

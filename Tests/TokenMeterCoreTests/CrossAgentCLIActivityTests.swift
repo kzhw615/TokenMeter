@@ -37,6 +37,27 @@ final class CrossAgentCLIActivityTests: XCTestCase {
         XCTAssertFalse(ActivityDetector.isActiveCodexExecCommand(["codex", "-V"]))
     }
 
+    /// Codex 桌面端 Skysight 的「电脑历史」记忆摘要：SkyComputerUseService 周期性以
+    /// `codex exec --ephemeral --thread-source computer_history` 拉起，不是用户任务，
+    /// 不能点亮 Codex 的呼吸灯（之前会让 Codex 一直显示运行中）。
+    func testCodexInternalBackgroundExecIsNotUserActivity() {
+        let skysight = ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                        "exec", "--json", "--skip-git-repo-check", "--ephemeral",
+                        "--thread-source", "computer_history", "--ignore-user-config", "--ignore-rules", "-"]
+        XCTAssertFalse(ActivityDetector.isActiveCodexExecCommand(skysight))
+        XCTAssertFalse(ActivityDetector.isActiveCodexExecCommand(
+            ["codex", "exec", "--thread-source=computer_history", "summarize"]))
+        XCTAssertFalse(ActivityDetector.isActiveCodexExecCommand(
+            ["codex", "exec", "--thread-source", "memory_consolidation", "summarize"]))
+        // 用户/其它 agent 正常发起的 codex exec 仍然算运行中
+        XCTAssertTrue(ActivityDetector.isActiveCodexExecCommand(["codex", "exec", "fix the bug"]))
+        XCTAssertTrue(ActivityDetector.isActiveCodexExecCommand(
+            ["codex", "exec", "--ephemeral", "--thread-source", "cli", "fix the bug"]))
+        // prompt 里出现的 `--thread-source` 字样只是普通文本，不能误伤
+        XCTAssertTrue(ActivityDetector.isActiveCodexExecCommand(
+            ["codex", "exec", "explain --thread-source computer_history"]))
+    }
+
     // MARK: - Claude Code
 
     func testActiveClaudePrintInvocation() {

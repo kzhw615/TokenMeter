@@ -338,6 +338,11 @@ public enum ActivityDetector {
             if item.name == "WorkBuddy", let st = workBuddyState(now: now, includeUnread: false) {
                 return st == 0 ? item.name : nil
             }
+            // OpenMausBot 长回合期间 usage 文件不更新，但事件流/数据库在持续写入；
+            // 不能只看 usage 文件时间，要与悬浮坞共用同一套三态判定。
+            if item.name == "OpenMausBot", let st = openMausBotState(now: now) {
+                return st == 0 ? item.name : nil
+            }
             if item.name == "Antigravity", cli.antigravity { return item.name }
             if item.name == "CodeBuddy", cli.codebuddy { return item.name }
             if item.name == "Oh My Pi", cli.ohMyPi { return item.name }
@@ -447,7 +452,8 @@ public enum ActivityDetector {
     }
 
     /// `codex exec ...` 非交互任务在跑 = 这一轮正在工作。
-    /// 排除常驻 `app-server` / MCP server / daemon 与 help/version。
+    /// 排除常驻 `app-server` / MCP server / daemon 与 help/version；
+    /// 也排除 Codex 桌面端自己定期发起的后台任务（见 `codexInternalThreadSources`）。
     static func isActiveCodexExecCommand(_ arguments: [String]) -> Bool {
         let args = Array(arguments.dropFirst())
         if args.contains(where: { $0 == "--help" || $0 == "-h" || $0 == "--version" || $0 == "-V" || $0 == "-v" }) { return false }
@@ -455,7 +461,28 @@ public enum ActivityDetector {
             $0 == "app-server" || $0 == "exec-server" || $0 == "mcp-server" || $0 == "mcp"
                 || $0 == "daemon" || $0 == "__daemon"
         }) { return false }
+        if let source = codexThreadSource(arguments), codexInternalThreadSources.contains(source) {
+            return false
+        }
         return args.contains("exec")
+    }
+
+    /// Codex 桌面端内部后台任务的 `--thread-source` 分类。它们会以 `codex exec --ephemeral`
+    /// 的形式周期性跑起来，但不是用户发起的任务，不能点亮「运行中」呼吸灯：
+    /// - `computer_history`：Skysight 的电脑历史记忆摘要（SkyComputerUseService 每隔一两分钟拉起一次）
+    /// - `memory_consolidation`：Codex 自己的记忆整理
+    static let codexInternalThreadSources: Set<String> = ["computer_history", "memory_consolidation"]
+
+    /// 取 `--thread-source` 的值（支持 `--thread-source X` 与 `--thread-source=X` 两种写法）
+    static func codexThreadSource(_ arguments: [String]) -> String? {
+        let args = Array(arguments.dropFirst())
+        if let i = args.firstIndex(of: "--thread-source"), i + 1 < args.count {
+            return args[i + 1].lowercased()
+        }
+        if let v = args.first(where: { $0.hasPrefix("--thread-source=") }) {
+            return String(v.dropFirst("--thread-source=".count)).lowercased()
+        }
+        return nil
     }
 
     /// `claude -p` / `claude --print` 非交互任务在跑 = 这一轮正在工作。

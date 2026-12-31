@@ -135,6 +135,7 @@ public enum Aggregator {
         }
         let sources = allSources()
         cache.sessionPaths.removeAll(keepingCapacity: true)
+        cache.transientEntries.removeAll(keepingCapacity: true)
         // 进度总数由调用方通过 progress.start(total:) 传入（上次扫描的文件数），
         // 避免为了拿总数而重复遍历一遍目录
         ScanProgressReporter.current = progress

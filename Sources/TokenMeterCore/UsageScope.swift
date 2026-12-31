@@ -39,10 +39,14 @@ public struct SessionIndex: Sendable {
     public init() { files = [] }
 
     public init(cache: ScanCache) {
-        files = cache.sessionPaths.compactMap { path in
+        let persisted: [File] = cache.sessionPaths.compactMap { path in
             guard let entry = cache.entries[path], !entry.buckets.isEmpty else { return nil }
             return File(path: path, threadID: entry.threadID, buckets: entry.buckets)
         }
+        let transient: [File] = cache.transientEntries.compactMap { path, entry -> File? in
+            entry.buckets.isEmpty ? nil : File(path: path, threadID: entry.threadID, buckets: entry.buckets)
+        }
+        files = persisted + transient
     }
 
     /// 内存闲置释放后按需从磁盘缓存快照重建（仅收仍存在于磁盘且有分桶的日志）

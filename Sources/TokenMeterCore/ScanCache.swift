@@ -45,6 +45,9 @@ public struct ScanCache: Codable, Sendable {
     /// 分桶只保存本地日期和小时，跨时区后需要从日志的原始时间戳重建。
     var timeZone: String? = TimeZone.current.identifier
     public var entries: [String: Entry] = [:]
+    /// 仅本轮扫描有效、不落盘的会话分桶（如 OpenMausBot 进行中回合的实时用量）。
+    /// 不写入磁盘快照，避免实时数据被固化进缓存或触发每轮全量保存。
+    var transientEntries: [String: Entry] = [:]
     /// 本次会话是否有新解析（决定是否值得写回磁盘），不持久化
     public var dirty: Bool = false
     var changedPaths = Set<String>()

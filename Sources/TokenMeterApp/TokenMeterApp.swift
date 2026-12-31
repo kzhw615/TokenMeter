@@ -621,7 +621,7 @@ final class AppModel: ObservableObject {
             "~/.claude/projects", "~/.codex/sessions", "~/.codex/archived_sessions",
             "~/.dsh/sessions", "~/.local/share/opencode",
             "~/.hermes", "~/.zcode/cli/db",
-            "~/.openmausbot/usage", "~/.reasonix", "~/.factory/sessions",
+            "~/.openmausbot/usage", "~/.openmausbot/events", "~/.reasonix", "~/.factory/sessions",
             "~/Library/Application Support/KiroUser/globalStorage/kiro.kiroagent/dev_data",
             "~/.copilot", "~/.minimax",
             "~/.omp/agent/sessions", "~/.codebuddy/traces",
@@ -725,7 +725,7 @@ final class AppModel: ObservableObject {
             // 即使待阅读不会显示，仍需查询运行态。调试输出保留未经调整的三态。
             let wbState = wb?.lastActive == nil ? nil
                 : ActivityDetector.workBuddyState(now: now, includeUnread: debug || !hideWBUnread)
-            let ombState = lastActiveMap["OpenMausBot"] == nil ? nil : ActivityDetector.openMausBotState(now: now)
+            let ombState = ActivityDetector.openMausBotState(now: now)
             let claudeHook = lastActiveMap["Claude Code"] == nil ? nil : ActivityDetector.claudeHookState(now: now)
             let claudeRunning = claudeHook == nil
                 ? snapshot.first(where: { $0.name == "Claude Code" })?.taskRunning(now: now) : nil
@@ -751,7 +751,8 @@ final class AppModel: ObservableObject {
                 case "OpenCode": procRunning = cliProc.openCodeRun
                 default: procRunning = false
                 }
-                guard let last = item.lastActive ?? (procRunning ? now : nil) else { return nil }   // 无日志且没在跑 = 未安装
+                let liveOpenMausBot = item.name == "OpenMausBot" && ombState == 0
+                guard let last = item.lastActive ?? (procRunning || liveOpenMausBot ? now : nil) else { return nil }   // 无日志且没在跑 = 未安装
                 let top = item.topLevel ?? last
                 let age = now.timeIntervalSince(top)
                 let fresh = now.timeIntervalSince(last) <= ActivityDetector.defaultWindow
