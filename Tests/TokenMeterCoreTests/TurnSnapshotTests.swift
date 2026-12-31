@@ -42,9 +42,19 @@ final class TurnSnapshotTests: XCTestCase {
         INSERT INTO thread_turns VALUES ('completed', \(t - 200), \(t - 60));
         """
         XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        // 一次性名单按原顺序返回，不能把缺失的时间戳留给紧接着运行的 watch。
+        var processes = ActivityDetector.CLIProcessState()
+        processes.codexExec = true
+        processes.openCodeRun = true
+        processes.claudePrint = true
+        let names = ActivityDetector.activeSourcesOnce(now: now, cliProcesses: processes)
+        XCTAssertEqual(names.filter { ["Claude Code", "Codex", "OpenCode"].contains($0) },
+                       ["Claude Code", "Codex", "OpenCode"])
         XCTAssertTrue(active(now))
         XCTAssertEqual(sqlite3_exec(db, "INSERT INTO thread_turns VALUES ('inProgress', \(t), NULL)", nil, nil, nil), SQLITE_OK)
         let later = now.addingTimeInterval(1.499)
+        // 新的一次性调用应读到刚写入的任务，同时不替换 watch 正在复用的快照。
+        XCTAssertTrue(ActivityDetector.activeSourcesOnce(now: later, cliProcesses: .init()).contains("Codex"))
         XCTAssertFalse(active(later)) // 复用时间戳，窗口仍按本轮时钟判断。
         let full = ActivityDetector.activitySnapshotWithDetails(now: later)
         XCTAssertEqual(full.codexTurn?.running, true)

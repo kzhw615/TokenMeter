@@ -251,7 +251,7 @@ func projectReportLabel(_ name: String, _ s: Summary) -> String {
 
 switch opts.command {
 case "activity":
-    let active = ActivityDetector.activeSources(includeTurnDetails: false)
+    let active = ActivityDetector.activeSourcesOnce()
     if opts.json {
         let payload: [String: Any] = ["burning": !active.isEmpty, "sources": active]
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
