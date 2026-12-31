@@ -167,11 +167,13 @@ public enum ActivityDetector {
             return (r.latest, r.top)
         }
 
-        let claude = latestBoth(under: "~/.claude/projects", suffixes: [".jsonl"], recentCutoff: recentCutoff) {
-            !$0.contains("/subagents/")
-        }
+        let claude = confirmedByProcess.claudePrint ? (latest: nil, top: nil, file: nil) :
+            latestBoth(under: "~/.claude/projects", suffixes: [".jsonl"], recentCutoff: recentCutoff) {
+                !$0.contains("/subagents/")
+            }
         let codexTurn = confirmedByProcess.codexExec ? nil : codexTurnState(now: now, includeDetails: includeTurnDetails)
-        let codexFiles = codexBothMtime(now: now, recentCutoff: recentCutoff)
+        let codexFiles = confirmedByProcess.codexExec ? (latest: nil, top: nil) :
+            codexBothMtime(now: now, recentCutoff: recentCutoff)
         let dsh = latestBoth(under: "~/.dsh/sessions", suffixes: [".zstd", ".jsonl"], recentCutoff: recentCutoff) {
             ($0 as NSString).lastPathComponent.hasPrefix("session.v") &&
                 ($0.hasSuffix(".jsonl.zstd") || $0.hasSuffix(".jsonl"))
@@ -182,8 +184,8 @@ public enum ActivityDetector {
             return (newer(previous.0, value.0), newer(previous.1, value.1))
         }
         let omb = walk("~/.openmausbot/usage", [".jsonl"])
-        let ohMyPi = walk("~/.omp/agent/sessions", [".jsonl"])
-        let codeBuddy = walk("~/.codebuddy/traces", [".jsonl"])
+        let ohMyPi = confirmedByProcess.ohMyPi ? (nil, nil) : walk("~/.omp/agent/sessions", [".jsonl"])
+        let codeBuddy = confirmedByProcess.codebuddy ? (nil, nil) : walk("~/.codebuddy/traces", [".jsonl"])
         let reasonix = walk("~/.reasonix", ["usage.jsonl"])
         let droid = walk("~/.factory/sessions", [".jsonl", ".json"])
 
@@ -197,7 +199,7 @@ public enum ActivityDetector {
                           newer(fileMtime("~/Library/Application Support/Qoder/db.sqlite"),
                                 fileMtime("~/Library/Application Support/QoderCN/db.sqlite")))
         // 原生和 T3 ACP 会话共用 Antigravity 状态。
-        let antigravity = antigravityMtime()
+        let antigravity = confirmedByProcess.antigravity ? nil : antigravityMtime()
 
         let activities = [
             SourceActivity(name: "Claude Code", lastActive: claude.latest, topLevel: claude.top,
@@ -322,7 +324,7 @@ public enum ActivityDetector {
         return activeNames(activities, cli: cli, now: now, window: window)
     }
 
-    /// 只供一次性 activity 命令使用。进程已确认活跃时省去查库，
+    /// 只供一次性 activity 命令使用。进程已确认活跃时省去查库和日志遍历，
     /// 这种不完整的快照不能写进 watch 和 App 共用的缓存。
     package static func activeSourcesOnce(now: Date = Date(), cliProcesses: CLIProcessState? = nil) -> [String] {
         let cli = cliProcesses ?? runningCLIs()

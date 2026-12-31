@@ -47,9 +47,12 @@ final class TurnSnapshotTests: XCTestCase {
         processes.codexExec = true
         processes.openCodeRun = true
         processes.claudePrint = true
+        processes.ohMyPi = true
+        processes.codebuddy = true
+        processes.antigravity = true
         let names = ActivityDetector.activeSourcesOnce(now: now, cliProcesses: processes)
-        XCTAssertEqual(names.filter { ["Claude Code", "Codex", "OpenCode"].contains($0) },
-                       ["Claude Code", "Codex", "OpenCode"])
+        let expected = ["Claude Code", "Codex", "OpenCode", "Oh My Pi", "CodeBuddy", "Antigravity"]
+        XCTAssertEqual(names.filter { expected.contains($0) }, expected)
         XCTAssertTrue(active(now))
         XCTAssertEqual(sqlite3_exec(db, "INSERT INTO thread_turns VALUES ('inProgress', \(t), NULL)", nil, nil, nil), SQLITE_OK)
         let later = now.addingTimeInterval(1.499)
