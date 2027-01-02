@@ -7,8 +7,10 @@ final class SubscriptionPlansTests: XCTestCase {
     ])
 
     private func plan(_ name: String, _ provider: String, _ fee: Double,
-                      id: String = UUID().uuidString, cycle: Int = 1) -> SubscriptionPlan {
-        SubscriptionPlan(id: id, name: name, provider: provider, monthlyFee: fee, cycleStartDay: cycle)
+                      id: String = UUID().uuidString, cycle: Int = 1,
+                      hour: Int = 0, minute: Int = 0) -> SubscriptionPlan {
+        SubscriptionPlan(id: id, name: name, provider: provider, monthlyFee: fee,
+                         cycleStartDay: cycle, resetHour: hour, resetMinute: minute)
     }
 
     func testEditorProblemsNormalizationEncodeDecode() throws {
@@ -23,7 +25,9 @@ final class SubscriptionPlansTests: XCTestCase {
         ]
         var badCycle = plan("BadCycle", "cycle-provider", 10, id: "p7")
         badCycle.cycleStartDay = 32
-        let allPlans = plans + [badCycle]
+        var badTime = plan("BadTime", "time-provider", 10, id: "p8")
+        badTime.resetHour = 24
+        let allPlans = plans + [badCycle, badTime]
         let issues = SubscriptionPlans.problems(in: allPlans)
         XCTAssertNil(issues[0])
         XCTAssertEqual(issues[1], .emptyName)
@@ -33,6 +37,7 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(issues[5], .invalidFee)
         XCTAssertEqual(issues[6], .duplicateProvider(0))
         XCTAssertEqual(issues[7], .invalidCycleDay)
+        XCTAssertEqual(issues[8], .invalidResetTime)
 
         let clean = SubscriptionPlans.normalized(plans)
         XCTAssertEqual(clean.count, 1)
@@ -53,6 +58,14 @@ final class SubscriptionPlansTests: XCTestCase {
         // 0.22.39 保存的套餐没有 cycleStartDay，解码时自动迁移为 1 日（自然月）
         let legacy = Data(#"[{"id":"old","name":"Old","provider":"opencode-go","monthlyFee":10}]"#.utf8)
         XCTAssertEqual(SubscriptionPlans.decode(legacy).first?.cycleStartDay, 1)
+        XCTAssertEqual(SubscriptionPlans.decode(legacy).first?.resetHour, 0)
+        XCTAssertEqual(SubscriptionPlans.decode(legacy).first?.resetMinute, 0)
+        let timed = [plan("Timed", "opencode-go", 10, id: "t1", cycle: 15, hour: 10, minute: 30)]
+        let timedRound = SubscriptionPlans.decode(try XCTUnwrap(SubscriptionPlans.encode(timed)))
+        XCTAssertEqual(timedRound.first?.cycleStartDay, 15)
+        XCTAssertEqual(timedRound.first?.resetHour, 10)
+        XCTAssertEqual(timedRound.first?.resetMinute, 30)
+        XCTAssertEqual(timedRound.first?.resetAnchor, SubscriptionResetAnchor(day: 15, hour: 10, minute: 30))
     }
 
     func testProviderFamiliesAndAccountingAcrossTools() throws {
@@ -101,6 +114,8 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(planUsage.cycleStartDay, 1)
         XCTAssertEqual(planUsage.cycle.startDay, "2027-01-01")
         XCTAssertEqual(planUsage.cycle.endDay, "2027-01-31")
+        XCTAssertEqual(planUsage.cycle.resetDay, "2027-02-01")
+        XCTAssertEqual(planUsage.cycle.resetHour, 0)
         XCTAssertEqual(planUsage.cycle.rangeLabel, "01/01–01/31")
         XCTAssertEqual(report.planCoveredCost(forTool: "DSH"), 3.0, accuracy: 0.0001)
         XCTAssertEqual(report.planNames(coveringTool: "DSH"), ["OpenCode Go"])
@@ -196,9 +211,12 @@ final class SubscriptionPlansTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(["Codex", "OpenCode"], forKey: "subscriptionTools")
         defaults.set(try JSONEncoder().encode(["Codex": 100.0, "OpenCode": 10.0]), forKey: "subscriptionFees")
-        defaults.set(try JSONEncoder().encode(["Codex": 15, "OpenCode": 1]), forKey: "subscriptionCycleStartDays")
+        defaults.set(try JSONEncoder().encode([
+            "Codex": SubscriptionResetAnchor(day: 15, hour: 9, minute: 30),
+            "OpenCode": SubscriptionResetAnchor(day: 1, hour: 0, minute: 0),
+        ]), forKey: "subscriptionResetTimes")
         defaults.set(try XCTUnwrap(SubscriptionPlans.encode([
-            plan("OpenCode Go", " OPENCODE-GO ", 10, id: "plan-1", cycle: 15),
+            plan("OpenCode Go", " OPENCODE-GO ", 10, id: "plan-1", cycle: 15, hour: 10, minute: 30),
         ])), forKey: "subscriptionPlans")
 
         let config = SubscriptionPlans.loadConfiguration(from: defaults)
@@ -208,12 +226,22 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(config.plans[0].provider, "opencode-go")
         XCTAssertEqual(config.plans[0].monthlyFee, 10)
         XCTAssertEqual(config.plans[0].cycleStartDay, 15)
+        XCTAssertEqual(config.plans[0].resetHour, 10)
+        XCTAssertEqual(config.plans[0].resetMinute, 30)
         XCTAssertEqual(config.subscribedTools, ["Codex", "OpenCode"])
         XCTAssertEqual(config.toolFees["Codex"], 100)
         XCTAssertEqual(config.toolFees["OpenCode"], 10)
-        XCTAssertEqual(config.toolCycleStartDays["Codex"], 15)
-        XCTAssertEqual(config.toolCycleStartDays["OpenCode"], 1)
+        XCTAssertEqual(config.toolResetAnchors["Codex"], SubscriptionResetAnchor(day: 15, hour: 9, minute: 30))
+        XCTAssertEqual(config.toolResetAnchors["OpenCode"], .naturalMonth)
         XCTAssertTrue(SubscriptionPlans.loadConfiguration(from: UserDefaults(suiteName: "tokenmeter.empty.\(UUID().uuidString)")!).isEmpty)
+
+        // 0.22.42 只存日期的订阅周期配置自动迁移为 00:00 重置
+        let legacySuite = "tokenmeter.subscription.legacy.\(UUID().uuidString)"
+        let legacyDefaults = try XCTUnwrap(UserDefaults(suiteName: legacySuite))
+        defer { legacyDefaults.removePersistentDomain(forName: legacySuite) }
+        legacyDefaults.set(try JSONEncoder().encode(["Codex": 15]), forKey: "subscriptionCycleStartDays")
+        let migrated = SubscriptionPlans.loadConfiguration(from: legacyDefaults)
+        XCTAssertEqual(migrated.toolResetAnchors["Codex"], SubscriptionResetAnchor(day: 15, hour: 0, minute: 0))
     }
 
     func testBillingCycleRangesIncludingMidMonthAndShortMonths() {
@@ -265,7 +293,7 @@ final class SubscriptionPlansTests: XCTestCase {
         let report = SubscriptionAccounting.report(
             buckets: buckets, pricing: pricing, plans: [plan],
             subscribedTools: ["DSH"], toolFees: ["DSH": 5],
-            toolCycleStartDays: ["DSH": 1], now: now, calendar: cal)
+            toolResetAnchors: ["DSH": SubscriptionResetAnchor(day: 1)], now: now, calendar: cal)
 
         let p = try XCTUnwrap(report.plans.first)
         XCTAssertEqual(p.cycle.startDay, "2027-02-15")
@@ -297,5 +325,72 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(cov.planCoveredCost, 14.0, accuracy: 0.0001)
         XCTAssertEqual(cov.toolCoveredCost, 6.0, accuracy: 0.0001)
         XCTAssertEqual(cov.paygCost, 0)
+    }
+
+    func testResetTimeBoundariesAndHourBucketAssignment() throws {
+        let cal = Calendar.current
+        func at(_ y: Int, _ mo: Int, _ d: Int, _ h: Int, _ mi: Int = 0) -> Date {
+            cal.date(from: DateComponents(year: y, month: mo, day: d, hour: h, minute: mi))!
+        }
+        // 每月 15 日 10:00 重置：15 日 09:00 仍在上一周期，10:00 整进入新周期
+        let before = SubscriptionAccounting.currentCycle(
+            anchor: SubscriptionResetAnchor(day: 15, hour: 10, minute: 0), now: at(2027, 1, 15, 9, 0), calendar: cal)
+        XCTAssertEqual(before.startDay, "2026-12-15")
+        XCTAssertEqual(before.endDay, "2027-01-15")
+        XCTAssertEqual(before.resetDay, "2027-01-15")
+        XCTAssertEqual(before.resetHour, 10)
+        XCTAssertEqual(before.startAt, at(2026, 12, 15, 10, 0))
+        XCTAssertEqual(before.endAt, at(2027, 1, 15, 10, 0))
+        XCTAssertEqual(before.rangeLabel, "2026/12/15 10:00–2027/01/15 10:00")
+        let exact = SubscriptionAccounting.currentCycle(
+            anchor: SubscriptionResetAnchor(day: 15, hour: 10, minute: 0), now: at(2027, 1, 15, 10, 0), calendar: cal)
+        XCTAssertEqual(exact.startAt, at(2027, 1, 15, 10, 0))
+        XCTAssertEqual(exact.endAt, at(2027, 2, 15, 10, 0))
+        XCTAssertEqual(exact.rangeLabel, "01/15 10:00–02/15 10:00")
+        XCTAssertEqual(exact.endDay, "2027-02-15")
+
+        // 短月 31 日 08:15 重置：2 月取 28 日（非闰年），时间保留
+        let shortMonth = SubscriptionAccounting.currentCycle(
+            anchor: SubscriptionResetAnchor(day: 31, hour: 8, minute: 15), now: at(2027, 2, 10, 12), calendar: cal)
+        XCTAssertEqual(shortMonth.startDay, "2027-01-31")
+        XCTAssertEqual(shortMonth.resetDay, "2027-02-28")
+        XCTAssertEqual(shortMonth.rangeLabel, "01/31 08:15–02/28 08:15")
+        let nextMonth = SubscriptionAccounting.currentCycle(
+            anchor: SubscriptionResetAnchor(day: 31, hour: 8, minute: 15), now: at(2027, 2, 28, 8, 15), calendar: cal)
+        XCTAssertEqual(nextMonth.startDay, "2027-02-28")
+        XCTAssertEqual(nextMonth.endAt, at(2027, 3, 31, 8, 15))
+        XCTAssertEqual(nextMonth.rangeLabel, "02/28 08:15–03/31 08:15")
+
+        // 用量按小时桶归属 [startAt, endAt)：10:00 重置时 15 日 09 点属于旧周期、10 点属于新周期
+        func b(_ day: String, _ hour: Int, _ input: Int64) -> UsageBucket {
+            UsageBucket(day: day, hour: hour, tool: "DSH", model: "model-a", project: "P",
+                        counts: TokenCounts(input: input), requests: 1, provider: "opencode-go")
+        }
+        let buckets = [
+            b("2027-01-15", 9, 2_000_000),   // $2：旧周期
+            b("2027-01-15", 10, 3_000_000),  // $3：新周期
+            b("2027-01-15", 23, 4_000_000),  // $4：新周期
+        ]
+        let plan15 = plan("OpenCode Go", "opencode-go", 10, id: "p-time", cycle: 15, hour: 10, minute: 0)
+        let newCycleReport = SubscriptionAccounting.report(
+            buckets: buckets, pricing: pricing, plans: [plan15], subscribedTools: [], toolFees: [:],
+            now: at(2027, 1, 16, 12), calendar: cal)
+        XCTAssertEqual(newCycleReport.plans.first?.equivalentCost ?? -1, 7.0, accuracy: 0.0001)
+        let oldCycleReport = SubscriptionAccounting.report(
+            buckets: buckets, pricing: pricing, plans: [plan15], subscribedTools: [], toolFees: [:],
+            now: at(2027, 1, 15, 9, 59), calendar: cal)
+        XCTAssertEqual(oldCycleReport.plans.first?.equivalentCost ?? -1, 2.0, accuracy: 0.0001)
+
+        // 非整点（10:30）重置：所在 10 点小时桶按起点归属上一周期；新周期从 11 点桶开始
+        let minutePlan = plan("OpenCode Go", "opencode-go", 10, id: "p-min", cycle: 15, hour: 10, minute: 30)
+        let beforeMinute = SubscriptionAccounting.report(
+            buckets: buckets, pricing: pricing, plans: [minutePlan], subscribedTools: [], toolFees: [:],
+            now: at(2027, 1, 15, 10, 15), calendar: cal)
+        XCTAssertEqual(beforeMinute.plans.first?.cycle.rangeLabel, "2026/12/15 10:30–2027/01/15 10:30")
+        XCTAssertEqual(beforeMinute.plans.first?.equivalentCost ?? -1, 5.0, accuracy: 0.0001, "09 点 $2 + 10 点桶 $3（10:00 起点早于 10:30 结束）")
+        let afterMinute = SubscriptionAccounting.report(
+            buckets: buckets, pricing: pricing, plans: [minutePlan], subscribedTools: [], toolFees: [:],
+            now: at(2027, 1, 15, 10, 31), calendar: cal)
+        XCTAssertEqual(afterMinute.plans.first?.equivalentCost ?? -1, 4.0, accuracy: 0.0001, "新周期从 11 点桶开始，10 点桶已归上一周期")
     }
 }

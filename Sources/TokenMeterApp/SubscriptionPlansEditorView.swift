@@ -12,7 +12,7 @@ struct SubscriptionPlansEditorView: View {
         var name: String
         var provider: String
         var feeText: String
-        var cycleStartDay: Int
+        var resetAnchor: SubscriptionResetAnchor
     }
 
     @State private var drafts: [Draft] = []
@@ -41,7 +41,9 @@ struct SubscriptionPlansEditorView: View {
                              name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines),
                              provider: SubscriptionPlans.normalizeProvider($0.provider),
                              monthlyFee: feeValue($0.feeText),
-                             cycleStartDay: $0.cycleStartDay)
+                             cycleStartDay: $0.resetAnchor.day,
+                             resetHour: $0.resetAnchor.hour,
+                             resetMinute: $0.resetAnchor.minute)
         }
     }
 
@@ -82,7 +84,7 @@ struct SubscriptionPlansEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.t("用于跨工具共享的包月套餐（例如 OpenCode Go 可用于 OpenCode、DSH、Oh My Pi、OpenMausBot）。按日志里的 Provider 标识自动归集，再按 API 单价折算当前扣费周期等效价值与回本倍率；周期起始日可设为每月 1–31 日（默认 1 日，遇短月取月末）。"))
+            Text(L10n.t("用于跨工具共享的包月套餐（例如 OpenCode Go 可用于 OpenCode、DSH、Oh My Pi、OpenMausBot）。按日志里的 Provider 标识自动归集，再按 API 单价折算当前扣费周期等效价值与回本倍率；重置时间可选择下次重置的日期与时刻（默认每月 1 日 00:00，遇短月取月末；用量按小时分桶，整点重置最准确）。"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -114,7 +116,7 @@ struct SubscriptionPlansEditorView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    drafts.append(Draft(planID: "plan-\(UUID().uuidString)", name: "", provider: "", feeText: "", cycleStartDay: 1))
+                    drafts.append(Draft(planID: "plan-\(UUID().uuidString)", name: "", provider: "", feeText: "", resetAnchor: .naturalMonth))
                     attemptedSave = false
                     message = nil
                 } label: {
@@ -222,7 +224,7 @@ struct SubscriptionPlansEditorView: View {
         let showProblem = problem != nil && (attemptedSave || !isBlank)
         let provider = SubscriptionPlans.normalizeProvider(value.provider)
         let match = matchedProvider(for: provider)
-        let cyclePreview = SubscriptionAccounting.currentCycle(anchorDay: value.cycleStartDay)
+        let cyclePreview = SubscriptionAccounting.currentCycle(anchor: value.resetAnchor)
         let borderColor = showProblem ? Color.orange.opacity(0.55) : Color.clear
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
@@ -289,31 +291,28 @@ struct SubscriptionPlansEditorView: View {
                 }
             }
             HStack(spacing: 5) {
-                Text(L10n.t("周期起始日"))
+                Text(L10n.t("重置时间"))
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(width: 50, alignment: .leading)
-                Picker("", selection: Binding(
-                    get: { draft.wrappedValue.cycleStartDay },
-                    set: { draft.wrappedValue.cycleStartDay = $0 }
-                )) {
-                    ForEach(1...31, id: \.self) { day in
-                        Text(L10n.isEnglish ? "Day \(day)" : "每月 \(day) 日").tag(day)
-                    }
-                }
-                .pickerStyle(.menu)
+                DatePicker("", selection: Binding(
+                    get: { SubscriptionResetUI.nextResetDate(for: value.resetAnchor) },
+                    set: { draft.wrappedValue.resetAnchor = SubscriptionResetUI.anchor(from: $0) }
+                ))
                 .labelsHidden()
+                .datePickerStyle(.field)
                 .controlSize(.small)
                 .fixedSize()
-                .help(L10n.t("每月扣费周期起始日；当月没有该日期时取月末"))
-                Text(L10n.t("当前周期") + " " + cyclePreview.rangeLabel)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .help(L10n.t("当前周期") + " " + cyclePreview.startDay + " ~ " + cyclePreview.endDay)
+                .help(L10n.t("选择下次重置的日期和时间；每月按此日此时重置，短月取月末（用量按小时分桶，整点重置最准确）"))
                 Spacer(minLength: 0)
             }
+            Text(L10n.t("当前周期") + " " + cyclePreview.rangeLabel + " · " + L10n.t("距下次重置") + " " + SubscriptionResetUI.countdown(until: cyclePreview.endAt))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 55)
+                .help(SubscriptionResetUI.resetLabel(cyclePreview))
             if showProblem, let problem {
                 Text(problemText(problem))
                     .font(.caption2)
@@ -334,7 +333,9 @@ struct SubscriptionPlansEditorView: View {
         case .invalidFee:
             return L10n.t("月费需为大于 0 的数字")
         case .invalidCycleDay:
-            return L10n.t("周期起始日需为 1–31")
+            return L10n.t("重置日需为 1–31")
+        case .invalidResetTime:
+            return L10n.t("重置时间不合法（时 0–23、分 0–59）")
         case .duplicateProvider(let first):
             return L10n.isEnglish ? "Same provider as plan \(first + 1)" : "与第 \(first + 1) 条套餐的 Provider 重复"
         }
@@ -346,14 +347,14 @@ struct SubscriptionPlansEditorView: View {
         saved = model.subscriptionPlans
         drafts = saved.map {
             Draft(planID: $0.id, name: $0.name, provider: $0.provider,
-                  feeText: feeText($0.monthlyFee), cycleStartDay: $0.cycleStartDay)
+                  feeText: feeText($0.monthlyFee), resetAnchor: $0.resetAnchor)
         }
     }
 
     private func revert() {
         drafts = saved.map {
             Draft(planID: $0.id, name: $0.name, provider: $0.provider,
-                  feeText: feeText($0.monthlyFee), cycleStartDay: $0.cycleStartDay)
+                  feeText: feeText($0.monthlyFee), resetAnchor: $0.resetAnchor)
         }
         attemptedSave = false
         message = nil
@@ -370,7 +371,7 @@ struct SubscriptionPlansEditorView: View {
         message = nil
         drafts.append(Draft(planID: "plan-\(UUID().uuidString)",
                             name: SubscriptionPlans.suggestedName(for: provider),
-                            provider: provider, feeText: "", cycleStartDay: 1))
+                            provider: provider, feeText: "", resetAnchor: .naturalMonth))
     }
 
     private func save() {
@@ -385,7 +386,7 @@ struct SubscriptionPlansEditorView: View {
         saved = clean
         drafts = clean.map {
             Draft(planID: $0.id, name: $0.name, provider: $0.provider,
-                  feeText: feeText($0.monthlyFee), cycleStartDay: $0.cycleStartDay)
+                  feeText: feeText($0.monthlyFee), resetAnchor: $0.resetAnchor)
         }
         attemptedSave = false
         message = L10n.t("已保存，订阅回本将使用新套餐与周期")

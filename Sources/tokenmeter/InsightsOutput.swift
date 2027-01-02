@@ -181,7 +181,7 @@ func printSubscriptions(_ report: SubscriptionSummary) {
         for p in report.plans {
             let pRoi = p.roi.map { String(format: "%.1f×", $0) } ?? "—"
             let head = "  " + pad(p.name, 16) + " " + pad(p.provider, 14)
-            let cycleText = "周期 \(p.cycle.rangeLabel)（每月 \(p.cycleStartDay) 日）"
+            let cycleText = "周期 \(p.cycle.rangeLabel)（\(cycleResetLabel(p.cycle))）"
             let valueText = "月费 \(Fmt.cost(p.monthlyFee)) · 等效 \(Fmt.cost(p.equivalentCost)) · 回本 \(pRoi)"
             print(head + " " + cycleText + " · " + valueText)
             if !p.byTool.isEmpty {
@@ -195,11 +195,18 @@ func printSubscriptions(_ report: SubscriptionSummary) {
             let tRoi = t.roi.map { String(format: "%.1f×", $0) } ?? "—"
             let covered = t.planCoveredCost >= 0.005 ? " · 套餐已覆盖 \(Fmt.cost(t.planCoveredCost))" : ""
             let head = "  " + pad(t.tool, 16)
-            let cycleText = "周期 \(t.cycle.rangeLabel)（每月 \(t.cycleStartDay) 日）"
+            let cycleText = "周期 \(t.cycle.rangeLabel)（\(cycleResetLabel(t.cycle))）"
             let valueText = "月费 \(Fmt.cost(t.monthlyFee)) · 等效 \(Fmt.cost(t.equivalentCost)) · 回本 \(tRoi)\(covered)"
             print(head + " " + cycleText + " · " + valueText)
         }
     }
+}
+
+private func cycleResetLabel(_ cycle: SubscriptionCycle) -> String {
+    if cycle.hasTimeOfDay {
+        return "每月 \(cycle.anchorDay) 日 \(cycle.timeText) 重置"
+    }
+    return "每月 \(cycle.anchorDay) 日重置"
 }
 #endif
 

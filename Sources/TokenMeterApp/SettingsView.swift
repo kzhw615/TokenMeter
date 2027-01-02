@@ -307,7 +307,7 @@ struct SettingsView: View {
         let tools = availableToolsForSubscription
         let subscriptionReport = model.subscriptionSummary()
         return card(L10n.t("订阅制工具")) {
-            Text(L10n.t("只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费与每月周期起始日（默认 1 日，遇短月取月末），按各自扣费周期评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。"))
+            Text(L10n.t("只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费并选择重置时间（默认每月 1 日 00:00，遇短月取月末），按各自扣费周期评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。"))
                 .font(.caption2).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
             if !tools.isEmpty {
@@ -333,8 +333,8 @@ struct SettingsView: View {
 
     private func subscriptionToolRow(_ name: String, usage: SubscriptionToolUsage?) -> some View {
         let fee = model.subscriptionFee(for: name)
-        let anchor = model.subscriptionCycleStartDay(for: name)
-        let cycle = usage?.cycle ?? SubscriptionAccounting.currentCycle(anchorDay: anchor)
+        let anchor = model.subscriptionResetAnchor(for: name)
+        let cycle = usage?.cycle ?? SubscriptionAccounting.currentCycle(anchor: anchor)
         let cycleVal = usage?.equivalentCost ?? 0
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -359,31 +359,28 @@ struct SettingsView: View {
                 }
             }
             HStack(spacing: 6) {
-                Text(L10n.t("周期起始日"))
+                Text(L10n.t("重置时间"))
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(width: 88, alignment: .leading)
-                Picker("", selection: Binding(
-                    get: { model.subscriptionCycleStartDay(for: name) },
-                    set: { model.setSubscriptionCycleStartDay($0, for: name) }
-                )) {
-                    ForEach(1...31, id: \.self) { day in
-                        Text(L10n.isEnglish ? "Day \(day)" : "每月 \(day) 日").tag(day)
-                    }
-                }
-                .pickerStyle(.menu)
+                DatePicker("", selection: Binding(
+                    get: { SubscriptionResetUI.nextResetDate(for: anchor) },
+                    set: { model.setSubscriptionResetAnchor(SubscriptionResetUI.anchor(from: $0), for: name) }
+                ))
                 .labelsHidden()
+                .datePickerStyle(.field)
                 .controlSize(.small)
                 .fixedSize()
-                .help(L10n.t("每月扣费周期起始日；当月没有该日期时取月末"))
-                Text(L10n.t("当前周期") + " " + cycle.rangeLabel)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .help(L10n.t("当前周期") + " " + cycle.startDay + " ~ " + cycle.endDay)
+                .help(L10n.t("选择下次重置的日期和时间；每月按此日此时重置，短月取月末（用量按小时分桶，整点重置最准确）"))
                 Spacer(minLength: 0)
             }
+            Text(L10n.t("当前周期") + " " + cycle.rangeLabel + " · " + L10n.t("距下次重置") + " " + SubscriptionResetUI.countdown(until: cycle.endAt))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 88)
+                .help(SubscriptionResetUI.resetLabel(cycle))
         }
         .padding(.vertical, 2)
     }

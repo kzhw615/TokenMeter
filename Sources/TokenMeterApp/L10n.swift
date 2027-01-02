@@ -499,5 +499,12 @@ enum L10n {
         "只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费与每月周期起始日（默认 1 日，遇短月取月末），按各自扣费周期评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。": "For single-tool monthly plans (e.g. Codex via ChatGPT or Claude Code via Claude). Mark a tool, enter its monthly fee and billing cycle start day (default 1; shorter months use month-end) to see ROI for its own billing cycle; use Cross-tool subscription plans below for plans shared by several tools.",
         "用于跨工具共享的包月套餐（例如 OpenCode Go 可用于 OpenCode、DSH、Oh My Pi、OpenMausBot）。按日志里的 Provider 标识自动归集，再按 API 单价折算当前扣费周期等效价值与回本倍率；周期起始日可设为每月 1–31 日（默认 1 日，遇短月取月末）。": "Shared monthly plans across tools (e.g. OpenCode Go used from OpenCode, DSH, Oh My Pi, OpenMausBot). Usage is grouped by the provider ID in logs and valued at API prices for the current billing cycle; cycle start day can be 1–31 (default 1; shorter months use month-end).",
         "各订阅按各自扣费周期统计；费用卡与预算仍按当前范围/自然月": "Each subscription follows its own billing cycle; the cost card and budgets still follow the selected range / calendar month.",
+        "重置时间": "Reset time",
+        "距下次重置": "Until next reset",
+        "选择下次重置的日期和时间；每月按此日此时重置，短月取月末（用量按小时分桶，整点重置最准确）": "Choose the next reset date and time; repeats monthly on that day/time using month-end in shorter months (usage is bucketed hourly, so on-the-hour resets are exact).",
+        "重置日需为 1–31": "Reset day must be 1–31",
+        "重置时间不合法（时 0–23、分 0–59）": "Invalid reset time (hour 0–23, minute 0–59)",
+        "只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费并选择重置时间（默认每月 1 日 00:00，遇短月取月末），按各自扣费周期评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。": "For single-tool monthly plans (e.g. Codex via ChatGPT or Claude Code via Claude). Mark a tool, enter its monthly fee and choose its reset time (default monthly on day 1 at 00:00; shorter months use month-end) to see ROI for its own billing cycle; use Cross-tool subscription plans below for plans shared by several tools.",
+        "用于跨工具共享的包月套餐（例如 OpenCode Go 可用于 OpenCode、DSH、Oh My Pi、OpenMausBot）。按日志里的 Provider 标识自动归集，再按 API 单价折算当前扣费周期等效价值与回本倍率；重置时间可选择下次重置的日期与时刻（默认每月 1 日 00:00，遇短月取月末；用量按小时分桶，整点重置最准确）。": "Shared monthly plans across tools (e.g. OpenCode Go used from OpenCode, DSH, Oh My Pi, OpenMausBot). Usage is grouped by the provider ID in logs and valued at API prices for the current billing cycle; choose the next reset date and time (default monthly on day 1 at 00:00; shorter months use month-end; usage is bucketed hourly, so on-the-hour resets are exact).",
     ]
 }

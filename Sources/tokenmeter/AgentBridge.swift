@@ -194,7 +194,7 @@ final class AgentQueryService {
         return SubscriptionAccounting.report(
             buckets: s.buckets, pricing: s.pricing,
             plans: config.plans, subscribedTools: config.subscribedTools,
-            toolFees: config.toolFees, toolCycleStartDays: config.toolCycleStartDays,
+            toolFees: config.toolFees, toolResetAnchors: config.toolResetAnchors,
             now: s.now)
     }
 

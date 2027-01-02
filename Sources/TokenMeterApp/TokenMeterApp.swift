@@ -269,15 +269,22 @@ final class AppModel: ObservableObject {
             }
         }
     }
-    /// 单工具订阅的每月扣费周期起始日（1...31；缺省 1 = 自然月）
-    @Published var subscriptionCycleStartDays: [String: Int] = {
-        guard let data = UserDefaults.standard.data(forKey: "subscriptionCycleStartDays"),
-              let map = try? JSONDecoder().decode([String: Int].self, from: data) else { return [:] }
-        return map.mapValues { min(31, max(1, $0)) }
+    /// 单工具订阅的每月重置时间（日/时/分；缺省每月 1 日 00:00）
+    @Published var subscriptionResetAnchors: [String: SubscriptionResetAnchor] = {
+        if let data = UserDefaults.standard.data(forKey: "subscriptionResetTimes"),
+           let map = try? JSONDecoder().decode([String: SubscriptionResetAnchor].self, from: data) {
+            return map
+        }
+        // 0.22.42 保存的仅日期配置自动迁移为 00:00 重置
+        if let data = UserDefaults.standard.data(forKey: "subscriptionCycleStartDays"),
+           let old = try? JSONDecoder().decode([String: Int].self, from: data) {
+            return old.mapValues { SubscriptionResetAnchor(day: $0) }
+        }
+        return [:]
     }() {
         didSet {
-            if let data = try? JSONEncoder().encode(subscriptionCycleStartDays) {
-                UserDefaults.standard.set(data, forKey: "subscriptionCycleStartDays")
+            if let data = try? JSONEncoder().encode(subscriptionResetAnchors) {
+                UserDefaults.standard.set(data, forKey: "subscriptionResetTimes")
             }
         }
     }

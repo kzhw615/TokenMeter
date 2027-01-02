@@ -51,14 +51,14 @@ extension AppModel {
         else { subscriptionFees[tool] = fee }
     }
 
-    func subscriptionCycleStartDay(for tool: String) -> Int {
-        min(31, max(1, subscriptionCycleStartDays[tool] ?? 1))
+    func subscriptionResetAnchor(for tool: String) -> SubscriptionResetAnchor {
+        subscriptionResetAnchors[tool] ?? .naturalMonth
     }
 
-    func setSubscriptionCycleStartDay(_ day: Int, for tool: String) {
-        let clamped = min(31, max(1, day))
-        if clamped == 1 { subscriptionCycleStartDays.removeValue(forKey: tool) }
-        else { subscriptionCycleStartDays[tool] = clamped }
+    func setSubscriptionResetAnchor(_ anchor: SubscriptionResetAnchor, for tool: String) {
+        let normalized = SubscriptionResetAnchor(day: anchor.day, hour: anchor.hour, minute: anchor.minute)
+        if normalized == .naturalMonth { subscriptionResetAnchors.removeValue(forKey: tool) }
+        else { subscriptionResetAnchors[tool] = normalized }
     }
 
     func costBreakdown(for s: Summary) -> (payg: Double, subscription: Double) {
@@ -74,7 +74,7 @@ extension AppModel {
         return SubscriptionAccounting.report(
             buckets: lastBuckets, pricing: lastPricing,
             plans: subscriptionPlans, subscribedTools: subscriptionTools,
-            toolFees: subscriptionFees, toolCycleStartDays: subscriptionCycleStartDays,
+            toolFees: subscriptionFees, toolResetAnchors: subscriptionResetAnchors,
             now: Date())
     }
 

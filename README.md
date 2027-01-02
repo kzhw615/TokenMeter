@@ -53,11 +53,11 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
   - 数据源诊断放在设置窗口的「数据来源」卡片里（面板内不再占位），也可用 CLI `tokenmeter sources` 查看
 - **订阅回本与跨工具套餐**：
   - 「设置 → 订阅制工具」用于单工具包月（例如 ChatGPT 里的 Codex、Claude 里的 Claude Code）：标记工具并填月费，按各自扣费周期评估回本倍率。
-  - 「设置 → 跨工具订阅套餐」用于跨多个工具共享的包月套餐：填套餐名、Provider（日志里的供应商标识，如 `opencode-go`）、月费和每月周期起始日（如 OpenCode Go $10/月，15 日扣费就填 15）。日志中能识别 Provider 的来源有 OpenCode（`providerID`）、DSH（模型命名空间或 provider 字段）、Oh My Pi（`provider` 字段）和 OpenMausBot（模型命名空间如 `opencode-go/...`）；同一 Provider 在所有工具里的调用会合并计算，同一工具里走其他 Provider/API 的用量不会被误算进套餐。其他来源仍然使用单工具订阅。
-  - **扣费周期可设置**：每个跨工具套餐、每个单工具订阅都能单独设置「周期起始日」（1–31，默认 1 日 = 自然月）。设为 15 日时，若今天是 2 日，当前周期为上月 15 日至本月 14 日；到 15 日进入新周期。遇到没有该日期的短月取月末（例如 31 日 → 2 月 28/29 日，下个周期从 2 月 28 日开始）。「订阅回本」按各订阅各自的当前扣费周期汇总等效价值并计算回本倍率，面板、`tokenmeter subscriptions`、`/subscriptions` 与 MCP 都会显示每个订阅的周期范围。月费按整月计入；预算提醒与「预估费用」卡片的按量/订阅拆分仍按自然日/月或当前所选时间范围，不随扣费周期改变。
-  - 主面板新增「订阅回本」区块：显示各订阅当前周期的总等效价值、月费合计、整体回本倍率、净省或未回本，并按跨工具套餐（列出周期范围与各工具拆分）和单工具订阅（列出周期范围）逐项显示。同一笔调用同时被套餐与单工具订阅覆盖时，等效价值只算一次（从单工具回本中扣除套餐已覆盖部分）；但两个配置的月费都会计入，建议不要重复标记同一套餐。若已有工具同时被标记，套餐编辑器会给出提示。
+  - 「设置 → 跨工具订阅套餐」用于跨多个工具共享的包月套餐：填套餐名、Provider（日志里的供应商标识，如 `opencode-go`）、月费和「重置时间」（选择下次重置的日期与时刻，如 OpenCode Go $10/月、每月 15 日 10:00 重置就选对应日期时间）。日志中能识别 Provider 的来源有 OpenCode（`providerID`）、DSH（模型命名空间或 provider 字段）、Oh My Pi（`provider` 字段）和 OpenMausBot（模型命名空间如 `opencode-go/...`）；同一 Provider 在所有工具里的调用会合并计算，同一工具里走其他 Provider/API 的用量不会被误算进套餐。其他来源仍然使用单工具订阅。
+  - **重置时间可设置**：每个跨工具套餐、每个单工具订阅都能单独选择「重置时间」（下次重置的日期与时刻，默认每月 1 日 00:00）。每月按该日期与时刻重置；例如设为 15 日 10:00，在 1 月 2 日查看时当前周期为 **2026-12-15 10:00 至 2027-01-15 10:00**，到 1 月 15 日 10:00 进入新周期。遇到没有该日期的短月取月末（例如 31 日 → 2 月 28/29 日，时刻保留）。「订阅回本」按各订阅各自的当前周期汇总等效价值并计算回本倍率，面板、`tokenmeter subscriptions`、`/subscriptions` 与 MCP 都显示周期范围与重置时间。用量按小时分桶：整点重置最精确；非整点重置时，重置所在小时整桶归入上一周期（例如 10:30 重置时 10:00–10:59 桶算上一周期，新周期从 11:00 桶开始）。月费按整月计入；预算提醒与「预估费用」卡片的按量/订阅拆分仍按自然日/月或当前所选时间范围，不随扣费周期改变。
+  - 主面板新增「订阅回本」区块：显示各订阅当前周期的总等效价值、月费合计、整体回本倍率、净省或未回本，并按跨工具套餐和单工具订阅逐项显示重置时间、当前周期范围、等效价值（套餐额外列出各工具拆分）。同一笔调用同时被套餐与单工具订阅覆盖时，等效价值只算一次（从单工具回本中扣除套餐已覆盖部分）；但两个配置的月费都会计入，建议不要重复标记同一套餐。若已有工具同时被标记，套餐编辑器会给出提示。
   - 「预估费用」卡片在命中订阅时把副标题拆成「按量 / 订阅」；「按工具」榜给套餐覆盖的工具标「套餐」、单工具订阅标「订阅」，展开工具行可看套餐等效与单工具回本倍率。「设置 → 预算告警排除订阅（工具与套餐）」开启时，预算提醒、菜单栏超预算变红以及 MCP/HTTP 的 `/budget` 都只统计未命中订阅的按量费用。
-  - CLI：`tokenmeter subscriptions [--json]` 查看各订阅当前扣费周期的回本（`--json` 含 `cycleStartDay` 与周期 `startDay`/`endDay`）；MCP 新增 `tokenmeter_subscriptions`（共 6 个只读工具）；HTTP 新增 `/subscriptions`。
+  - CLI：`tokenmeter subscriptions [--json]` 查看各订阅当前扣费周期的回本（`--json` 的 `cycle` 含 `anchorDay`、`resetHour`、`resetMinute`、`startDay`/`endDay`/`resetDay`、`startAt`/`endAt`）；MCP 新增 `tokenmeter_subscriptions`（共 6 个只读工具）；HTTP 新增 `/subscriptions`。
 - **AI 复盘与问数**：点击面板标题栏的 ✨ 按钮，使用本机已登录的 Codex / Claude Code / OpenCode 生成用量复盘，或直接用自然语言提问（如「哪个项目最费？」「缓存命中怎么样？」）。只发送汇总数字、额度提示和最多 12 条会话短标题（前 30 字，可在设置关闭），不发送完整对话，也不保存分析结果；工具选择在「设置 → AI 复盘与问数」。CLI 可用 `tokenmeter review` / `tokenmeter ask "问题" [--ai-provider codex|claude|opencode|auto]`。
 - **给其他 Agent 的自监控接口**：
   - `tokenmeter mcp`：MCP stdio server，提供 `tokenmeter_usage`、`tokenmeter_live`、`tokenmeter_quota`、`tokenmeter_budget`、`tokenmeter_status`、`tokenmeter_subscriptions` 六个只读工具，让 Codex、Claude Code 等 Agent 在启动重任务前查询额度/预算/用量/订阅回本，或在任务中了解当前燃烧情况。Codex 配置示例（`~/.codex/config.toml`，请用绝对路径）：
@@ -74,7 +74,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
   - 示例：`tokenmeter import cursor-usage.csv --tool Cursor`；归一化后的 CSV 位于导入目录，也可直接放入该目录由「导入用量」来源扫描（每行计 1 次请求）。
 - **实时 Agent 指挥台**：面板新增「实时指挥台」区块，展示运行中工具（今日用量/费用/最后活动）、活跃与近期会话（项目/工具/模型、用量费用、短标题、最后写入时间，可在 Finder 中显示日志）以及异常提示（运行中但长时间无新日志、单会话消耗过高、缓存命中率偏低、长任务）。CLI 用 `tokenmeter live [--json]` 查看同一份数据。
 - **CLI** 支持 `report`、`top`、`insights`、`sessions`、`subscriptions`、`quota`、`live`、`review`、`ask`、`serve`、`mcp`、`import`、`export`、`watch`、`verify`、`sources`、`activity`。完整参数见 `tokenmeter --help`。
-  - `tokenmeter subscriptions [--json]` 查看跨工具套餐与单工具订阅在当前各自扣费周期的等效价值、月费、回本倍率、周期范围及按工具拆分。
+  - `tokenmeter subscriptions [--json]` 查看跨工具套餐与单工具订阅在当前各自扣费周期（重置日期+时刻）的等效价值、月费、回本倍率、周期范围及按工具拆分。
   - `tokenmeter quota [--json]` 查看 Codex、Antigravity、OpenCode Go、Claude Code 和 Copilot CLI 的订阅额度与重置时间。独立 CLI 用户也可把 `tokenmeter claude-statusline` 设为 Claude Code 状态栏命令，建议使用可执行文件的绝对路径。
   - `tokenmeter insights -r 7d --project my-app --json` 查看指定项目的费用变化和缓存净节省。
   - `tokenmeter sessions -r month --tool Codex --by-tokens -n 5` 按用量列出前五个会话。省略 `--by-tokens` 时按费用排列。

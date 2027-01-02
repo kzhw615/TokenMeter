@@ -1,25 +1,58 @@
 import Foundation
 
+/// 每月重置锚点：重置日（1...31，短月取月末）+ 时:分（本地时区）。
+public struct SubscriptionResetAnchor: Codable, Equatable, Hashable, Sendable {
+    public var day: Int
+    public var hour: Int
+    public var minute: Int
+
+    public init(day: Int = 1, hour: Int = 0, minute: Int = 0) {
+        self.day = min(31, max(1, day))
+        self.hour = min(23, max(0, hour))
+        self.minute = min(59, max(0, minute))
+    }
+
+    public static let naturalMonth = SubscriptionResetAnchor(day: 1, hour: 0, minute: 0)
+
+    public var timeText: String { String(format: "%02d:%02d", hour, minute) }
+
+    /// 把 DatePicker 选中的日期转换为按月的重置锚点（只保留日/时/分）。
+    public static func from(_ date: Date, calendar: Calendar = .current) -> SubscriptionResetAnchor {
+        let c = calendar.dateComponents([.day, .hour, .minute], from: date)
+        return SubscriptionResetAnchor(day: c.day ?? 1, hour: c.hour ?? 0, minute: c.minute ?? 0)
+    }
+}
+
 /// 跨工具订阅套餐：按 provider（如 opencode-go）归集所有工具的调用，而不是按工具名整体估算。
 public struct SubscriptionPlan: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String
     public var name: String
     public var provider: String
-    /// 每月扣费周期起始日（1...31，默认 1 = 自然月；当月没有该日期时取月末）。
+    /// 每月重置日（1...31，默认 1 = 自然月；当月没有该日期时取月末）。
     public var cycleStartDay: Int
+    /// 每月重置时刻（本地时区，默认 00:00）。
+    public var resetHour: Int
+    public var resetMinute: Int
     public var monthlyFee: Double
 
     public init(id: String = UUID().uuidString, name: String, provider: String,
-                monthlyFee: Double, cycleStartDay: Int = 1) {
+                monthlyFee: Double, cycleStartDay: Int = 1,
+                resetHour: Int = 0, resetMinute: Int = 0) {
         self.id = id
         self.name = name
         self.provider = provider
         self.cycleStartDay = min(31, max(1, cycleStartDay))
+        self.resetHour = min(23, max(0, resetHour))
+        self.resetMinute = min(59, max(0, resetMinute))
         self.monthlyFee = monthlyFee
     }
 
+    public var resetAnchor: SubscriptionResetAnchor {
+        SubscriptionResetAnchor(day: cycleStartDay, hour: resetHour, minute: resetMinute)
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, name, provider, monthlyFee, cycleStartDay
+        case id, name, provider, monthlyFee, cycleStartDay, resetHour, resetMinute
     }
 
     public init(from decoder: Decoder) throws {
@@ -30,6 +63,8 @@ public struct SubscriptionPlan: Codable, Equatable, Hashable, Identifiable, Send
         monthlyFee = try c.decode(Double.self, forKey: .monthlyFee)
         // 0.22.39 及更早保存的套餐没有 cycleStartDay，按自然月 1 日迁移。
         cycleStartDay = min(31, max(1, try c.decodeIfPresent(Int.self, forKey: .cycleStartDay) ?? 1))
+        resetHour = min(23, max(0, try c.decodeIfPresent(Int.self, forKey: .resetHour) ?? 0))
+        resetMinute = min(59, max(0, try c.decodeIfPresent(Int.self, forKey: .resetMinute) ?? 0))
     }
 }
 
@@ -40,6 +75,7 @@ public enum SubscriptionPlanProblem: Equatable, Sendable {
     case invalidProvider
     case invalidFee
     case invalidCycleDay
+    case invalidResetTime
     /// 与前面第 N 条（0 起）套餐的 provider 重复。
     case duplicateProvider(Int)
 }
@@ -81,6 +117,8 @@ public enum SubscriptionPlans {
                 issues[index] = .invalidFee
             } else if !(1...31).contains(plan.cycleStartDay) {
                 issues[index] = .invalidCycleDay
+            } else if !(0...23).contains(plan.resetHour) || !(0...59).contains(plan.resetMinute) {
+                issues[index] = .invalidResetTime
             }
         }
         return issues
@@ -99,7 +137,9 @@ public enum SubscriptionPlans {
                 name: plan.name.trimmingCharacters(in: .whitespacesAndNewlines),
                 provider: provider,
                 monthlyFee: plan.monthlyFee,
-                cycleStartDay: plan.cycleStartDay))
+                cycleStartDay: plan.cycleStartDay,
+                resetHour: plan.resetHour,
+                resetMinute: plan.resetMinute))
         }
         return out
     }
@@ -143,13 +183,17 @@ public enum SubscriptionPlans {
            let decoded = try? JSONDecoder().decode([String: Double].self, from: data) {
             fees = decoded
         }
-        var cycles: [String: Int] = [:]
-        if let data = defaults.data(forKey: "subscriptionCycleStartDays"),
-           let decoded = try? JSONDecoder().decode([String: Int].self, from: data) {
-            cycles = decoded.mapValues { min(31, max(1, $0)) }
+        // 0.22.43 起使用 subscriptionResetTimes（日/时/分）；向后兼容 0.22.42 的 subscriptionCycleStartDays。
+        var anchors: [String: SubscriptionResetAnchor] = [:]
+        if let data = defaults.data(forKey: "subscriptionResetTimes"),
+           let decoded = try? JSONDecoder().decode([String: SubscriptionResetAnchor].self, from: data) {
+            anchors = decoded
+        } else if let data = defaults.data(forKey: "subscriptionCycleStartDays"),
+                  let decoded = try? JSONDecoder().decode([String: Int].self, from: data) {
+            anchors = decoded.mapValues { SubscriptionResetAnchor(day: $0) }
         }
         return SubscriptionConfiguration(plans: plans, subscribedTools: tools,
-                                         toolFees: fees, toolCycleStartDays: cycles)
+                                         toolFees: fees, toolResetAnchors: anchors)
     }
 }
 
@@ -157,14 +201,15 @@ public struct SubscriptionConfiguration: Equatable, Sendable {
     public var plans: [SubscriptionPlan]
     public var subscribedTools: Set<String>
     public var toolFees: [String: Double]
-    public var toolCycleStartDays: [String: Int]
+    public var toolResetAnchors: [String: SubscriptionResetAnchor]
 
     public init(plans: [SubscriptionPlan] = [], subscribedTools: Set<String> = [],
-                toolFees: [String: Double] = [:], toolCycleStartDays: [String: Int] = [:]) {
+                toolFees: [String: Double] = [:],
+                toolResetAnchors: [String: SubscriptionResetAnchor] = [:]) {
         self.plans = plans
         self.subscribedTools = subscribedTools
         self.toolFees = toolFees
-        self.toolCycleStartDays = toolCycleStartDays
+        self.toolResetAnchors = toolResetAnchors
     }
 
     public var isEmpty: Bool { plans.isEmpty && subscribedTools.isEmpty }
@@ -172,26 +217,50 @@ public struct SubscriptionConfiguration: Equatable, Sendable {
 
 // MARK: - 回本与费用归集
 
-/// 当前扣费周期：每月 `anchorDay` 日开始新周期，到下次起始日前一天结束；
+/// 当前扣费周期 `[startAt, endAt)`：每月按 `anchorDay` + `resetHour:resetMinute` 重置；
 /// 当月没有该日期时取月末（例如 31 日 → 2 月 28/29 日）。
 public struct SubscriptionCycle: Codable, Equatable, Sendable {
     public var anchorDay: Int
+    public var resetHour: Int
+    public var resetMinute: Int
+    /// 周期开始（上次重置时刻）所在的本地日期。
     public var startDay: String
+    /// 本周期包含的最后一个本地日期（按小时桶归属；重置当天若不到整点仍包含当天）。
     public var endDay: String
+    /// 下次重置时刻（`endAt`）所在的本地日期。
+    public var resetDay: String
+    public var startAt: Date
+    public var endAt: Date
 
-    public init(anchorDay: Int, startDay: String, endDay: String) {
+    public init(anchorDay: Int, resetHour: Int = 0, resetMinute: Int = 0,
+                startDay: String, endDay: String, resetDay: String,
+                startAt: Date, endAt: Date) {
         self.anchorDay = min(31, max(1, anchorDay))
+        self.resetHour = min(23, max(0, resetHour))
+        self.resetMinute = min(59, max(0, resetMinute))
         self.startDay = startDay
         self.endDay = endDay
+        self.resetDay = resetDay
+        self.startAt = startAt
+        self.endAt = endAt
     }
 
-    /// 展示用短范围：同年 `12/15–01/14`；跨年 `2026/12/15–2027/01/14`。
+    public var hasTimeOfDay: Bool { resetHour != 0 || resetMinute != 0 }
+    public var timeText: String { String(format: "%02d:%02d", resetHour, resetMinute) }
+
+    /// 展示用短范围：
+    /// - 00:00 重置按自然日：同年 `12/15–01/14`，跨年 `2026/12/15–2027/01/14`；
+    /// - 非整点重置显示重置时刻：`12/15 10:00–01/15 10:00`（跨年带年份）。
     public var rangeLabel: String {
         let s = startDay.split(separator: "-")
-        let e = endDay.split(separator: "-")
+        let e = (hasTimeOfDay ? resetDay : endDay).split(separator: "-")
         guard s.count == 3, e.count == 3 else { return "\(startDay) ~ \(endDay)" }
-        if s[0] == e[0] { return "\(s[1])/\(s[2])–\(e[1])/\(e[2])" }
-        return "\(s[0])/\(s[1])/\(s[2])–\(e[0])/\(e[1])/\(e[2])"
+        let startText = hasTimeOfDay ? "\(s[1])/\(s[2]) \(timeText)" : "\(s[1])/\(s[2])"
+        let endText = hasTimeOfDay ? "\(e[1])/\(e[2]) \(timeText)" : "\(e[1])/\(e[2])"
+        if s[0] == e[0] { return "\(startText)–\(endText)" }
+        let startYear = hasTimeOfDay ? "\(s[0])/\(s[1])/\(s[2]) \(timeText)" : "\(s[0])/\(s[1])/\(s[2])"
+        let endYear = hasTimeOfDay ? "\(e[0])/\(e[1])/\(e[2]) \(timeText)" : "\(e[0])/\(e[1])/\(e[2])"
+        return "\(startYear)–\(endYear)"
     }
 }
 
@@ -324,53 +393,64 @@ public struct SubscriptionCoverage: Codable, Equatable, Sendable {
 }
 
 public enum SubscriptionAccounting {
-    /// 当前扣费周期。`anchorDay` 1...31；当月没有该日期时取月末。
-    /// 今天在起始日之前时归入上个月开始的周期（如 2 日 + 起始日 15 日 → 上月 15 日至本月 14 日）。
-    public static func currentCycle(anchorDay rawAnchor: Int, now: Date = Date(),
+    /// 当前扣费周期 `[startAt, endAt)`：每月按重置日（1...31，短月取月末）与重置时刻（时:分）
+    /// 计算。今天在本次重置时刻之前时归入上个月开始（结束于本次重置）的周期；到达重置时刻即进入新周期。
+    public static func currentCycle(anchor: SubscriptionResetAnchor, now: Date = Date(),
                                     calendar: Calendar = .current) -> SubscriptionCycle {
-        let anchor = min(31, max(1, rawAnchor))
-        let today = calendar.startOfDay(for: now)
+        let anchor = SubscriptionResetAnchor(day: anchor.day, hour: anchor.hour, minute: anchor.minute)
         func anchorDate(year: Int, month: Int) -> Date {
-            let first = calendar.date(from: DateComponents(year: year, month: month, day: 1)) ?? today
-            let monthStart = calendar.startOfDay(for: first)
-            let days = calendar.range(of: .day, in: .month, for: monthStart)?.count ?? 28
-            let day = min(anchor, days)
-            return calendar.date(byAdding: .day, value: day - 1, to: monthStart) ?? monthStart
+            let first = calendar.date(from: DateComponents(year: year, month: month, day: 1)) ?? now
+            let days = calendar.range(of: .day, in: .month, for: first)?.count ?? 28
+            let day = min(anchor.day, days)
+            let dayStart = calendar.startOfDay(for: calendar.date(byAdding: .day, value: day - 1, to: first) ?? first)
+            let minuteOffset = anchor.hour * 60 + anchor.minute
+            return calendar.date(byAdding: .minute, value: minuteOffset, to: dayStart) ?? dayStart
         }
-        func monthStart(offset: Int) -> Date {
-            let comps = calendar.dateComponents([.year, .month], from: today)
-            let first = calendar.date(from: comps) ?? today
-            let shifted = calendar.date(byAdding: .month, value: offset, to: first) ?? first
-            return calendar.startOfDay(for: shifted)
+        func monthFirst(offset: Int) -> Date {
+            let comps = calendar.dateComponents([.year, .month], from: now)
+            let first = calendar.date(from: comps) ?? now
+            return calendar.startOfDay(for: calendar.date(byAdding: .month, value: offset, to: first) ?? first)
         }
-        let y = calendar.component(.year, from: today)
-        let m = calendar.component(.month, from: today)
+        let y = calendar.component(.year, from: now)
+        let m = calendar.component(.month, from: now)
         let thisStart = anchorDate(year: y, month: m)
         let start: Date
-        let nextStart: Date
-        if thisStart <= today {
-            start = thisStart
-            let nextMonth = monthStart(offset: 1)
-            nextStart = anchorDate(year: calendar.component(.year, from: nextMonth),
-                                   month: calendar.component(.month, from: nextMonth))
+        let end: Date
+        if thisStart > now {
+            let prev = monthFirst(offset: -1)
+            start = anchorDate(year: calendar.component(.year, from: prev),
+                               month: calendar.component(.month, from: prev))
+            end = thisStart
         } else {
-            let prevMonth = monthStart(offset: -1)
-            start = anchorDate(year: calendar.component(.year, from: prevMonth),
-                               month: calendar.component(.month, from: prevMonth))
-            nextStart = thisStart
+            start = thisStart
+            let next = monthFirst(offset: 1)
+            end = anchorDate(year: calendar.component(.year, from: next),
+                             month: calendar.component(.month, from: next))
         }
-        let end = calendar.date(byAdding: .day, value: -1, to: nextStart) ?? start
-        return SubscriptionCycle(anchorDay: anchor,
-                                 startDay: DayKey.key(for: start, calendar: calendar),
-                                 endDay: DayKey.key(for: end, calendar: calendar))
+        let startDay = DayKey.key(for: start, calendar: calendar)
+        let resetDay = DayKey.key(for: end, calendar: calendar)
+        // 最后包含的本地日期：重置时刻前 1 秒所在日期（00:00 重置 → 前一天；10:00 重置 → 当天）。
+        let lastIncluded = max(start, end.addingTimeInterval(-1))
+        let endDay = DayKey.key(for: lastIncluded, calendar: calendar)
+        return SubscriptionCycle(anchorDay: anchor.day, resetHour: anchor.hour, resetMinute: anchor.minute,
+                                 startDay: startDay, endDay: endDay, resetDay: resetDay,
+                                 startAt: start, endAt: end)
     }
 
-    /// 当前扣费周期的回本报表。每个套餐/单工具订阅按自己的 `cycleStartDay`（缺省 1 = 自然月）
-    /// 汇总对应 provider/工具的等效价值；单工具订阅会扣除已被跨工具套餐覆盖的调用，
-    /// 即使两者周期不同也不会重复计等效价值。费用始终按月费计算，`roi = 等效 / 月费`。
+    public static func currentCycle(anchorDay rawAnchor: Int, resetHour: Int = 0, resetMinute: Int = 0,
+                                    now: Date = Date(), calendar: Calendar = .current) -> SubscriptionCycle {
+        currentCycle(anchor: SubscriptionResetAnchor(day: rawAnchor, hour: resetHour, minute: resetMinute),
+                     now: now, calendar: calendar)
+    }
+
+    /// 当前扣费周期的回本报表。每个套餐/单工具订阅按自己的重置日与重置时刻汇总对应 provider/工具的
+    /// 等效价值；单工具订阅会扣除已被跨工具套餐覆盖的调用，即使两者周期不同也不重复计等效价值。
+    /// 分桶是小时粒度：按分桶小时起点归属 `[startAt, endAt)`；重置分钟非 0 时，重置所在小时整桶
+    /// 仍归入上一周期，整点重置最精确。费用始终按月费计算，`roi = 等效 / 月费`。
     public static func report(buckets: [UsageBucket], pricing: PricingTable,
                               plans: [SubscriptionPlan], subscribedTools: Set<String>,
-                              toolFees: [String: Double], toolCycleStartDays: [String: Int] = [:],
+                              toolFees: [String: Double],
+                              toolResetAnchors: [String: SubscriptionResetAnchor] = [:],
                               now: Date = Date(), calendar: Calendar = .current) -> SubscriptionSummary {
         let cleanPlans = SubscriptionPlans.normalized(plans)
         let todayKey = DayKey.key(for: calendar.startOfDay(for: now), calendar: calendar)
@@ -380,6 +460,23 @@ public enum SubscriptionAccounting {
         var costs = [Double](repeating: 0, count: buckets.count)
         for (i, b) in buckets.enumerated() { costs[i] = quotePricing.quote(b).cost }
 
+        // 每条分桶的小时起点（本地时区），用于按重置时刻精确切分周期。
+        var dayCache: [String: Date] = [:]
+        var bucketTimes = [Date](repeating: .distantPast, count: buckets.count)
+        for (i, b) in buckets.enumerated() {
+            let dayStart: Date
+            if let cached = dayCache[b.day] {
+                dayStart = cached
+            } else {
+                let value = DayKey.date(from: b.day, calendar: calendar) ?? .distantPast
+                dayCache[b.day] = value
+                dayStart = value
+            }
+            guard dayStart != .distantPast else { continue }
+            let hour = min(23, max(0, b.hour))
+            bucketTimes[i] = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: dayStart) ?? dayStart
+        }
+
         struct PlanAccumulator {
             var cost = 0.0
             var requests = 0
@@ -388,7 +485,7 @@ public enum SubscriptionAccounting {
         }
         var planAccs = [PlanAccumulator](repeating: PlanAccumulator(), count: cleanPlans.count)
         let planCycles = cleanPlans.map {
-            currentCycle(anchorDay: $0.cycleStartDay, now: now, calendar: calendar)
+            currentCycle(anchor: $0.resetAnchor, now: now, calendar: calendar)
         }
         let planProviders = cleanPlans.map { SubscriptionPlans.normalizeProvider($0.provider) }
         // 记录哪些调用已被自己的跨工具套餐周期覆盖；单工具订阅据此避免重复计等效。
@@ -397,7 +494,8 @@ public enum SubscriptionAccounting {
             let provider = UsageProvider.normalize(b.provider)
             for pi in cleanPlans.indices {
                 guard provider == planProviders[pi],
-                      b.day >= planCycles[pi].startDay, b.day <= planCycles[pi].endDay else { continue }
+                      bucketTimes[i] >= planCycles[pi].startAt,
+                      bucketTimes[i] < planCycles[pi].endAt else { continue }
                 planCovered[i] = true
                 planAccs[pi].cost += costs[i]
                 planAccs[pi].requests += b.requests
@@ -430,16 +528,17 @@ public enum SubscriptionAccounting {
         var toolUsages: [SubscriptionToolUsage] = []
         let usedTools = Set(buckets.filter { $0.day <= todayKey }.map(\.tool))
         for tool in usedTools.union(subscribedTools) where subscribedTools.contains(tool) {
-            let anchor = min(31, max(1, toolCycleStartDays[tool] ?? 1))
+            let anchor = toolResetAnchors[tool] ?? .naturalMonth
             let fee = toolFees[tool] ?? 0
-            let cycle = currentCycle(anchorDay: anchor, now: now, calendar: calendar)
+            let cycle = currentCycle(anchor: anchor, now: now, calendar: calendar)
             var equivalent = 0.0
             var coveredCost = 0.0
             var requests = 0
             var tokens: Int64 = 0
             var hasBucket = false
             for (i, b) in buckets.enumerated()
-            where b.tool == tool && b.day <= todayKey && b.day >= cycle.startDay && b.day <= cycle.endDay {
+            where b.tool == tool && b.day <= todayKey
+                && bucketTimes[i] >= cycle.startAt && bucketTimes[i] < cycle.endAt {
                 hasBucket = true
                 if planCovered[i] {
                     coveredCost += costs[i]
@@ -451,7 +550,7 @@ public enum SubscriptionAccounting {
             }
             guard hasBucket || fee > 0 else { continue }
             toolUsages.append(SubscriptionToolUsage(
-                tool: tool, cycleStartDay: anchor, cycle: cycle,
+                tool: tool, cycleStartDay: anchor.day, cycle: cycle,
                 monthlyFee: fee, equivalentCost: equivalent, planCoveredCost: coveredCost,
                 roi: fee > 0 ? equivalent / fee : nil, requests: requests, tokens: tokens))
         }

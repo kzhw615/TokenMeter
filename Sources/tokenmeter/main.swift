@@ -560,7 +560,7 @@ case .subscriptions:
         SubscriptionAccounting.report(
             buckets: scanned.buckets, pricing: pricing,
             plans: config.plans, subscribedTools: config.subscribedTools,
-            toolFees: config.toolFees, toolCycleStartDays: config.toolCycleStartDays,
+            toolFees: config.toolFees, toolResetAnchors: config.toolResetAnchors,
             now: reportDate)
     }
     if opts.json { printJSON(report) } else { printSubscriptions(report) }
