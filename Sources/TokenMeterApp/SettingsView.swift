@@ -24,6 +24,7 @@ struct SettingsView: View {
                 aiAnalysisCard
                 subscriptionCard
                 dockSourcesCard
+                projectRulesCard
                 pricingCard
                 sourcesCard
                 healthCard
@@ -456,6 +457,12 @@ struct SettingsView: View {
     }
 
     // MARK: - 价格
+
+    private var projectRulesCard: some View {
+        card(L10n.t("项目归类规则")) {
+            ProjectRulesEditorView()
+        }
+    }
 
     private var pricingCard: some View {
         card(L10n.t("模型价格")) {

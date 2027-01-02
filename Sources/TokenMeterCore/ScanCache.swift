@@ -194,7 +194,7 @@ public struct ScanCache: Codable, Sendable {
     /// 其它真实项目的缓存不受影响（不触发全量重扫）。
     public mutating func dropEntriesAffectedByProjectRules() {
         let affected = entries.filter { _, e in
-            e.buckets.contains { $0.projectFromRule || ($0.project == "-" && $0.unassigned == .ephemeral) }
+            e.buckets.contains { $0.projectFromRule || $0.project == "-" }
         }.keys
         for path in affected { dropEntry(path: path) }
     }

@@ -86,14 +86,63 @@ final class ProjectPathRulesTests: XCTestCase {
                                      counts: TokenCounts(input: 1), requests: 1, projectFromRule: true)
         let eph = UsageBucket(day: "2026-12-30", tool: "DSH", model: "m", project: "-",
                               counts: TokenCounts(input: 1), requests: 1, unassigned: .ephemeral)
+        let home = UsageBucket(day: "2026-12-30", tool: "DSH", model: "m", project: "-",
+                               counts: TokenCounts(input: 1), requests: 1, unassigned: .home)
         let normal = UsageBucket(day: "2026-12-30", tool: "DSH", model: "m", project: "GEO",
                                  counts: TokenCounts(input: 1), requests: 1)
         cache.put(.init(size: 1, mtime: 1, buckets: [ruleBucket]), for: "/a")
         cache.put(.init(size: 1, mtime: 1, buckets: [eph]), for: "/b")
+        cache.put(.init(size: 1, mtime: 1, buckets: [home]), for: "/d")
         cache.put(.init(size: 1, mtime: 1, buckets: [normal]), for: "/c")
         cache.dropEntriesAffectedByProjectRules()
         XCTAssertNil(cache.entries["/a"])
         XCTAssertNil(cache.entries["/b"])
+        XCTAssertNil(cache.entries["/d"])
         XCTAssertNotNil(cache.entries["/c"])
+    }
+
+    func testEditorProblemsFindInvalidAndDuplicatePrefixes() {
+        let rules = [
+            ProjectPathRule(prefix: " /tmp/work- ", project: " 工作 "),
+            ProjectPathRule(prefix: "", project: "P"),
+            ProjectPathRule(prefix: "relative/path", project: "P"),
+            ProjectPathRule(prefix: "/tmp/ok", project: ""),
+            ProjectPathRule(prefix: "/tmp/ok2", project: "-"),
+            ProjectPathRule(prefix: "/tmp/work-", project: "别的项目"),
+        ]
+        let issues = ProjectPathRules.problems(in: rules)
+        XCTAssertNil(issues[0])
+        XCTAssertEqual(issues[1], .emptyPrefix)
+        XCTAssertEqual(issues[2], .nonAbsolutePrefix)
+        XCTAssertEqual(issues[3], .emptyProject)
+        XCTAssertEqual(issues[4], .reservedProject)
+        XCTAssertEqual(issues[5], .duplicatePrefix(0))
+        XCTAssertTrue(ProjectPathRules.problems(in: []).isEmpty)
+        XCTAssertTrue(ProjectPathRules.problems(in: [ProjectPathRule(prefix: "/tmp/a", project: "A")]).isEmpty)
+    }
+
+    func testEncodeAndWriteRoundTripInTemporaryDirectory() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("rules-test-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("nested/project-rules.json")
+        let dirty = [
+            ProjectPathRule(prefix: " /private/tmp/ledger- ", project: " 记账 "),
+            ProjectPathRule(prefix: "relative/x", project: "Bad"),
+            ProjectPathRule(prefix: "/private/tmp/ledger-", project: "重复"),
+            ProjectPathRule(prefix: "/tmp/ok", project: "Good"),
+        ]
+        let written = try XCTUnwrap(ProjectPathRules.write(dirty, to: url))
+        XCTAssertEqual(written, [
+            ProjectPathRule(prefix: "/private/tmp/ledger-", project: "记账"),
+            ProjectPathRule(prefix: "/tmp/ok", project: "Good"),
+        ])
+        let data = try Data(contentsOf: url)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["version"] as? Int, 1)
+        XCTAssertEqual(ProjectPathRules.parse(data), written)
+        XCTAssertEqual(ProjectPathRules.parse(ProjectPathRules.encode(dirty)!), written)
+        XCTAssertEqual(ProjectPathRules.match(path: "/tmp/ok/sub/dir", rules: written)?.project, "Good")
+        XCTAssertEqual(ProjectPathRules.match(path: "/tmp/ok/sub/dir", rules: written)?.prefix, "/tmp/ok")
     }
 }
