@@ -137,8 +137,6 @@ final class SideDockController: ObservableObject {
 
     private var panel: DockPanel?
     private var glassBackdrop: DockBackdropView? { panel?.contentView as? DockBackdropView }
-    private var detail: NSWindow?
-    private let detailDelegate = DetailWindowDelegate()
     private var screenObserver: NSObjectProtocol?
     private var moveObserver: NSObjectProtocol?
     private var mouseUpLocal: Any?
@@ -337,55 +335,11 @@ final class SideDockController: ObservableObject {
         UserDefaults.standard.set(originY, forKey: "dockY")
     }
 
-    func showDetail(model: AppModel) {
-        if detail == nil {
-            let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 430, height: 560),
-                styleMask: [.titled, .closable, .miniaturizable],
-                backing: .buffered, defer: false)
-            win.title = "TokenMeter"
-            win.contentView = NSHostingView(rootView:
-                PanelView()
-                    .environmentObject(model)
-                    .environmentObject(AppActions.shared)
-                    .background(.regularMaterial))
-            win.isReleasedWhenClosed = false
-            // 关闭时把视图树摘掉：NSHostingView 订阅 @EnvironmentObject model，
-            // 留着就会在窗口关着的时候继续跟着每个 @Published（扫描进度 0.3s 一次）
-            // 重算整棵 PanelView。与 StatusBarController.hidePanel 同一个道理，
-            // 下次 showDetail 会重建。
-            win.delegate = detailDelegate
-            detail = win
-        }
-        if detail?.contentView == nil {
-            detail?.contentView = NSHostingView(rootView:
-                PanelView()
-                    .environmentObject(model)
-                    .environmentObject(AppActions.shared)
-                    .background(.regularMaterial))
-        }
-        detailDelegate.model = model
-        detail?.center()
-        detail?.makeKeyAndOrderFront(nil)
-        model.detailOpen = detail?.isMiniaturized == false
-        NSApp.activate(ignoringOtherApps: true)
-        model.quota.refreshIfStale()
-    }
-}
-
-/// 详情窗口关闭时释放 SwiftUI 视图树（窗口本身保留，下次打开始终复用）
-@MainActor
-private final class DetailWindowDelegate: NSObject, NSWindowDelegate {
-    weak var model: AppModel?
-
-    func windowDidMiniaturize(_ notification: Notification) { model?.detailOpen = false }
-    func windowDidDeminiaturize(_ notification: Notification) { model?.detailOpen = true }
-
-    func windowWillClose(_ notification: Notification) {
-        guard let win = notification.object as? NSWindow else { return }
-        model?.detailOpen = false
-        win.contentView = nil
-        malloc_zone_pressure_relief(nil, 0)
+    /// 打开唯一的 TokenMeter 面板。
+    /// 以前悬浮坞会自己创建一个带标题栏的 NSWindow，与状态栏图标打开的面板互不相通；
+    /// 先点状态栏再点悬浮坞就会同时出现两个重叠窗口。现在统一复用状态栏控制器的面板。
+    func openPanel() {
+        AppActions.shared.openPanel()
     }
 }
 
@@ -664,13 +618,13 @@ struct SideDockView: View {
         }
         lastRowTapName = name
         lastRowTapAt = now
-        controller.showDetail(model: model)
+        controller.openPanel()
     }
 
     /// 坞空白处右键：坞自己的设置项（位置 / 材质 / 回位）+ 隐藏 + 通用操作
     @ViewBuilder
     private var dockMenu: some View {
-        Button(L10n.t("打开面板")) { controller.showDetail(model: model) }
+        Button(L10n.t("打开面板")) { controller.openPanel() }
         Divider()
         Toggle(isOn: Binding(get: { controller.side == "left" },
                              set: { if $0 { model.sideDock = "left" } })) {
@@ -898,7 +852,7 @@ struct SideDockView: View {
         .contextMenu { dockMenu }
         .gesture(dragGesture)
         .onTapGesture(count: 2) { controller.resetPosition(mode: model.sideDock == "left" ? "left" : "right") }
-        .onTapGesture { controller.showDetail(model: model) }
+        .onTapGesture { controller.openPanel() }
     }
 }
 #endif

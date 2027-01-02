@@ -64,7 +64,8 @@ final class AppModel: ObservableObject {
     /// 当前正在扫描的数据源（骨架屏展示用）
     @Published var scanLabel: String = ""
     private var scanProgress: ScanProgress?
-    /// 悬浮坞的独立详情窗口与菜单栏面板都能显示进度，坞图标本身不显示。
+    /// 面板（菜单栏或悬浮坞打开的是同一个窗口）能显示进度，坞图标本身不显示。
+    /// detailOpen 保留给既有进度测试与旧状态调用。
     var detailOpen = false {
         didSet {
             if scanning && detailOpen != oldValue { updateScanProgressTimer() }
