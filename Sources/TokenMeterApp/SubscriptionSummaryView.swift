@@ -47,15 +47,6 @@ struct SubscriptionSummaryView: View {
                         sectionLabel(L10n.t("单工具订阅"))
                         ForEach(report.tools) { tool in toolRow(tool) }
                     }
-                    if model.excludeSubscriptionFromBudget {
-                        Text(L10n.t("预算告警已排除订阅用量"))
-                            .font(.system(size: 9))
-                            .foregroundStyle(.tertiary)
-                    }
-                    Text(L10n.t("各订阅按各自扣费周期统计；费用卡与预算仍按当前范围/自然月"))
-                        .font(.system(size: 9))
-                        .foregroundStyle(.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(10)
