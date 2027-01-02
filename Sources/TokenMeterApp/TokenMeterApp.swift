@@ -486,6 +486,14 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    /// AI 复盘/问数使用的本机 CLI：auto / codex / claude / opencode
+    @Published var aiProviderPreference: String = UserDefaults.standard.string(forKey: "aiProviderPreference") ?? "auto" {
+        didSet { UserDefaults.standard.set(aiProviderPreference, forKey: "aiProviderPreference") }
+    }
+    /// 是否把会话短标题（前 30 字）放进 AI 分析上下文；关闭后只发送汇总数字。
+    @Published var aiIncludeSessionTitles: Bool = UserDefaults.standard.object(forKey: "aiIncludeSessionTitles") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(aiIncludeSessionTitles, forKey: "aiIncludeSessionTitles") }
+    }
 
     init(startServices: Bool = true) {
         self.startServices = startServices

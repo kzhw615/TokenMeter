@@ -6,6 +6,8 @@ struct Selection {
     var project: String?
     var deep = false
     var byCost = true
+    var aiProvider: String?
+    var question: String?
 }
 
 func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bool, noCache: Bool,
@@ -112,6 +114,12 @@ func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bo
             if a == "--tool" { selection.tool = args[i] } else { selection.project = args[i] }
         case "--no-cache": noCache = true
         case "--exclude-cache": excludeCache = true
+        case "--ai-provider":
+            i += 1
+            guard i < args.count, ["auto", "codex", "claude", "opencode"].contains(args[i]) else {
+                invalid("--ai-provider 需要 auto|codex|claude|opencode")
+            }
+            selection.aiProvider = args[i]
         case "--help", "-h", "help":
             command = "help"
         case "--out", "-o":
@@ -134,7 +142,13 @@ func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bo
         i += 1
     }
     if command != "help", let first = positional.first { command = first }
-    if command != "debug-dsh", positional.count > 1 { invalid("多余的参数 \(positional[1])") }
+    if command == "ask" {
+        if positional.count > 1 {
+            selection.question = positional.dropFirst().joined(separator: " ")
+        }
+    } else if command != "debug-dsh", positional.count > 1 {
+        invalid("多余的参数 \(positional[1])")
+    }
     return (command, range, json, noCache, excludeCache, out, limit, interval, selection)
 }
 
@@ -207,6 +221,8 @@ if opts.command == "help" {
       tokenmeter insights [-r R] [-n N]       费用增减归因与缓存净节省
       tokenmeter sessions [-r R] [-n N]       可识别的会话排行，默认按费用
       tokenmeter quota [--json]               订阅额度：Codex / Antigravity / OpenCode Go / Claude Code / Copilot CLI
+      tokenmeter review [-r R] [--ai-provider P]  AI 用量复盘（调用本机 Codex / Claude / OpenCode）
+      tokenmeter ask "问题" [-r R] [--ai-provider P]  用自然语言询问本机用量
       tokenmeter claude-statusline            仅接收 Claude Code 状态栏传入的额度数据
       tokenmeter export [--out 文件.csv]      导出明细 CSV（默认输出到 stdout）
       tokenmeter watch [--interval 秒]        实时刷新（Ctrl-C 退出）
@@ -222,6 +238,7 @@ if opts.command == "help" {
           --exclude-cache 用不含缓存口径
           --tool NAME     仅看此工具（报表、导出、排行、分析与 watch）
           --project NAME  仅看此项目，未归属用 -
+          --ai-provider P AI 分析工具：auto|codex|claude|opencode（默认 auto）
           --by-tokens     会话按所选口径的 token 数排名
           --no-cache      忽略扫描缓存（强制全量重扫）
           --timing        打印各阶段耗时
@@ -305,7 +322,7 @@ default:
 
 // 只有这些命令需要扫描。拼错命令时直接报告错误，避免读取日志和写入缓存。
 enum ScanCommand: String {
-    case report, top, insights, sessions, verify, export, sources
+    case report, top, insights, sessions, verify, export, sources, review, ask
 }
 guard let scanCommand = ScanCommand(rawValue: opts.command) else {
     FileHandle.standardError.write(Data("无法识别命令 \(opts.command)，请查看 tokenmeter --help\n".utf8))
@@ -345,6 +362,64 @@ if !readFailures.isEmpty && !["verify", "sources"].contains(opts.command) {
 }
 
 switch scanCommand {
+case .review, .ask:
+#if os(macOS)
+    let isAsk = scanCommand == .ask
+    let question = isAsk ? (opts.selection.question ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    if isAsk, question?.isEmpty != false {
+        FileHandle.standardError.write(Data("用法：tokenmeter ask \"你的问题\"\n".utf8))
+        exit(2)
+    }
+    let summary = reportSummary(series: true)
+    let insights = UsageInsights(buckets: selected, pricing: pricing, range: opts.range, scope: scope,
+                                 now: reportDate, limit: 10)
+    let index = SessionIndex(cache: cache)
+    let ranking = SessionRanking(index: index, buckets: selected, pricing: pricing, range: opts.range,
+                                 scope: scope, now: reportDate, byCost: true, limit: 12)
+    let briefs = ranking.sessions.map { row in
+        AISessionBrief(tool: row.tool, project: row.projects.first ?? "-", models: row.models,
+                       tokens: row.usage.tokens, cost: row.usage.cost,
+                       requests: row.usage.requests, title: nil)
+    }
+    var scopeParts: [String] = []
+    if let t = scope.tool { scopeParts.append("工具=\(t)") }
+    if let p = scope.project { scopeParts.append("项目=\(p)") }
+    let scopeNote = scopeParts.isEmpty ? nil : "筛选：" + scopeParts.joined(separator: "，")
+    let digest = AIUsageDigestBuilder.build(
+        summary: summary, includeCache: scope.includeCache, insights: insights,
+        scopeNote: scopeNote, sessions: briefs,
+        notes: [], english: Fmt.english, now: reportDate)
+    let rendered = digest.render(english: Fmt.english)
+    let prompt: String
+    if let question {
+        prompt = AIUsagePrompts.askPrompt(question: question, digest: rendered, english: Fmt.english)
+    } else {
+        prompt = AIUsagePrompts.reviewPrompt(digest: rendered, english: Fmt.english)
+    }
+    do {
+        let provider = try AIClient.resolveProvider(preference: opts.selection.aiProvider)
+        if !opts.json {
+            FileHandle.standardError.write(Data("AI 分析 · \(provider.displayName) · 上下文 \(rendered.count) 字\n".utf8))
+        }
+        let answer = try AIClient.run(provider: provider, prompt: prompt)
+        if opts.json {
+            struct AIAnswerJSON: Codable {
+                let provider: String
+                let question: String?
+                let answer: String
+            }
+            printJSON(AIAnswerJSON(provider: provider.rawValue, question: question, answer: answer))
+        } else {
+            print(answer)
+        }
+    } catch {
+        FileHandle.standardError.write(Data("AI 分析失败：\(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+#else
+    FileHandle.standardError.write(Data("AI 分析仅支持 macOS\n".utf8))
+    exit(2)
+#endif
 case .insights:
     let result = UsageInsights(buckets: selected, pricing: pricing, range: opts.range, scope: scope,
                                now: reportDate, limit: opts.limit)

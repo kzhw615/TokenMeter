@@ -398,6 +398,9 @@ public enum ActivityDetector {
                 || lowerPath.contains("/claude/versions/")
             let maybeNode = base.contains("node") || base.contains("codebuddy") || base.contains("bun")
             guard maybeAgy || maybeOmp || maybeCodex || maybeOpenCode || maybeClaude || maybeNode else { continue }
+            // AI 复盘/问数会拉起本机的 codex / claude / opencode 子进程；那是 TokenMeter
+            // 自己在分析用量，不是用户发起的任务，不能点亮对应工具的运行中状态。
+            if isTokenMeterOwnedProcess(pid) { continue }
 
             let arguments = processArguments(pid: pid)
             let argvBase = arguments.first.map { ($0 as NSString).lastPathComponent.lowercased() } ?? ""
@@ -429,6 +432,34 @@ public enum ActivityDetector {
         #else
         return CLIProcessState()
         #endif
+    }
+
+    /// 当前进程的祖先里是否有 TokenMeter App 或 CLI 本体。
+    static func isTokenMeterOwnedProcess(_ pid: pid_t) -> Bool {
+        var current = pid
+        for _ in 0..<8 {
+            guard let parent = parentPID(of: current), parent > 1 else { return false }
+            if let path = executablePath(of: parent) {
+                let base = (path as NSString).lastPathComponent.lowercased()
+                if base == "tokenmeter" { return true }
+            }
+            current = parent
+        }
+        return false
+    }
+
+    private static func parentPID(of pid: pid_t) -> pid_t? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let result = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard result == size else { return nil }
+        return pid_t(info.pbi_ppid)
+    }
+
+    private static func executablePath(of pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        return length > 0 ? String(cString: buffer) : nil
     }
 
     /// Antigravity CLI 非交互任务：`-p` / `--print` / `--prompt`。

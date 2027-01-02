@@ -18,6 +18,7 @@ struct PanelView: View {
     @State private var detailRequest: DetailRequest?
     @State private var quotaSelection = PanelQuotaSelection.load()
     @State private var showingMoreQuotas = false
+    @State private var showingAIReview = false
 
     private func openDetail(_ tab: DetailTab) {
         guard let snapshot = ReportSnapshot(model: model, range: model.range, tool: filterTool, project: filterProject) else { return }
@@ -337,6 +338,19 @@ struct PanelView: View {
                 }
                 .buttonStyle(.borderless)
                 .help(L10n.t("新版本 v") + v + L10n.t("可用，点击一键更新"))
+            }
+            Button {
+                showingAIReview.toggle()
+            } label: {
+                Image(systemName: "sparkles")
+                    .font(.callout)
+                    .foregroundStyle(model.theme.primary)
+            }
+            .buttonStyle(.borderless)
+            .help(L10n.t("AI 复盘与问数"))
+            .popover(isPresented: $showingAIReview) {
+                AIReviewView(tool: filterTool, project: filterProject)
+                    .environmentObject(model)
             }
             Text("v\(UpdateKit.currentVersion())")
                 .font(.caption2)

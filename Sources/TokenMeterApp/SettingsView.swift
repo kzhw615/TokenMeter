@@ -21,6 +21,7 @@ struct SettingsView: View {
                 dockCard
                 budgetCard
                 quotaAdvisorCard
+                aiAnalysisCard
                 subscriptionCard
                 dockSourcesCard
                 pricingCard
@@ -252,6 +253,39 @@ struct SettingsView: View {
                 Text(notice).font(.caption2).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    // MARK: - AI 复盘与问数
+
+    private var aiAnalysisCard: some View {
+        let available = AppModel.aiAvailableProviders()
+        return card(L10n.t("AI 复盘与问数")) {
+            row(L10n.t("AI 分析工具")) {
+                Picker(L10n.t("AI 分析工具"), selection: $model.aiProviderPreference) {
+                    Text(L10n.t("自动（推荐）")).tag("auto")
+                    ForEach(AIProvider.allCases, id: \.rawValue) { provider in
+                        Text(provider.displayName).tag(provider.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .labelsHidden()
+                Spacer()
+            }
+            Text(available.isEmpty
+                 ? L10n.t("未检测到可用的本机 AI CLI（需要 codex、claude 或 opencode）")
+                 : L10n.t("已检测到：") + available.map(\.displayName).joined(separator: "、"))
+                .font(.caption2)
+                .foregroundStyle(available.isEmpty ? Color.orange : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle(L10n.t("分析时包含会话短标题（前 30 字）"), isOn: $model.aiIncludeSessionTitles)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.caption)
+            Text(L10n.t("只在点击面板的 ✨ AI 复盘/问数时调用所选 CLI；只发送汇总数字、额度提示和最多 12 条短标题，不发送完整对话，也不保存分析结果。"))
+                .font(.caption2).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
