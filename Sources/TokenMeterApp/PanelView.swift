@@ -771,6 +771,9 @@ struct PanelView: View {
                         let roiText: String? = (isSub && fee > 0)
                             ? (L10n.t("回本") + " \(String(format: "%.1f×", monthVal / fee))")
                             : nil
+                        let planCoveredText = planCovered > 0
+                            ? planCoverageText(planNames: planNames, cost: planCovered, isSub: isSub)
+                            : nil
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 8) {
                                 if let roiText {
@@ -788,10 +791,8 @@ struct PanelView: View {
                                 .font(.caption2)
                                 .foregroundStyle(model.theme.primary)
                             }
-                            if planCovered > 0 {
-                                Text(L10n.t("套餐") + " " + planNames.joined(separator: "、")
-                                     + " · " + L10n.t("等效") + " " + Fmt.cost(planCovered)
-                                     + (isSub ? " · " + L10n.t("已从单工具回本中扣除") : ""))
+                            if let planCoveredText {
+                                Text(planCoveredText)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -809,6 +810,13 @@ struct PanelView: View {
                 }
             }
         }
+    }
+
+    private func planCoverageText(planNames: [String], cost: Double, isSub: Bool) -> String {
+        var text = L10n.t("套餐") + " " + planNames.joined(separator: "、")
+        text += " · " + L10n.t("等效") + " " + Fmt.cost(cost)
+        if isSub { text += " · " + L10n.t("已从单工具回本中扣除") }
+        return text
     }
 
     private func modelsSection(_ s: Summary) -> some View {
