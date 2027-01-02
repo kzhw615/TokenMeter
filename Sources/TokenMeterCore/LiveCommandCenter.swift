@@ -17,7 +17,8 @@ public struct LiveToolSummary: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// 实时指挥台里的一个活跃/近期会话。localPath 只在本机内存中供「在 Finder 显示」使用，不编码进 JSON。
+/// 实时指挥台里的一个活跃/近期会话。
+/// localPath 与 projectDirectory 只在本机内存中供 Finder 按钮使用，不编码进 JSON/导出。
 public struct LiveSessionSummary: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var tool: String
@@ -31,10 +32,13 @@ public struct LiveSessionSummary: Codable, Sendable, Equatable, Identifiable {
     public var startedAt: Date?
     public var isActive: Bool
     public var localPath: String?
+    /// 会话真实项目目录（来自日志里的 cwd；无法确定或目录不存在时为 nil）。
+    public var projectDirectory: String?
 
     public init(id: String, tool: String, project: String, models: [String], title: String?,
                 tokens: Int64, cost: Double, requests: Int, lastActive: Date,
-                startedAt: Date?, isActive: Bool, localPath: String? = nil) {
+                startedAt: Date?, isActive: Bool, localPath: String? = nil,
+                projectDirectory: String? = nil) {
         self.id = id
         self.tool = tool
         self.project = project
@@ -47,6 +51,7 @@ public struct LiveSessionSummary: Codable, Sendable, Equatable, Identifiable {
         self.startedAt = startedAt
         self.isActive = isActive
         self.localPath = localPath
+        self.projectDirectory = projectDirectory
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -189,12 +194,14 @@ public enum LiveCommandCenter {
                                              tool: tool, project: projectForID)
                 ?? (tool + "\u{0}" + c.path)
             let localTitle = titles[c.path].flatMap { $0.isEmpty ? nil : $0 }
+            let projectDirectory = SessionProjectDirectory.resolve(
+                tool: tool, logPath: c.path, project: c.project, startedAt: c.created)
             return LiveSessionSummary(
                 id: SessionIdentity.short(rawKey),
                 tool: tool, project: c.project, models: c.models, title: localTitle,
                 tokens: c.tokens, cost: c.cost, requests: c.requests,
                 lastActive: c.mtime, startedAt: c.created, isActive: c.isActive,
-                localPath: c.path)
+                localPath: c.path, projectDirectory: projectDirectory)
         }
 
         var warnings: [LiveWarning] = []

@@ -312,6 +312,33 @@ public enum Zstd {
         }
     }
 
+    /// 只读取解压结果开头（最多到第一行或 maxBytes），读完即结束 zstd 进程。
+    /// 用于实时会话卡片解析日志首行的 cwd，避免为 30MB+ 会话完整解压。
+    public static func decompressHead(path: String, maxBytes: Int = 512 * 1024) -> Data? {
+        guard maxBytes > 0, let zstd = zstdPath() else { return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: zstd)
+        p.arguments = ["-dc", path]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let fh = out.fileHandleForReading
+        var data = Data()
+        while data.count < maxBytes {
+            let want = min(16 * 1024, maxBytes - data.count)
+            let chunk: Data?
+            do { chunk = try fh.read(upToCount: want) } catch { chunk = nil }
+            guard let chunk, !chunk.isEmpty else { break }
+            data.append(chunk)
+            if data.contains(0x0A) { break }
+        }
+        try? fh.close()
+        if p.isRunning { p.terminate() }
+        _ = waitForExit(p)
+        return data.isEmpty ? nil : data
+    }
+
     /// 等 zstd 子进程退出并返回 terminationStatus。
     /// 不能用 `Process.waitUntilExit()`：读完管道 EOF 之后（子进程其实已经退出）它还会空等
     /// 约 60ms —— 实测 `zstd -dc` 本身只花 5ms，poll 掉的是整个尾部分析循环的 8 成时间。

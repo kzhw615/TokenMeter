@@ -181,15 +181,27 @@ struct LiveCommandCenterView: View {
                     Text(QuotaText.relativeDuration(now.timeIntervalSince(started)))
                         .font(.caption2).monospacedDigit().foregroundStyle(.orange).lineLimit(1)
                 }
-                if let path = s.localPath {
+                if s.project != "-", let dir = s.projectDirectory {
                     Button {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                        NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true))
                     } label: {
                         Image(systemName: "folder").font(.system(size: 10))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                    .help(L10n.t("在 Finder 中显示日志"))
+                    .help(L10n.t("打开项目文件夹") + " · " + dir)
+                    .accessibilityLabel(L10n.t("打开项目文件夹"))
+                }
+                if let path = s.localPath {
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                    } label: {
+                        Image(systemName: "doc.text").font(.system(size: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help(L10n.t("在 Finder 中显示会话日志"))
+                    .accessibilityLabel(L10n.t("在 Finder 中显示会话日志"))
                 }
             }
         }

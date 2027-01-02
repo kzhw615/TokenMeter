@@ -16,9 +16,9 @@ final class LiveCommandCenterTests: XCTestCase {
             ModelPrice(pattern: "gpt-6.2-sol", input: 1.25, output: 10, cacheRead: 0.125, note: "test"),
         ])
 
-        func makeFile(_ name: String, mtime: Date) throws -> String {
+        func makeFile(_ name: String, mtime: Date, content: String = "x") throws -> String {
             let url = dir.appendingPathComponent(name)
-            try "x".write(to: url, atomically: true, encoding: .utf8)
+            try content.write(to: url, atomically: true, encoding: .utf8)
             try fm.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
             return url.path
         }
@@ -28,7 +28,10 @@ final class LiveCommandCenterTests: XCTestCase {
             cache.entries[path] = .init(size: 1, mtime: mtime.timeIntervalSince1970, buckets: buckets)
         }
 
-        let dshPath = try makeFile("dsh.jsonl", mtime: now.addingTimeInterval(-10))
+        let projectDir = dir.appendingPathComponent("project", isDirectory: true)
+        try fm.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        let dshPath = try makeFile("dsh.jsonl", mtime: now.addingTimeInterval(-10),
+                                   content: "{\"type\":\"session\",\"cwd\":\"\(projectDir.path)\"}\n")
         let dshBucket = UsageBucket(day: today, tool: "DSH", model: "test-model", project: "记账",
                                     counts: TokenCounts(input: 500_000_000, output: 100_000_000, cacheRead: 100_000_000),
                                     requests: 100)
@@ -90,7 +93,11 @@ final class LiveCommandCenterTests: XCTestCase {
         let json = String(decoding: data, as: UTF8.self)
         XCTAssertFalse(json.contains(dir.path))
         XCTAssertFalse(json.contains("localPath"))
+        XCTAssertFalse(json.contains("projectDirectory"))
         XCTAssertTrue(board.sessions[0].localPath == dshPath)
+        XCTAssertEqual(board.sessions[0].projectDirectory,
+                       URL(fileURLWithPath: projectDir.path).standardizedFileURL.path)
+        XCTAssertNil(board.sessions[1].projectDirectory)
     }
 
     func testEmptyBoardDoesNotWarnAndLimitApplies() throws {

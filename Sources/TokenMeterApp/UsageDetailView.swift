@@ -285,17 +285,33 @@ struct UsageDetailView: View {
                         Text(Fmt.tokens(row.usage.tokens)).monospacedDigit()
                         Text(money(row.usage.cost)).monospacedDigit()
                         let paths = ranked.paths[row]
-                        if !paths.isEmpty {
+                        let projectDir = row.projects.contains { $0 != "-" }
+                            ? paths.lazy.compactMap { SessionProjectDirectory.resolve(tool: row.tool, logPath: $0, project: row.projects.first ?? "-") }.first
+                            : nil
+                        if let dir = projectDir {
                             Button {
-                                let urls = paths.prefix(1).map { URL(fileURLWithPath: $0) }
-                                NSWorkspace.shared.activateFileViewerSelecting(urls)
+                                NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true))
                             } label: {
                                 Image(systemName: "folder")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.borderless)
-                            .help(en ? "Reveal log file in Finder" : "在 Finder 中显示日志")
+                            .help(L10n.t("打开项目文件夹") + " · " + dir)
+                            .accessibilityLabel(L10n.t("打开项目文件夹"))
+                        }
+                        if !paths.isEmpty {
+                            Button {
+                                let urls = paths.prefix(1).map { URL(fileURLWithPath: $0) }
+                                NSWorkspace.shared.activateFileViewerSelecting(urls)
+                            } label: {
+                                Image(systemName: "doc.text")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help(L10n.t("在 Finder 中显示会话日志"))
+                            .accessibilityLabel(L10n.t("在 Finder 中显示会话日志"))
                         }
                         Button {
                             NSPasteboard.general.clearContents()

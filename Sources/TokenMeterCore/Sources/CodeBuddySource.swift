@@ -143,12 +143,11 @@ public struct CodeBuddySource: UsageSource {
         return ws.isEmpty ? nil : ws
     }
 
-    /// sessionId → 日志文件 → Workspace Path → 项目解析结果；找不到返回 "-"（未知原因）
-    static func projectResolution(root: String, sessionId: String, startedAt: Date?) -> ProjectName.Resolution {
-        let unknown = ProjectName.Resolution(name: "-", unassigned: .unknown)
+    /// sessionId → 日志文件 → 首行记录的真实工作区路径（找不到返回 nil）。
+    static func workspacePath(root: String = "~/.codebuddy", sessionId: String, startedAt: Date?) -> String? {
         let base = SourcePaths.expand(root) + "/logs"
         let fm = FileManager.default
-        guard let days = try? fm.contentsOfDirectory(atPath: base), !days.isEmpty else { return unknown }
+        guard let days = try? fm.contentsOfDirectory(atPath: base), !days.isEmpty else { return nil }
         let wanted = startedAt.map { localDay($0) }
         // 优先 trace 当天的日志目录，其次由新到旧
         let ordered = days.sorted { a, b in
@@ -163,12 +162,17 @@ public struct CodeBuddySource: UsageSource {
             for name in logs.sorted() where name.hasSuffix(".log") {
                 guard let data = fm.contents(atPath: dir + "/" + name) else { continue }
                 guard data.range(of: needle) != nil else { continue }
-                if let ws = workspacePath(fromLogData: data) {
-                    return ProjectName.resolve(ws)
-                }
+                if let ws = workspacePath(fromLogData: data) { return ws }
             }
         }
-        return unknown
+        return nil
+    }
+
+    /// sessionId → 日志文件 → Workspace Path → 项目解析结果；找不到返回 "-"（未知原因）
+    static func projectResolution(root: String, sessionId: String, startedAt: Date?) -> ProjectName.Resolution {
+        let unknown = ProjectName.Resolution(name: "-", unassigned: .unknown)
+        guard let ws = workspacePath(root: root, sessionId: sessionId, startedAt: startedAt) else { return unknown }
+        return ProjectName.resolve(ws)
     }
 
     static func localDay(_ date: Date) -> String {

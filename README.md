@@ -26,7 +26,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
       - 确认后才会修改 Claude Code 用户设置中的 `statusLine`，默认文件为 `~/.claude/settings.json`。已有命令会继续接收原始输入并显示原有输出。可从同一入口断开。项目级状态栏覆盖用户设置时，该项目可能没有读数。TokenMeter 仅保存百分比、重置时间及读取时间，不向 Claude 发送提问。
     - **GitHub Copilot CLI** 安装并登录支持 [`account.getQuota`](https://github.com/github/copilot-sdk/blob/main/docs/features/usage-and-billing.md#account-quota-and-premium-interactions) 的官方 CLI 后自动查询。约每 5 分钟读取一次，使用当前账号，不开启聊天。兼容多周期和旧版月度高级请求额度。无限、未知及代码补全额度不计入剩余比例。该接口仍属实验功能，旧版 CLI 可能需要升级。
     - **额度利用助手**　结合每个额度窗口的剩余额度、窗口时长与重置时间，按当前速度外推到重置时预计还剩多少，提示「可能用不完 / 节奏正常 / 可能提前用完」。当窗口进入最后 20% 且还剩 40% 以上额度时，面板「订阅额度」下方会显示即将重置提醒，悬浮提示与 `tokenmeter quota` 同步显示节奏建议，并可在「设置 → 额度利用助手」开启系统通知：每个窗口每个重置周期最多提醒一次，开启时请求通知权限。
-  - **点击用量**查看会话排行，按用量或费用排序。顶部显示可归属用量与所选总量。支持 Codex、DSH、Claude Code、新版 WorkBuddy、Antigravity、Oh My Pi 和 CodeBuddy。Claude Code 子代理文件单列，旧版 WorkBuddy traces 等无法可靠识别会话的记录仍计入总量。界面只显示会话短标识，不展示对话正文或日志路径。
+  - **点击用量**查看会话排行，按用量或费用排序。顶部显示可归属用量与所选总量。支持 Codex、DSH、Claude Code、新版 WorkBuddy、Antigravity、Oh My Pi 和 CodeBuddy。Claude Code 子代理文件单列，旧版 WorkBuddy traces 等无法可靠识别会话的记录仍计入总量。界面只显示会话短标识，不展示对话正文或日志路径；会话行的**文件夹按钮**可直接打开所属项目文件夹（DSH / Codex / Claude Code / Oh My Pi / WorkBuddy / CodeBuddy 且能解析到真实目录时），**日志按钮**用于在 Finder 中显示会话日志。
   - **点击预估费用**查看比上期多花或少花在哪。按项目、工具、模型或三者组合查看增减额，按变化的绝对值排序，展开可以核对输入、输出、缓存读写。两期都按当前价目表计算。今天只比较双方已结束的小时，凌晨不足一小时不计算变化。全部历史没有上期。
   - **点击缓存命中率**查看缓存读写带来的预估净节省。范围以打开弹窗时左上角的日期、工具和项目为准。「今天」从本地零点算起，包含本小时已统计的用量。选「全部」才累计所有已记录的历史。计算时先假设缓存读写都按普通输入单价计费，再减去实际采用的缓存估价。结果可为负，缺价部分单独提示。命中率本身仍为缓存读 /（输入 + 缓存读）。
   - **右键任一总览卡片**可打开「异常提醒」。默认关闭。设定阈值后，按工具观察最近 10 分钟新增的含缓存用量，覆盖全部项目。每个工具 20 分钟内最多提醒一次。增量来自连续的完整扫描，启动、长时间暂停或读取失败后重新取基准。日志批量落盘时，观察时间可能晚于实际调用时间。
@@ -72,7 +72,7 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
 - **导入外部用量（CSV）**：Cursor、Gemini CLI、Trae 等工具的本地日志不含 token 级用量时，可把官方用量导出整理成 CSV，用 `tokenmeter import usage.csv [--tool 工具] [--replace]` 写入 `~/Library/Application Support/TokenMeter/imports/`，之后与本地来源同口径统计、筛选、计价和导出。
   - 表头：`date,hour,tool,model,project,input,output,cache_read,cache_write`；`date` 必填（`YYYY-MM-DD`），`model` 必填，`hour` 可选（0–23，默认 0），`tool` 可用 `--tool` 统一指定，`project` 缺省为 `-`。逗号千分位、引号字段（RFC 4180）、常见别名（`day`/`source`/`input_tokens`/`output_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens` 等）均可识别。坏行会报行号并拒绝导入；重复文件名需 `--replace` 才会覆盖。导入会归一化并检查缺价模型，提示在设置 → 模型价格表补充。
   - 示例：`tokenmeter import cursor-usage.csv --tool Cursor`；归一化后的 CSV 位于导入目录，也可直接放入该目录由「导入用量」来源扫描（每行计 1 次请求）。
-- **实时 Agent 指挥台**：面板新增「实时指挥台」区块，展示运行中工具（今日用量/费用/最后活动）、活跃与近期会话（项目/工具/模型、用量费用、短标题、最后写入时间，可在 Finder 中显示日志）以及异常提示（运行中但长时间无新日志、单会话消耗过高、缓存命中率偏低、长任务）。CLI 用 `tokenmeter live [--json]` 查看同一份数据。
+- **实时 Agent 指挥台**：面板新增「实时指挥台」区块，展示运行中工具（今日用量/费用/最后活动）、活跃与近期会话（项目/工具/模型、用量费用、短标题、最后写入时间；**文件夹按钮打开项目目录**，**日志按钮在 Finder 中显示会话日志**）以及异常提示（运行中但长时间无新日志、单会话消耗过高、缓存命中率偏低、长任务）。CLI 用 `tokenmeter live [--json]` 查看同一份数据。
 - **CLI** 支持 `report`、`top`、`insights`、`sessions`、`subscriptions`、`quota`、`live`、`review`、`ask`、`serve`、`mcp`、`import`、`export`、`watch`、`verify`、`sources`、`activity`。完整参数见 `tokenmeter --help`。
   - `tokenmeter subscriptions [--json]` 查看跨工具套餐与单工具订阅在当前各自扣费周期（重置日期+时刻）的等效价值、月费、回本倍率、周期范围及按工具拆分。
   - `tokenmeter quota [--json]` 查看 Codex、Antigravity、OpenCode Go、Claude Code 和 Copilot CLI 的订阅额度与重置时间。独立 CLI 用户也可把 `tokenmeter claude-statusline` 设为 Claude Code 状态栏命令，建议使用可执行文件的绝对路径。

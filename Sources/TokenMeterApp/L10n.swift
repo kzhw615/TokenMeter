@@ -438,6 +438,8 @@ enum L10n {
         "当前没有运行中的任务": "No active tasks right now",
         "活跃与近期会话": "Active & recent sessions",
         "在 Finder 中显示日志": "Reveal log in Finder",
+        "打开项目文件夹": "Open project folder",
+        "在 Finder 中显示会话日志": "Reveal session log in Finder",
         "展开或收起实时指挥台": "Expand or collapse the live command center",
         "项目归类规则": "Project classification rules",
         "把临时目录、未归属会话等路径前缀归到指定项目。最长前缀优先；保存后只重算未归属、临时目录与已按规则归类的缓存会话，不会全量重扫。": "Map path prefixes from temp folders or unassigned sessions to a project. Longest prefix wins; saving re-parses only unassigned, temp-folder and already rule-classified cached sessions, not a full rescan.",
