@@ -269,6 +269,18 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    /// 跨工具订阅套餐（按 provider 归集，如 OpenCode Go 的 opencode-go）
+    @Published var subscriptionPlans: [SubscriptionPlan] = {
+        guard let data = UserDefaults.standard.data(forKey: "subscriptionPlans") else { return [] }
+        return SubscriptionPlans.decode(data)
+    }() {
+        didSet {
+            if let data = SubscriptionPlans.encode(subscriptionPlans) {
+                UserDefaults.standard.set(data, forKey: "subscriptionPlans")
+            }
+            evaluateBudget()
+        }
+    }
     /// 预算变更版本号（用于通知收窄后的菜单栏订阅重绘）
     @Published var budgetRevision = 0
     @Published var excludeSubscriptionFromBudget: Bool = {

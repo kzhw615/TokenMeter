@@ -849,6 +849,7 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(b.count, 1)
         XCTAssertEqual(b[0].counts.total, 1106)
         XCTAssertEqual(b[0].model, "qwen3.8-max")
+        XCTAssertEqual(b[0].provider, "cjj-jksb")
         // 项目归属回归：zstd 与明文两条路径共用 makeBuilder
         let b2 = DshSource().parseFile(path: "/Users/x/.dsh/sessions/--Users-kzhw-Documents-deepseek-harness-token~7EDF~8BA1~63D2~4EF6--/session-abc/session.v4.jsonl")
         XCTAssertEqual(b2.count, 0, "不存在的文件应返回空")

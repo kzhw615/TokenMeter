@@ -11,6 +11,7 @@ public struct OpenCodeSource: UsageSource {
     public var id: String { "opencode" }
     public var displayName: String { "OpenCode" }
     public var enabledByDefault: Bool { true }
+    private static let revision = 1   // v1: 保留 providerID（如 opencode-go），用于跨工具订阅套餐
 
     public init() {}
 
@@ -20,11 +21,11 @@ public struct OpenCodeSource: UsageSource {
             return ScanResult(note: nil)
         }
         // sqlite 文件指纹要把 -wal 算进去，否则 WAL 未 checkpoint 时会一直读旧桶
-        if let cached = cache.cachedBuckets(dbPath: dbPath) {
+        if let cached = cache.cachedBuckets(dbPath: dbPath, parserRevision: Self.revision) {
             return ScanResult(buckets: cached, files: 1)
         }
         let buckets = parse(dbPath: dbPath)
-        cache.store(dbPath: dbPath, buckets: buckets)
+        cache.store(dbPath: dbPath, buckets: buckets, parserRevision: Self.revision)
         return ScanResult(buckets: buckets, files: 1)
     }
 
@@ -56,10 +57,15 @@ public struct OpenCodeSource: UsageSource {
             let counts = TokenCounts(input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite)
             guard counts.total > 0 else { return }
             var model = "unknown"
+            var explicitProvider: String?
             if modelKey == "model.id", let m = JSONUtil.dict(o, "model") {
                 model = JSONUtil.string(m, "id") ?? "unknown"
+                explicitProvider = JSONUtil.string(m, "providerID") ?? JSONUtil.string(m, "providerId")
             } else {
                 model = JSONUtil.string(o, modelKey) ?? "unknown"
+            }
+            if explicitProvider == nil {
+                explicitProvider = JSONUtil.string(o, "providerID") ?? JSONUtil.string(o, "providerId")
             }
             if let dir = directory, !dir.isEmpty {
                 builder.setProject(path: dir)
@@ -68,7 +74,8 @@ public struct OpenCodeSource: UsageSource {
             if let time = JSONUtil.dict(o, "time"), let created = JSONUtil.intOrNil(time, "created") {
                 date = JSONUtil.dateFromMillis(created)
             }
-            builder.add(date: date, model: model, counts: counts)
+            let provider = UsageProvider.preferExplicit(explicitProvider, model: model)
+            builder.add(date: date, model: model, counts: counts, provider: provider)
         }
 
         func run(_ sql: String, modelKey: String) {

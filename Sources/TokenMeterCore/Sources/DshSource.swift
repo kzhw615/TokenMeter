@@ -8,7 +8,7 @@ public struct DshSource: UsageSource {
     public var enabledByDefault: Bool { true }
 
     private let directory: String
-    private static let revision = 3   // v3: 项目名优先用 session 头的真实 cwd（修复 default-workspace 等被目录名歧义拆错）
+    private static let revision = 4   // v4: 保留 provider 标识（模型 ID 命名空间优先，如 opencode-go/...），用于跨工具订阅套餐
 
     public init(baseDir: String? = nil) { directory = baseDir ?? "~/.dsh/sessions" }
 
@@ -73,6 +73,7 @@ public struct DshSource: UsageSource {
                                        fromRule: sample.projectFromRule)
                 }
                 state.currentModel = old.lastModel ?? "unknown"
+                state.currentProvider = old.lastProvider
             }
             guard let end = Zstd.completeFrameEnd(path: path, from: offset, through: size) else { return nil }
             if end > offset {
@@ -86,7 +87,8 @@ public struct DshSource: UsageSource {
             guard reader.readSucceeded else { return nil }
         }
         return ScanCache.Entry(size: size, mtime: mtime, buckets: builder.buckets,
-                               offset: offset, lastModel: state.currentModel, parserRevision: Self.revision,
+                               offset: offset, lastModel: state.currentModel,
+                               lastProvider: state.currentProvider, parserRevision: Self.revision,
                                tailDigest: ScanCache.tailDigest(path: path, at: offset))
     }
 
@@ -256,6 +258,7 @@ public struct DshSource: UsageSource {
     private final class ParseState {
         let builder: BucketBuilder
         var currentModel = "unknown"
+        var currentProvider: String?
 
         init(builder: BucketBuilder) { self.builder = builder }
 
@@ -272,6 +275,7 @@ public struct DshSource: UsageSource {
             guard let data = JSONUtil.dict(o, "data") else { return }
             if type == "model/selection" {
                 if let m = JSONUtil.string(data, "model") { currentModel = m }
+                currentProvider = JSONUtil.string(data, "provider")
                 return
             }
             guard type == "assistant/message", let usage = JSONUtil.dict(data, "usage") else { return }
@@ -283,6 +287,7 @@ public struct DshSource: UsageSource {
             )
             guard counts.total > 0 else { return }
             var model = currentModel
+            var explicitProvider = currentProvider
             if let stream = data["stream"] as? [[String: Any]] {
                 for ch in stream {
                     // stream 元素形如 {"type":"chunk","chunk":{...}}，也可能直接是内层对象
@@ -291,15 +296,16 @@ public struct DshSource: UsageSource {
                         : ch
                     if JSONUtil.string(inner, "type") == "finish",
                        let replay = JSONUtil.dict(inner, "replayState"),
-                       let resp = JSONUtil.dict(replay, "response"),
-                       let m = JSONUtil.string(resp, "model") {
-                        model = m
+                       let resp = JSONUtil.dict(replay, "response") {
+                        if let m = JSONUtil.string(resp, "model") { model = m }
+                        if let p = JSONUtil.string(resp, "provider"), !p.isEmpty { explicitProvider = p }
                         break
                     }
                 }
             }
             let date = JSONUtil.dateFromMillis(JSONUtil.int(o, "time"))
-            builder.add(date: date, model: model, counts: counts)
+            let provider = UsageProvider.preferModel(model, fallback: explicitProvider)
+            builder.add(date: date, model: model, counts: counts, provider: provider)
         }
 
     }

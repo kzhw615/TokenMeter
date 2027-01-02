@@ -52,13 +52,22 @@ extension AppModel {
     }
 
     func costBreakdown(for s: Summary) -> (payg: Double, subscription: Double) {
-        guard !subscriptionTools.isEmpty else { return (s.cost, 0) }
-        var sub = 0.0
-        for t in s.tools where subscriptionTools.contains(t.tool) {
-            sub += t.cost
-        }
-        let payg = max(0, s.cost - sub)
-        return (payg, sub)
+        guard !subscriptionTools.isEmpty || !subscriptionPlans.isEmpty else { return (s.cost, 0) }
+        let coverage = SubscriptionAccounting.coverage(for: s, plans: subscriptionPlans,
+                                                       subscribedTools: subscriptionTools)
+        return (coverage.paygCost, coverage.coveredCost)
+    }
+
+    /// 本月订阅回本报表（跨工具套餐 + 单工具订阅，已去重）。
+    func subscriptionSummary() -> SubscriptionSummary? {
+        guard let month = summariesByRange[.thisMonth] else { return nil }
+        return SubscriptionAccounting.report(month: month, plans: subscriptionPlans,
+                                             subscribedTools: subscriptionTools, toolFees: subscriptionFees)
+    }
+
+    /// 本月日志中能识别到 provider 的用量，供套餐编辑器推荐与预览。
+    func availableSubscriptionProviders() -> [ProviderStat] {
+        (summariesByRange[.thisMonth]?.providers ?? []).filter { !$0.tools.isEmpty }
     }
 
     func effectiveCost(for s: Summary) -> Double {

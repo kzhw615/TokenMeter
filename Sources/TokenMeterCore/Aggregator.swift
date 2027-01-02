@@ -240,6 +240,8 @@ public enum Aggregator {
             var toolMap: [String: (counts: TokenCounts, cost: Double, requests: Int)] = [:]
             var modelMap: [String: (counts: TokenCounts, cost: Double, requests: Int, tools: Set<String>)] = [:]
             var projectMap: [String: (counts: TokenCounts, cost: Double, tools: Set<String>)] = [:]
+            var providerMap: [String: (counts: TokenCounts, cost: Double, requests: Int,
+                                        tools: [String: (counts: TokenCounts, cost: Double, requests: Int)])] = [:]
             var hourMap: [Int: (counts: TokenCounts, cost: Double)] = [:]
             var hourModelMap: [Int: [String: (TokenCounts, Double)]] = [:]
             var dayMap: [String: (counts: TokenCounts, cost: Double)] = [:]
@@ -363,6 +365,15 @@ public enum Aggregator {
                 accs[idx].toolMap[b.tool] = t
                 if detail == .watch { continue }
 
+                if let provider = b.provider, !provider.isEmpty {
+                    var pv = accs[idx].providerMap[provider] ?? (TokenCounts(), 0, 0, [:])
+                    pv.counts += b.counts; pv.cost += c; pv.requests += b.requests
+                    var pt = pv.tools[b.tool] ?? (TokenCounts(), 0, 0)
+                    pt.counts += b.counts; pt.cost += c; pt.requests += b.requests
+                    pv.tools[b.tool] = pt
+                    accs[idx].providerMap[provider] = pv
+                }
+
                 var m = accs[idx].modelMap[model] ?? (TokenCounts(), 0, 0, [])
                 m.counts += b.counts; m.cost += c; m.requests += b.requests; m.tools.insert(b.tool)
                 accs[idx].modelMap[model] = m
@@ -470,6 +481,18 @@ public enum Aggregator {
                           tools: Array($0.value.tools).sorted())
             }.sorted { $0.counts.total > $1.counts.total }
 
+            let providers = acc.providerMap.map { key, value in
+                ProviderStat(
+                    provider: key,
+                    counts: value.counts,
+                    cost: value.cost,
+                    requests: value.requests,
+                    tools: value.tools.map { tool, t in
+                        ProviderToolStat(tool: tool, counts: t.counts, cost: t.cost, requests: t.requests)
+                    }.sorted { ($0.cost, $0.counts.total) > ($1.cost, $1.counts.total) }
+                )
+            }.sorted { ($0.cost, $0.counts.total) > ($1.cost, $1.counts.total) }
+
             let days = acc.dayMap.map { DayStat(day: $0.key, counts: $0.value.counts, cost: $0.value.cost) }
                 .sorted { $0.day < $1.day }
 
@@ -573,7 +596,8 @@ public enum Aggregator {
                 toolModels: toolModels,
                 nonProject: nonProject.isEmpty ? nil : nonProject,
                 inferredProjects: acc.inferredProjects.isEmpty ? nil : acc.inferredProjects.sorted(),
-                ruleProjects: acc.ruleProjects.isEmpty ? nil : acc.ruleProjects.sorted()
+                ruleProjects: acc.ruleProjects.isEmpty ? nil : acc.ruleProjects.sorted(),
+                providers: providers.isEmpty ? nil : providers
             )
         }
         return out

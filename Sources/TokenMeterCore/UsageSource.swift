@@ -315,6 +315,7 @@ public final class BucketBuilder {
         let day: String
         let hour: Int
         let model: String
+        let provider: String?
         let project: String
         let longContext: Bool
         let unassigned: UnassignedReason?
@@ -353,21 +354,25 @@ public final class BucketBuilder {
         project == "-" ? (unassigned ?? .unknown) : nil
     }
 
-    public func add(date: Date, model: String, counts: TokenCounts, longContext: Bool = false, calendar: Calendar = .current) {
+    public func add(date: Date, model: String, counts: TokenCounts, longContext: Bool = false,
+                    provider: String? = nil, calendar: Calendar = .current) {
         let day = DayKey.key(for: date, calendar: calendar)
         let hour = calendar.component(.hour, from: date)
-        add(day: day, hour: hour, model: model, counts: counts, longContext: longContext)
+        add(day: day, hour: hour, model: model, counts: counts, longContext: longContext, provider: provider)
     }
 
-    public func add(day: String, model: String, counts: TokenCounts, longContext: Bool = false) {
-        add(day: day, hour: 0, model: model, counts: counts, longContext: longContext)
+    public func add(day: String, model: String, counts: TokenCounts, longContext: Bool = false,
+                    provider: String? = nil) {
+        add(day: day, hour: 0, model: model, counts: counts, longContext: longContext, provider: provider)
     }
 
-    public func add(day: String, hour: Int, model: String, counts: TokenCounts, longContext: Bool = false) {
+    public func add(day: String, hour: Int, model: String, counts: TokenCounts, longContext: Bool = false,
+                    provider: String? = nil) {
         let model = Self.normalizeModel(model)
+        let provider = UsageProvider.normalize(provider)
         let reason = effectiveUnassigned
         let fromRule = project == "-" ? false : projectFromRule
-        let key = Key(day: day, hour: hour, model: model, project: project, longContext: longContext,
+        let key = Key(day: day, hour: hour, model: model, provider: provider, project: project, longContext: longContext,
                       unassigned: reason, inferred: projectInferred, fromRule: fromRule)
         if var b = map[key] {
             b.counts += counts
@@ -377,7 +382,7 @@ public final class BucketBuilder {
             map[key] = UsageBucket(day: day, hour: hour, tool: tool, model: model, project: project,
                                    counts: counts, requests: 1, longContext: longContext,
                                    unassigned: reason, projectInferred: projectInferred,
-                                   projectFromRule: fromRule)
+                                   projectFromRule: fromRule, provider: provider)
         }
     }
 
@@ -393,7 +398,7 @@ public final class BucketBuilder {
     public func merge(_ buckets: [UsageBucket]) {
         for b in buckets {
             let reason = b.project == "-" ? (b.unassigned ?? .unknown) : nil
-            let key = Key(day: b.day, hour: b.hour, model: b.model, project: b.project,
+            let key = Key(day: b.day, hour: b.hour, model: b.model, provider: b.provider, project: b.project,
                           longContext: b.longContext, unassigned: reason, inferred: b.projectInferred,
                           fromRule: b.projectFromRule)
             if var e = map[key] {
@@ -409,6 +414,38 @@ public final class BucketBuilder {
     }
 
     public var buckets: [UsageBucket] { Array(map.values) }
+}
+
+/// 日志里的模型供应商标识归集（billing provider）。
+/// 只在日志明确写出时保留，不拿模型名或工具名猜测。
+public enum UsageProvider {
+    /// 统一成小写、去首尾空白；空值返回 nil。
+    public static func normalize(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return value.isEmpty ? nil : value
+    }
+
+    /// 从带命名空间的模型 ID 取 provider：`opencode-go/deepseek-v4.1-flash` → `opencode-go`。
+    /// `auto/...` 是路由别名而不是真实供应商，忽略；`chatgpt-http::...` 这类驱动前缀也不当作 provider。
+    public static func fromModel(_ model: String) -> String? {
+        guard let slash = model.firstIndex(of: "/") else { return nil }
+        let prefix = String(model[..<slash])
+        guard !prefix.contains("::") else { return nil }
+        let value = normalize(prefix)
+        guard let value, value != "auto" else { return nil }
+        return value
+    }
+
+    /// 模型名里显式带 provider 命名空间时优先用它（DSH 的 provider 字段可能是路由层 magpie）。
+    public static func preferModel(_ model: String, fallback: String?) -> String? {
+        fromModel(model) ?? normalize(fallback)
+    }
+
+    /// 日志有独立 provider 字段时优先用它（OpenCode / omp），缺失时退回模型命名空间。
+    public static func preferExplicit(_ explicit: String?, model: String) -> String? {
+        normalize(explicit) ?? fromModel(model)
+    }
 }
 
 public enum SourcePaths {

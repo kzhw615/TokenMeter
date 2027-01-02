@@ -9,6 +9,7 @@ public struct OpenMausBotSource: UsageSource {
     public var id: String { "openmausbot" }
     public var displayName: String { "OpenMausBot" }
     public var enabledByDefault: Bool { true }
+    private static let revision = 1   // v1: 保留 provider 标识（模型命名空间如 opencode-go/...），用于跨工具订阅套餐
 
     /// 事件文件多久没有写入就认为回合已不在实时状态。
     /// 活跃回合通常每几十秒就有一次事件（工具心跳 / token 更新）。
@@ -37,14 +38,14 @@ public struct OpenMausBotSource: UsageSource {
         let botProjects = directory.projects
         var builders: [String: BucketBuilder] = [:]
         for path in files {
-            var cached = cache.cachedBuckets(path: path)
-            // 迁移：早期版本没去掉 [1m] 后缀，缓存里还是旧名字，重解析一次
-            if let c = cached, c.contains(where: { $0.model.contains("[") }) { cached = nil }
-            let buckets = cached ?? {
+            let buckets: [UsageBucket]
+            if let cached = cache.cachedBuckets(path: path, parserRevision: Self.revision) {
+                buckets = cached
+            } else {
                 let parsed = parse(path: path, botProjects: botProjects)
-                cache.store(path: path, buckets: parsed)
-                return parsed
-            }()
+                cache.store(path: path, buckets: parsed, parserRevision: Self.revision)
+                buckets = parsed
+            }
             for b in buckets {
                 let builder = builders[b.project] ?? {
                     let x = BucketBuilder(tool: displayName); x.project = b.project; builders[b.project] = x; return x
@@ -162,7 +163,9 @@ public struct OpenMausBotSource: UsageSource {
             let counts = TokenCounts(input: uncached, output: output,
                                      cacheRead: cached,
                                      cacheWrite: 0)
-            let model = Self.normalizeModel(JSONUtil.string(o, "model") ?? "unknown")
+            let rawModel = JSONUtil.string(o, "model") ?? "unknown"
+            let model = Self.normalizeModel(rawModel)
+            let provider = UsageProvider.fromModel(rawModel)
             let project = (JSONUtil.string(o, "botId").flatMap { botProjects[$0] })
                 ?? JSONUtil.string(o, "botName") ?? "-"
             guard let date = Self.date(from: o) else { return }
@@ -170,7 +173,7 @@ public struct OpenMausBotSource: UsageSource {
                 let b = BucketBuilder(tool: displayName); b.project = project; builders[project] = b; return b
             }()
             let isLongContext = rawInput > PricingTable.openAILongContextThreshold
-            builder.add(date: date, model: model, counts: counts, longContext: isLongContext)
+            builder.add(date: date, model: model, counts: counts, longContext: isLongContext, provider: provider)
         }
         return builders.values.flatMap(\.buckets)
     }
@@ -329,14 +332,16 @@ public struct OpenMausBotSource: UsageSource {
         }
         guard rawInput + output > 0 else { return nil }
         let date = state.startedAt ?? state.firstSeen ?? Date(timeIntervalSince1970: fileMtime)
-        let model = normalizeModel(state.model ?? threadModels[state.threadId] ?? "unknown")
+        let rawModel = state.model ?? threadModels[state.threadId] ?? "unknown"
+        let model = normalizeModel(rawModel)
+        let provider = UsageProvider.fromModel(rawModel)
         let project = threadProjects[state.threadId] ?? "-"
         let counts = TokenCounts(input: max(0, rawInput - cached), output: output,
                                  cacheRead: cached, cacheWrite: 0)
         let builder = BucketBuilder(tool: "OpenMausBot")
         builder.project = project
         builder.add(date: date, model: model, counts: counts,
-                    longContext: rawInput > PricingTable.openAILongContextThreshold)
+                    longContext: rawInput > PricingTable.openAILongContextThreshold, provider: provider)
         guard let bucket = builder.buckets.first else { return nil }
         return LiveTurn(eventPath: path, fileSize: fileSize, fileMtime: fileMtime,
                         threadId: state.threadId, turnId: state.turnId, bucket: bucket)

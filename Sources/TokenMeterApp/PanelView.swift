@@ -173,6 +173,7 @@ struct PanelView: View {
                         }
                         summaryCards(s)
                         deltaNotes(s)
+                        SubscriptionSummaryView()
                         quotaSection()
                         LiveCommandCenterView()
                         toolsSection(s)
@@ -722,23 +723,27 @@ struct PanelView: View {
             ? s.tools.sorted { ($0.cost, disp($0.counts)) > ($1.cost, disp($1.counts)) }
             : s.tools.sorted { disp($0.counts) > disp($1.counts) }
         let monthTools = model.summariesByRange[.thisMonth]?.tools ?? []
+        let subscriptionReport = model.subscriptionSummary()
         return VStack(alignment: .leading, spacing: 8) {
             collapsibleTitle(L10n.t("按工具"), key: "tools")
             if !isCollapsed("tools") {
                 if list.isEmpty { emptyNote }
                 ForEach(Array(list.enumerated()), id: \.element.tool) { idx, t in
                     let isSub = model.isSubscription(t.tool)
+                    let planCovered = subscriptionReport?.planCoveredCost(forTool: t.tool) ?? 0
+                    let planNames = subscriptionReport?.planNames(coveringTool: t.tool) ?? []
                     let share = metricShare(counts: t.counts, cost: t.cost, totalTokens: totalDisp, totalCost: totalCost)
                     HStack(spacing: 8) {
                         HStack(spacing: 4) {
                             Text(t.tool).font(.callout).lineLimit(1).help(t.tool)
-                            if isSub {
-                                Text(L10n.t("订阅"))
+                            if planCovered > 0 || isSub {
+                                Text(L10n.t(planCovered > 0 ? "套餐" : "订阅"))
                                     .font(.system(size: 8, weight: .medium))
                                     .padding(.horizontal, 4)
                                     .padding(.vertical, 1)
                                     .background(Capsule().fill(model.theme.primary.opacity(0.18)))
                                     .foregroundStyle(model.theme.primary)
+                                    .help(planCovered > 0 ? planNames.joined(separator: " / ") : L10n.t("订阅"))
                             }
                         }
                         .frame(width: 96, alignment: .leading)
@@ -760,7 +765,9 @@ struct PanelView: View {
                     if expandedTool == t.tool {
                         let tm = s.toolModels?.first(where: { $0.tool == t.tool })
                         let fee = isSub ? model.subscriptionFee(for: t.tool) : 0
-                        let monthVal = monthTools.first(where: { $0.tool == t.tool })?.cost ?? t.cost
+                        let subscriptionUsage = subscriptionReport?.tools.first(where: { $0.tool == t.tool })
+                        let monthVal = subscriptionUsage?.equivalentCost
+                            ?? (monthTools.first(where: { $0.tool == t.tool })?.cost ?? t.cost)
                         let roiText: String? = (isSub && fee > 0)
                             ? (L10n.t("回本") + " \(String(format: "%.1f×", monthVal / fee))")
                             : nil
@@ -780,6 +787,14 @@ struct PanelView: View {
                                 .buttonStyle(.borderless)
                                 .font(.caption2)
                                 .foregroundStyle(model.theme.primary)
+                            }
+                            if planCovered > 0 {
+                                Text(L10n.t("套餐") + " " + planNames.joined(separator: "、")
+                                     + " · " + L10n.t("等效") + " " + Fmt.cost(planCovered)
+                                     + (isSub ? " · " + L10n.t("已从单工具回本中扣除") : ""))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             if let tm, !tm.parts.isEmpty {
                                 modelBreakdown(tm.parts, total: disp(t.counts), totalCost: t.cost)

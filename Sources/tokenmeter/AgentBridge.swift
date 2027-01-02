@@ -66,6 +66,7 @@ struct BridgeStatusPayload: Codable, Sendable {
     let live: LiveBoard
     let budget: BudgetPayload
     let quota: QuotaPayload
+    let subscriptions: SubscriptionSummary
 }
 
 struct BridgeErrorPayload: Codable, Sendable {
@@ -159,20 +160,22 @@ final class AgentQueryService {
 
     func budgetPayload(scanned: Scanned? = nil) -> BudgetPayload {
         let s = scanned ?? scan()
-        let defaults = UserDefaults(suiteName: "local.tokenmeter.menubar") ?? .standard
+        let defaults = UserDefaults(suiteName: SubscriptionPlans.defaultsSuiteName) ?? .standard
         let dailyBudget = defaults.double(forKey: "dailyBudget")
         let monthlyBudget = defaults.double(forKey: "monthlyBudget")
         let excludeSub = defaults.object(forKey: "excludeSubscriptionFromBudget") as? Bool ?? true
-        let subTools = Set(defaults.stringArray(forKey: "subscriptionTools") ?? [])
+        let config = SubscriptionPlans.loadConfiguration(from: defaults)
         func effective(_ summary: Summary) -> Double {
-            guard excludeSub, !subTools.isEmpty else { return summary.cost }
-            let sub = summary.tools.filter { subTools.contains($0.tool) }.reduce(0.0) { $0 + $1.cost }
-            return max(0, summary.cost - sub)
+            guard excludeSub, !config.isEmpty else { return summary.cost }
+            return SubscriptionAccounting.coverage(for: summary, plans: config.plans,
+                                                   subscribedTools: config.subscribedTools).paygCost
         }
-        let today = effective(Aggregator.summarize(buckets: s.buckets, range: .today, pricing: s.pricing,
-                                                   statuses: s.statuses, now: s.now))
-        let month = effective(Aggregator.summarize(buckets: s.buckets, range: .thisMonth, pricing: s.pricing,
-                                                   statuses: s.statuses, now: s.now))
+        let todaySummary = Aggregator.summarize(buckets: s.buckets, range: .today, pricing: s.pricing,
+                                                statuses: s.statuses, now: s.now)
+        let monthSummary = Aggregator.summarize(buckets: s.buckets, range: .thisMonth, pricing: s.pricing,
+                                                statuses: s.statuses, now: s.now)
+        let today = effective(todaySummary)
+        let month = effective(monthSummary)
         return BudgetPayload(
             generatedAt: s.now, currency: "USD",
             dailyBudget: dailyBudget, monthlyBudget: monthlyBudget,
@@ -182,6 +185,16 @@ final class AgentQueryService {
             dailyPercent: dailyBudget > 0 ? today / dailyBudget * 100 : nil,
             monthlyPercent: monthlyBudget > 0 ? month / monthlyBudget * 100 : nil,
             excludeSubscriptionFromBudget: excludeSub)
+    }
+
+    func subscriptionPayload(scanned: Scanned? = nil) -> SubscriptionSummary {
+        let s = scanned ?? scan()
+        let month = Aggregator.summarizeAll(buckets: s.buckets, ranges: [.thisMonth], pricing: s.pricing,
+                                            statuses: s.statuses, now: s.now, series: false)[.thisMonth]!
+        let defaults = UserDefaults(suiteName: SubscriptionPlans.defaultsSuiteName) ?? .standard
+        let config = SubscriptionPlans.loadConfiguration(from: defaults)
+        return SubscriptionAccounting.report(month: month, plans: config.plans,
+                                             subscribedTools: config.subscribedTools, toolFees: config.toolFees)
     }
 
     func quotaPayload(fresh: Bool = false) -> QuotaPayload {
@@ -217,7 +230,8 @@ final class AgentQueryService {
         return BridgeStatusPayload(
             version: bridgeVersion(), generatedAt: s.now, usage: usage,
             live: liveBoard(scanned: s), budget: budgetPayload(scanned: s),
-            quota: quotaPayload(fresh: quotaFresh))
+            quota: quotaPayload(fresh: quotaFresh),
+            subscriptions: subscriptionPayload(scanned: s))
     }
 }
 
@@ -278,7 +292,7 @@ final class AgentHTTPServer {
         listener.stateUpdateHandler = { [port] state in
             switch state {
             case .ready:
-                let text = "TokenMeter API · http://127.0.0.1:\(port) · endpoints: /health /status /usage /quota /live /budget\n"
+                let text = "TokenMeter API · http://127.0.0.1:\(port) · endpoints: /health /status /usage /quota /live /budget /subscriptions\n"
                 FileHandle.standardOutput.write(Data(text.utf8))
             case .failed(let error):
                 FileHandle.standardError.write(Data("TokenMeter API 启动失败：\(error.localizedDescription)\n".utf8))
@@ -327,7 +341,7 @@ final class AgentHTTPServer {
         case "/", "/health":
             send(conn, status: 200, body: encodeBridgeJSON(BridgeHealthPayload(
                 ok: true, name: "TokenMeter", version: bridgeVersion(),
-                endpoints: ["/status", "/usage", "/quota", "/live", "/budget"])))
+                endpoints: ["/status", "/usage", "/quota", "/live", "/budget", "/subscriptions"])))
         case "/usage":
             guard let range = bridgeRange(q["range"]) else {
                 send(conn, status: 400, body: encodeBridgeJSON(BridgeErrorPayload(error: "invalid range")))
@@ -344,6 +358,8 @@ final class AgentHTTPServer {
             send(conn, status: 200, body: encodeBridgeJSON(service.liveBoard()))
         case "/budget":
             send(conn, status: 200, body: encodeBridgeJSON(service.budgetPayload()))
+        case "/subscriptions":
+            send(conn, status: 200, body: encodeBridgeJSON(service.subscriptionPayload()))
         case "/quota":
             let fresh = ["1", "true", "yes"].contains((q["fresh"] ?? "0").lowercased())
             send(conn, status: 200, body: encodeBridgeJSON(service.quotaPayload(fresh: fresh)))
@@ -376,7 +392,7 @@ final class AgentHTTPServer {
 
 enum AgentMCP {
     static func run() {
-        FileHandle.standardError.write(Data("TokenMeter MCP · stdio · 工具：tokenmeter_usage / tokenmeter_live / tokenmeter_quota / tokenmeter_budget / tokenmeter_status\n".utf8))
+        FileHandle.standardError.write(Data("TokenMeter MCP · stdio · 工具：tokenmeter_usage / tokenmeter_live / tokenmeter_quota / tokenmeter_budget / tokenmeter_status / tokenmeter_subscriptions\n".utf8))
         let service = AgentQueryService()
         while let line = readLine(strippingNewline: true) {
             if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
@@ -436,6 +452,8 @@ enum AgentMCP {
              "inputSchema": ["type": "object", "properties": [
                 "fresh": ["type": "boolean", "description": "Force fresh quota query"],
              ]]],
+            ["name": "tokenmeter_subscriptions", "description": "Monthly subscription ROI: cross-tool plans matched by provider and per-tool subscriptions.",
+             "inputSchema": ["type": "object", "properties": [:]]],
         ]
     }
 
@@ -470,6 +488,8 @@ enum AgentMCP {
             return ok(encodeBridgeJSON(service.budgetPayload()))
         case "tokenmeter_status":
             return ok(encodeBridgeJSON(service.statusPayload(quotaFresh: (args["fresh"] as? Bool) ?? false)))
+        case "tokenmeter_subscriptions":
+            return ok(encodeBridgeJSON(service.subscriptionPayload()))
         default:
             return fail("unknown tool: \(name)")
         }

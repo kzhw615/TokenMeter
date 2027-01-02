@@ -23,6 +23,7 @@ public struct OhMyPiSource: UsageSource {
     public var id: String { "oh-my-pi" }
     public var displayName: String { "Oh My Pi" }
     public var enabledByDefault: Bool { true }
+    private static let revision = 1   // v1: 保留消息里的 provider（如 opencode-go），用于跨工具订阅套餐
 
     public init() {}
 
@@ -35,12 +36,12 @@ public struct OhMyPiSource: UsageSource {
         guard !files.isEmpty else { return ScanResult() }
         let builder = BucketBuilder(tool: displayName)
         for path in files {
-            if let cached = cache.cachedBuckets(path: path) {
+            if let cached = cache.cachedBuckets(path: path, parserRevision: Self.revision) {
                 builder.merge(cached)
                 continue
             }
             let buckets = parse(path: path)
-            cache.store(path: path, buckets: buckets)
+            cache.store(path: path, buckets: buckets, parserRevision: Self.revision)
             builder.merge(buckets)
         }
         return ScanResult(buckets: builder.buckets, files: files.count, sessionPaths: files)
@@ -51,7 +52,7 @@ public struct OhMyPiSource: UsageSource {
     private func parse(path: String) -> [UsageBucket] {
         let builder = BucketBuilder(tool: displayName)
         guard let reader = LineReader(path: path) else { return [] }
-        struct UsageEvent { let date: Date; let model: String; let counts: TokenCounts }
+        struct UsageEvent { let date: Date; let model: String; let provider: String?; let counts: TokenCounts }
         var events: [UsageEvent] = []
         events.reserveCapacity(64)
         var sessionCwd: String?
@@ -91,13 +92,15 @@ public struct OhMyPiSource: UsageSource {
                     ?? JSONUtil.intOrNil(msg, "timestamp").map(JSONUtil.dateFromMillis)
                     ?? Date()
                 let model = JSONUtil.string(msg, "model") ?? "unknown"
-                events.append(UsageEvent(date: date, model: model, counts: counts))
+                let provider = UsageProvider.preferExplicit(JSONUtil.string(msg, "provider"), model: model)
+                events.append(UsageEvent(date: date, model: model, provider: provider, counts: counts))
             case "model_usage":
                 guard let usage = JSONUtil.dict(o, "usage"),
                       let counts = Self.counts(from: usage) else { return }
                 let date = JSONUtil.date(o, "timestamp") ?? Date()
                 let model = JSONUtil.string(o, "model") ?? "unknown"
-                events.append(UsageEvent(date: date, model: model, counts: counts))
+                let provider = UsageProvider.preferExplicit(JSONUtil.string(o, "provider"), model: model)
+                events.append(UsageEvent(date: date, model: model, provider: provider, counts: counts))
             default:
                 return
             }
@@ -123,7 +126,7 @@ public struct OhMyPiSource: UsageSource {
         builder.setProject(resolution)
         if inferred { builder.projectInferred = true }
         for e in events {
-            builder.add(date: e.date, model: e.model, counts: e.counts)
+            builder.add(date: e.date, model: e.model, counts: e.counts, provider: e.provider)
         }
         return builder.buckets
     }

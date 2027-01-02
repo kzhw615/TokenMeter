@@ -76,6 +76,7 @@ final class OpenMausBotLiveUsageTests: XCTestCase {
         XCTAssertEqual(turn.bucket.tool, "OpenMausBot")
         XCTAssertEqual(turn.bucket.project, "公众号")
         XCTAssertEqual(turn.bucket.model, "deepseek-v4.1-flash")
+        XCTAssertEqual(turn.bucket.provider, "opencode-go")
         XCTAssertEqual(turn.bucket.counts, TokenCounts(input: 156184, output: 468,
                                                        cacheRead: 301585, cacheWrite: 0))
         XCTAssertEqual(turn.bucket.requests, 1)
@@ -116,6 +117,7 @@ final class OpenMausBotLiveUsageTests: XCTestCase {
         let turn = try XCTUnwrap(turns.first)
         XCTAssertEqual(turn.bucket.project, "-")
         XCTAssertEqual(turn.bucket.model, "gpt-6-luna")
+        XCTAssertNil(turn.bucket.provider, "auto/ 路由前缀不是真实 provider")
         XCTAssertEqual(turn.bucket.counts, TokenCounts(input: 180, output: 12, cacheRead: 120, cacheWrite: 0))
     }
 

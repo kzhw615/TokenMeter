@@ -23,6 +23,7 @@ struct SettingsView: View {
                 quotaAdvisorCard
                 aiAnalysisCard
                 subscriptionCard
+                subscriptionPlansCard
                 dockSourcesCard
                 projectRulesCard
                 pricingCard
@@ -306,7 +307,7 @@ struct SettingsView: View {
         let tools = availableToolsForSubscription
         let monthTools = model.summariesByRange[.thisMonth]?.tools ?? []
         return card(L10n.t("订阅制工具")) {
-            Text(L10n.t("标记为订阅的工具按月费评估回本倍率，面板会区分按量与订阅等效价值。"))
+            Text(L10n.t("只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费，按月评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。"))
                 .font(.caption2).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
             if !tools.isEmpty {
@@ -345,10 +346,16 @@ struct SettingsView: View {
                     }
                 }
             }
-            Toggle(L10n.t("预算告警排除订阅工具"), isOn: $model.excludeSubscriptionFromBudget)
+            Toggle(L10n.t("预算告警排除订阅（工具与套餐）"), isOn: $model.excludeSubscriptionFromBudget)
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .font(.caption)
+        }
+    }
+
+    private var subscriptionPlansCard: some View {
+        card(L10n.t("跨工具订阅套餐")) {
+            SubscriptionPlansEditorView()
         }
     }
 

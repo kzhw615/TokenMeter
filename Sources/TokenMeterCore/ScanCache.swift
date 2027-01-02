@@ -11,6 +11,8 @@ public struct ScanCache: Codable, Sendable {
         public var offset: Int64
         /// 增量解析时需要沿用的上下文（如 DSH 会话当前模型）
         public var lastModel: String?
+        /// 增量解析时沿用的 provider 上下文（DSH 会话当前 provider）
+        public var lastProvider: String?
         /// 增量解析时沿用的去重签名（Codex 相邻重复 total_token_usage 去重）
         public var lastTotalSig: String?
         /// 分源迁移，避免新解析逻辑使无关的几千个缓存项失效。
@@ -25,7 +27,7 @@ public struct ScanCache: Codable, Sendable {
         var t3Inputs: String?
         var t3Samples: [T3CodexSamples.Record]?
         public init(size: Int64, mtime: Double, buckets: [UsageBucket], offset: Int64 = 0,
-                    lastModel: String? = nil, lastTotalSig: String? = nil,
+                    lastModel: String? = nil, lastProvider: String? = nil, lastTotalSig: String? = nil,
                     parserRevision: Int? = nil, threadID: String? = nil, parentID: String? = nil, project: String? = nil,
                     tailDigest: UInt64? = nil) {
             self.size = size
@@ -33,6 +35,7 @@ public struct ScanCache: Codable, Sendable {
             self.buckets = buckets
             self.offset = offset
             self.lastModel = lastModel
+            self.lastProvider = lastProvider
             self.lastTotalSig = lastTotalSig
             self.parserRevision = parserRevision
             self.threadID = threadID
@@ -131,9 +134,20 @@ public struct ScanCache: Codable, Sendable {
         return e.buckets
     }
 
+    /// 只有解析器版本匹配时才复用 SQLite 桶；版本升级后自动重读一次。
+    public func cachedBuckets(dbPath: String, parserRevision: Int) -> [UsageBucket]? {
+        guard let e = entries[dbPath], e.parserRevision == parserRevision else { return nil }
+        return cachedBuckets(dbPath: dbPath)
+    }
+
     public mutating func store(dbPath: String, buckets: [UsageBucket]) {
         guard let fp = Self.dbFingerprint(path: dbPath) else { return }
         put(Entry(size: fp.size, mtime: fp.mtime, buckets: buckets), for: dbPath)
+    }
+
+    public mutating func store(dbPath: String, buckets: [UsageBucket], parserRevision: Int) {
+        guard let fp = Self.dbFingerprint(path: dbPath) else { return }
+        put(Entry(size: fp.size, mtime: fp.mtime, buckets: buckets, parserRevision: parserRevision), for: dbPath)
     }
 
     public static func fingerprint(path: String) -> (size: Int64, mtime: Double)? {
@@ -165,9 +179,21 @@ public struct ScanCache: Codable, Sendable {
         return e.buckets
     }
 
+    /// 只有解析器版本匹配时才复用文件桶；版本升级后自动重读一次。
+    public func cachedBuckets(path: String, parserRevision: Int) -> [UsageBucket]? {
+        guard let e = entries[path], e.parserRevision == parserRevision else { return nil }
+        return cachedBuckets(path: path)
+    }
+
     public mutating func store(path: String, buckets: [UsageBucket]) {
         guard let fp = Self.fingerprint(path: path) else { return }
         put(Entry(size: fp.size, mtime: fp.mtime, buckets: buckets, offset: fp.size), for: path)
+    }
+
+    public mutating func store(path: String, buckets: [UsageBucket], parserRevision: Int) {
+        guard let fp = Self.fingerprint(path: path) else { return }
+        put(Entry(size: fp.size, mtime: fp.mtime, buckets: buckets, offset: fp.size,
+                  parserRevision: parserRevision), for: path)
     }
 
     public mutating func store(path: String, buckets: [UsageBucket], offset: Int64,

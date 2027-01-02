@@ -322,6 +322,7 @@ if opts.command == "help" {
       tokenmeter review [-r R] [--ai-provider P]  AI 用量复盘（调用本机 Codex / Claude / OpenCode）
       tokenmeter ask "问题" [-r R] [--ai-provider P]  用自然语言询问本机用量
       tokenmeter live [--json]                实时指挥台：运行中的工具 / 活跃会话 / 异常提示
+      tokenmeter subscriptions [--json]        订阅回本：跨工具套餐与单工具订阅的月度等效、月费与回本倍率
       tokenmeter serve [--port 8765]          本地只读 HTTP API（仅监听 127.0.0.1）
       tokenmeter mcp                          MCP stdio server（供其他 Agent 查询本机用量/额度/预算）
       tokenmeter import <file.csv> [--tool 工具] [--replace]  导入外部用量（Cursor、Gemini CLI 等）
@@ -427,7 +428,7 @@ default:
 
 // 只有这些命令需要扫描。拼错命令时直接报告错误，避免读取日志和写入缓存。
 enum ScanCommand: String {
-    case report, top, insights, sessions, verify, export, sources, review, ask, live
+    case report, top, insights, sessions, subscriptions, verify, export, sources, review, ask, live
 }
 guard let scanCommand = ScanCommand(rawValue: opts.command) else {
     FileHandle.standardError.write(Data("无法识别命令 \(opts.command)，请查看 tokenmeter --help\n".utf8))
@@ -551,6 +552,21 @@ case .sessions:
                                 range: opts.range, scope: scope, now: reportDate,
                                 byCost: opts.selection.byCost, limit: opts.limit)
     if opts.json { printJSON(result) } else { printSessions(result) }
+case .subscriptions:
+#if os(macOS)
+    let month = timed("summarize") {
+        Aggregator.summarizeAll(buckets: scanned.buckets, ranges: [.thisMonth], pricing: pricing,
+                               statuses: scanned.statuses, now: reportDate, series: false)[.thisMonth]!
+    }
+    let defaults = UserDefaults(suiteName: SubscriptionPlans.defaultsSuiteName) ?? .standard
+    let config = SubscriptionPlans.loadConfiguration(from: defaults)
+    let report = SubscriptionAccounting.report(month: month, plans: config.plans,
+                                               subscribedTools: config.subscribedTools, toolFees: config.toolFees)
+    if opts.json { printJSON(report) } else { printSubscriptions(report) }
+#else
+    FileHandle.standardError.write(Data("subscriptions 仅支持 macOS\n".utf8))
+    exit(2)
+#endif
 case .verify:
     var issues = DataCheck.run(buckets: scanned.buckets, statuses: scanned.statuses)
     issues += DataCheck.pricingIssues(buckets: scanned.buckets, pricing: pricing)

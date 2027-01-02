@@ -33,6 +33,8 @@ public struct UsageBucket: Codable, Hashable, Sendable {
     public var hour: Int          // 0...23
     public var tool: String
     public var model: String
+    /// 日志中记录的模型供应商 ID（如 opencode-go），用于跨工具套餐归集；旧缓存或无法识别时为 nil。
+    public var provider: String?
     public var project: String    // 项目/仓库名；未知为 "-"
     public var counts: TokenCounts
     public var requests: Int      // 模型调用次数
@@ -48,11 +50,12 @@ public struct UsageBucket: Codable, Hashable, Sendable {
     public init(day: String, hour: Int = 0, tool: String, model: String, project: String = "-",
                 counts: TokenCounts, requests: Int, longContext: Bool = false,
                 unassigned: UnassignedReason? = nil, projectInferred: Bool = false,
-                projectFromRule: Bool = false) {
+                projectFromRule: Bool = false, provider: String? = nil) {
         self.day = day
         self.hour = hour
         self.tool = tool
         self.model = model
+        self.provider = provider
         self.project = project
         self.counts = counts
         self.requests = requests
@@ -63,7 +66,7 @@ public struct UsageBucket: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case day, hour, tool, model, project, counts, requests, longContext, unassigned, projectInferred, projectFromRule
+        case day, hour, tool, model, provider, project, counts, requests, longContext, unassigned, projectInferred, projectFromRule
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,6 +75,7 @@ public struct UsageBucket: Codable, Hashable, Sendable {
         hour = try c.decodeIfPresent(Int.self, forKey: .hour) ?? 0
         tool = try c.decode(String.self, forKey: .tool)
         model = try c.decode(String.self, forKey: .model)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
         project = try c.decodeIfPresent(String.self, forKey: .project) ?? "-"
         counts = try c.decode(TokenCounts.self, forKey: .counts)
         requests = try c.decodeIfPresent(Int.self, forKey: .requests) ?? 0
@@ -423,6 +427,39 @@ public struct Summary: Codable, Sendable {
     public var inferredProjects: [String]?
     /// 含「按路径规则归类」用量的项目（UI 加「规则」标记）
     public var ruleProjects: [String]?
+    /// 按 provider 汇总的费用与工具拆分（仅含日志能识别 provider 的调用；旧缓存或无法识别的不在其中）
+    public var providers: [ProviderStat]?
+}
+
+/// 某个 provider 的用量汇总，以及对所用工具的拆分
+public struct ProviderStat: Codable, Sendable, Equatable {
+    public var provider: String
+    public var counts: TokenCounts
+    public var cost: Double
+    public var requests: Int
+    public var tools: [ProviderToolStat]
+
+    public init(provider: String, counts: TokenCounts, cost: Double, requests: Int, tools: [ProviderToolStat]) {
+        self.provider = provider
+        self.counts = counts
+        self.cost = cost
+        self.requests = requests
+        self.tools = tools
+    }
+}
+
+public struct ProviderToolStat: Codable, Sendable, Equatable {
+    public var tool: String
+    public var counts: TokenCounts
+    public var cost: Double
+    public var requests: Int
+
+    public init(tool: String, counts: TokenCounts, cost: Double, requests: Int) {
+        self.tool = tool
+        self.counts = counts
+        self.cost = cost
+        self.requests = requests
+    }
 }
 
 /// 某个工具的模型构成（parts 已按用量降序）

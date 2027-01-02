@@ -133,7 +133,7 @@ final class SourceFixtures: XCTestCase {
     // MARK: OpenCode（用量藏在 data JSON 里）
 
     func testOpenCodeFixture() {
-        let json = #"{"model":{"id":"deepseek-v4.1-flash"},"tokens":{"input":800,"output":120,"reasoning":30,"cache":{"read":2000,"write":0}},"time":{"created":1794156000000}}"#
+        let json = #"{"model":{"id":"deepseek-v4.1-flash","providerID":"opencode-go"},"tokens":{"input":800,"output":120,"reasoning":30,"cache":{"read":2000,"write":0}},"time":{"created":1794156000000}}"#
         // 新 schema：session_message.data 是 JSON，session_v2.directory 给项目归属
         let db = makeDB("opencode.db", [
             "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT);",
@@ -144,10 +144,27 @@ final class SourceFixtures: XCTestCase {
         let b = OpenCodeSource().parseForTest(dbPath: db)
         XCTAssertEqual(b.count, 1)
         XCTAssertEqual(b[0].model, "deepseek-v4.1-flash")
+        XCTAssertEqual(b[0].provider, "opencode-go")
         XCTAssertEqual(b[0].counts.input, 800)
         XCTAssertEqual(b[0].counts.output, 150, "reasoning 要并入 output")
         XCTAssertEqual(b[0].counts.cacheRead, 2000)
         XCTAssertEqual(b[0].project, "notes-bot")
+    }
+
+    func testOpenCodeOldSchemaProviderID() {
+        let json = #"{"modelID":"deepseek-v4.1-flash","providerID":"opencode-go","tokens":{"input":100,"output":20,"reasoning":0,"cache":{"read":0,"write":0}},"time":{"created":1794156000000}}"#
+        let db = makeDB("opencode-old.db", [
+            "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);",
+            "CREATE TABLE message (session_id TEXT, data TEXT);",
+            "CREATE TABLE session_message (session_id TEXT, type TEXT, data TEXT);",
+            "INSERT INTO session VALUES ('s1', '/Users/x/projects/notes-bot');",
+            "INSERT INTO message VALUES ('s1','\(json.replaceQuote)');",
+        ])
+        let b = OpenCodeSource().parseForTest(dbPath: db)
+        XCTAssertEqual(b.count, 1)
+        XCTAssertEqual(b[0].model, "deepseek-v4.1-flash")
+        XCTAssertEqual(b[0].provider, "opencode-go")
+        XCTAssertEqual(b[0].counts, TokenCounts(input: 100, output: 20, cacheRead: 0, cacheWrite: 0))
     }
 
     func testQoderSkipsNoiseBeforeDecoding() {

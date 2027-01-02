@@ -154,6 +154,7 @@ final class StatusBarController: NSObject {
             model.$burningSources.map { _ in () }.eraseToAnyPublisher(),
             model.$scanning.map { _ in () }.eraseToAnyPublisher(),
             model.$subscriptionTools.map { _ in () }.eraseToAnyPublisher(),
+            model.$subscriptionPlans.map { _ in () }.eraseToAnyPublisher(),
             model.$excludeSubscriptionFromBudget.map { _ in () }.eraseToAnyPublisher(),
             model.$budgetRevision.map { _ in () }.eraseToAnyPublisher(),
         ])
