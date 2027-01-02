@@ -52,6 +52,10 @@ struct SubscriptionSummaryView: View {
                             .font(.system(size: 9))
                             .foregroundStyle(.tertiary)
                     }
+                    Text(L10n.t("各订阅按各自扣费周期统计；费用卡与预算仍按当前范围/自然月"))
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(10)
@@ -63,7 +67,7 @@ struct SubscriptionSummaryView: View {
         let saving = report.netSaving
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                Text(L10n.t("本月等效") + " " + Fmt.cost(report.totalEquivalentCost))
+                Text(L10n.t("本周期等效") + " " + Fmt.cost(report.totalEquivalentCost))
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
                 Text("·").foregroundStyle(.tertiary)
@@ -96,7 +100,10 @@ struct SubscriptionSummaryView: View {
     }
 
     private func planRow(_ plan: SubscriptionPlanUsage) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        var valueLine = L10n.t("周期") + " " + plan.cycle.rangeLabel
+        valueLine += " · " + L10n.t("等效") + " " + Fmt.cost(plan.equivalentCost)
+        valueLine += " · \(plan.requests) " + L10n.t("次")
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 Text(plan.name)
                     .font(.caption.weight(.medium))
@@ -118,7 +125,7 @@ struct SubscriptionSummaryView: View {
                         .foregroundStyle(roi >= 1 ? Color.green : Color.secondary)
                 }
             }
-            Text(L10n.t("等效") + " \(Fmt.cost(plan.equivalentCost)) · \(plan.requests) " + L10n.t("次"))
+            Text(valueLine)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -133,7 +140,7 @@ struct SubscriptionSummaryView: View {
     }
 
     private func toolRow(_ usage: SubscriptionToolUsage) -> some View {
-        var detail = L10n.t("等效") + " " + Fmt.cost(usage.equivalentCost)
+        var detail = L10n.t("周期") + " " + usage.cycle.rangeLabel + " · " + L10n.t("等效") + " " + Fmt.cost(usage.equivalentCost)
         if usage.planCoveredCost >= 0.005 {
             detail += " · " + L10n.t("套餐已覆盖") + " " + Fmt.cost(usage.planCoveredCost)
         }

@@ -489,5 +489,15 @@ enum L10n {
         "请先修正标出的套餐": "Fix the highlighted plans first",
         "该 Provider 已有套餐": "A plan for this provider already exists",
         "已保存，订阅回本与预算将使用新套餐": "Saved. Subscription ROI and budgets will use the new plans.",
+        "已保存，订阅回本将使用新套餐与周期": "Saved. Subscription ROI will use the new plans and cycles.",
+        "本周期等效": "This cycle value",
+        "周期": "Cycle",
+        "当前周期": "Current cycle",
+        "周期起始日": "Cycle start day",
+        "每月扣费周期起始日；当月没有该日期时取月末": "Monthly billing cycle start day; uses the last day in shorter months",
+        "周期起始日需为 1–31": "Cycle start day must be 1–31",
+        "只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费与每月周期起始日（默认 1 日，遇短月取月末），按各自扣费周期评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。": "For single-tool monthly plans (e.g. Codex via ChatGPT or Claude Code via Claude). Mark a tool, enter its monthly fee and billing cycle start day (default 1; shorter months use month-end) to see ROI for its own billing cycle; use Cross-tool subscription plans below for plans shared by several tools.",
+        "用于跨工具共享的包月套餐（例如 OpenCode Go 可用于 OpenCode、DSH、Oh My Pi、OpenMausBot）。按日志里的 Provider 标识自动归集，再按 API 单价折算当前扣费周期等效价值与回本倍率；周期起始日可设为每月 1–31 日（默认 1 日，遇短月取月末）。": "Shared monthly plans across tools (e.g. OpenCode Go used from OpenCode, DSH, Oh My Pi, OpenMausBot). Usage is grouped by the provider ID in logs and valued at API prices for the current billing cycle; cycle start day can be 1–31 (default 1; shorter months use month-end).",
+        "各订阅按各自扣费周期统计；费用卡与预算仍按当前范围/自然月": "Each subscription follows its own billing cycle; the cost card and budgets still follow the selected range / calendar month.",
     ]
 }

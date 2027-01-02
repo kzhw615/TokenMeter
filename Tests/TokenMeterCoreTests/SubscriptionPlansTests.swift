@@ -6,8 +6,9 @@ final class SubscriptionPlansTests: XCTestCase {
         ModelPrice(pattern: "model-a", input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0.2, note: "test"),
     ])
 
-    private func plan(_ name: String, _ provider: String, _ fee: Double, id: String = UUID().uuidString) -> SubscriptionPlan {
-        SubscriptionPlan(id: id, name: name, provider: provider, monthlyFee: fee)
+    private func plan(_ name: String, _ provider: String, _ fee: Double,
+                      id: String = UUID().uuidString, cycle: Int = 1) -> SubscriptionPlan {
+        SubscriptionPlan(id: id, name: name, provider: provider, monthlyFee: fee, cycleStartDay: cycle)
     }
 
     func testEditorProblemsNormalizationEncodeDecode() throws {
@@ -20,7 +21,10 @@ final class SubscriptionPlansTests: XCTestCase {
             plan("P", "bar", .nan, id: "p5"),
             plan("重复", "opencode-go", 5, id: "p6"),
         ]
-        let issues = SubscriptionPlans.problems(in: plans)
+        var badCycle = plan("BadCycle", "cycle-provider", 10, id: "p7")
+        badCycle.cycleStartDay = 32
+        let allPlans = plans + [badCycle]
+        let issues = SubscriptionPlans.problems(in: allPlans)
         XCTAssertNil(issues[0])
         XCTAssertEqual(issues[1], .emptyName)
         XCTAssertEqual(issues[2], .emptyProvider)
@@ -28,6 +32,7 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(issues[4], .invalidFee)
         XCTAssertEqual(issues[5], .invalidFee)
         XCTAssertEqual(issues[6], .duplicateProvider(0))
+        XCTAssertEqual(issues[7], .invalidCycleDay)
 
         let clean = SubscriptionPlans.normalized(plans)
         XCTAssertEqual(clean.count, 1)
@@ -35,6 +40,7 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(clean[0].name, "OpenCode Go")
         XCTAssertEqual(clean[0].provider, "opencode-go")
         XCTAssertEqual(clean[0].monthlyFee, 10)
+        XCTAssertEqual(clean[0].cycleStartDay, 1)
         XCTAssertTrue(SubscriptionPlans.problems(in: []).isEmpty)
 
         let data = try XCTUnwrap(SubscriptionPlans.encode(plans))
@@ -43,6 +49,10 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(SubscriptionPlans.decode(Data("[]".utf8)), [])
         XCTAssertEqual(SubscriptionPlans.suggestedName(for: "opencode-go"), "OpenCode Go")
         XCTAssertEqual(SubscriptionPlans.suggestedName(for: "my-provider"), "My Provider")
+
+        // 0.22.39 保存的套餐没有 cycleStartDay，解码时自动迁移为 1 日（自然月）
+        let legacy = Data(#"[{"id":"old","name":"Old","provider":"opencode-go","monthlyFee":10}]"#.utf8)
+        XCTAssertEqual(SubscriptionPlans.decode(legacy).first?.cycleStartDay, 1)
     }
 
     func testProviderFamiliesAndAccountingAcrossTools() throws {
@@ -76,8 +86,8 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(providers[0].tools.map(\.cost), [5, 4, 3, 1])
 
         let plans = [plan(" OpenCode Go ", " OPENCODE-GO ", 10, id: "plan-1")]
-        let report = SubscriptionAccounting.report(month: month, plans: plans,
-                                                   subscribedTools: ["DSH"], toolFees: ["DSH": 5])
+        let report = SubscriptionAccounting.report(buckets: buckets, pricing: pricing, plans: plans,
+                                                   subscribedTools: ["DSH"], toolFees: ["DSH": 5], now: now)
         XCTAssertEqual(report.plans.count, 1)
         let planUsage = try XCTUnwrap(report.plans.first)
         XCTAssertEqual(planUsage.id, "plan-1")
@@ -88,12 +98,18 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(planUsage.requests, 5)
         XCTAssertEqual(planUsage.tokens, 13_000_000)
         XCTAssertEqual(planUsage.byTool.map(\.tool), ["OpenMausBot", "Oh My Pi", "DSH", "OpenCode"])
+        XCTAssertEqual(planUsage.cycleStartDay, 1)
+        XCTAssertEqual(planUsage.cycle.startDay, "2027-01-01")
+        XCTAssertEqual(planUsage.cycle.endDay, "2027-01-31")
+        XCTAssertEqual(planUsage.cycle.rangeLabel, "01/01–01/31")
         XCTAssertEqual(report.planCoveredCost(forTool: "DSH"), 3.0, accuracy: 0.0001)
         XCTAssertEqual(report.planNames(coveringTool: "DSH"), ["OpenCode Go"])
         XCTAssertEqual(report.planCoveredCost(forTool: "Codex"), 0)
 
         let toolUsage = try XCTUnwrap(report.tools.first)
         XCTAssertEqual(toolUsage.tool, "DSH")
+        XCTAssertEqual(toolUsage.cycleStartDay, 1)
+        XCTAssertEqual(toolUsage.cycle.endDay, "2027-01-31")
         XCTAssertEqual(toolUsage.monthlyFee, 5)
         XCTAssertEqual(toolUsage.planCoveredCost, 3.0, accuracy: 0.0001)
         XCTAssertEqual(toolUsage.equivalentCost, 3.0, accuracy: 0.0001)
@@ -117,7 +133,8 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(monthCoverage.paygCost, 6.0, accuracy: 0.0001)
 
         // 只有单工具订阅时保持旧口径
-        let toolOnly = SubscriptionAccounting.report(month: month, plans: [], subscribedTools: ["Codex"], toolFees: ["Codex": 20])
+        let toolOnly = SubscriptionAccounting.report(buckets: buckets, pricing: pricing, plans: [],
+                                                     subscribedTools: ["Codex"], toolFees: ["Codex": 20], now: now)
         XCTAssertEqual(toolOnly.plans.count, 0)
         XCTAssertEqual(toolOnly.tools.first?.equivalentCost ?? -1, 6.0, accuracy: 0.0001)
         XCTAssertEqual(try XCTUnwrap(toolOnly.overallROI), 0.3, accuracy: 0.0001)
@@ -130,11 +147,13 @@ final class SubscriptionPlansTests: XCTestCase {
         let none = SubscriptionAccounting.coverage(for: day, plans: [], subscribedTools: [])
         XCTAssertEqual(none.coveredCost, 0)
         XCTAssertEqual(none.paygCost, 21.0, accuracy: 0.0001)
-        let empty = SubscriptionAccounting.report(month: month, plans: [], subscribedTools: [], toolFees: [:])
+        let empty = SubscriptionAccounting.report(buckets: buckets, pricing: pricing, plans: [],
+                                                  subscribedTools: [], toolFees: [:], now: now)
         XCTAssertTrue(empty.isEmpty)
         XCTAssertNil(empty.overallROI)
-        let miss = SubscriptionAccounting.report(month: month, plans: [plan("Other", "other-provider", 10)],
-                                                 subscribedTools: [], toolFees: [:])
+        let miss = SubscriptionAccounting.report(buckets: buckets, pricing: pricing,
+                                                 plans: [plan("Other", "other-provider", 10)],
+                                                 subscribedTools: [], toolFees: [:], now: now)
         XCTAssertEqual(miss.plans.first?.equivalentCost, 0)
         XCTAssertEqual(miss.plans.first?.roi, 0)
         XCTAssertEqual(miss.totalMonthlyFee, 10)
@@ -177,8 +196,9 @@ final class SubscriptionPlansTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(["Codex", "OpenCode"], forKey: "subscriptionTools")
         defaults.set(try JSONEncoder().encode(["Codex": 100.0, "OpenCode": 10.0]), forKey: "subscriptionFees")
+        defaults.set(try JSONEncoder().encode(["Codex": 15, "OpenCode": 1]), forKey: "subscriptionCycleStartDays")
         defaults.set(try XCTUnwrap(SubscriptionPlans.encode([
-            plan("OpenCode Go", " OPENCODE-GO ", 10, id: "plan-1"),
+            plan("OpenCode Go", " OPENCODE-GO ", 10, id: "plan-1", cycle: 15),
         ])), forKey: "subscriptionPlans")
 
         let config = SubscriptionPlans.loadConfiguration(from: defaults)
@@ -187,9 +207,95 @@ final class SubscriptionPlansTests: XCTestCase {
         XCTAssertEqual(config.plans[0].name, "OpenCode Go")
         XCTAssertEqual(config.plans[0].provider, "opencode-go")
         XCTAssertEqual(config.plans[0].monthlyFee, 10)
+        XCTAssertEqual(config.plans[0].cycleStartDay, 15)
         XCTAssertEqual(config.subscribedTools, ["Codex", "OpenCode"])
         XCTAssertEqual(config.toolFees["Codex"], 100)
         XCTAssertEqual(config.toolFees["OpenCode"], 10)
+        XCTAssertEqual(config.toolCycleStartDays["Codex"], 15)
+        XCTAssertEqual(config.toolCycleStartDays["OpenCode"], 1)
         XCTAssertTrue(SubscriptionPlans.loadConfiguration(from: UserDefaults(suiteName: "tokenmeter.empty.\(UUID().uuidString)")!).isEmpty)
+    }
+
+    func testBillingCycleRangesIncludingMidMonthAndShortMonths() {
+        let cal = Calendar.current
+        func day(_ y: Int, _ m: Int, _ d: Int) -> Date {
+            cal.date(from: DateComponents(year: y, month: m, day: d, hour: 12))!
+        }
+        // 每月 15 日为起始日：2 日仍在上一周期（12/15–01/14），15 日进入新周期
+        let before = SubscriptionAccounting.currentCycle(anchorDay: 15, now: day(2027, 1, 2), calendar: cal)
+        XCTAssertEqual(before.anchorDay, 15)
+        XCTAssertEqual(before.startDay, "2026-12-15")
+        XCTAssertEqual(before.endDay, "2027-01-14")
+        XCTAssertEqual(before.rangeLabel, "2026/12/15–2027/01/14")
+        let onAnchor = SubscriptionAccounting.currentCycle(anchorDay: 15, now: day(2027, 1, 15), calendar: cal)
+        XCTAssertEqual(onAnchor.startDay, "2027-01-15")
+        XCTAssertEqual(onAnchor.endDay, "2027-02-14")
+        XCTAssertEqual(onAnchor.rangeLabel, "01/15–02/14")
+        // 31 日在 2 月取月末：2/10 属于 1/31–2/27，2/28 开始新周期（2/28–3/30）
+        let feb10 = SubscriptionAccounting.currentCycle(anchorDay: 31, now: day(2027, 2, 10), calendar: cal)
+        XCTAssertEqual(feb10.startDay, "2027-01-31")
+        XCTAssertEqual(feb10.endDay, "2027-02-27")
+        let feb28 = SubscriptionAccounting.currentCycle(anchorDay: 31, now: day(2027, 2, 28), calendar: cal)
+        XCTAssertEqual(feb28.startDay, "2027-02-28")
+        XCTAssertEqual(feb28.endDay, "2027-03-30")
+        // 1 日等价自然月；入参越界按 1...31 夹取
+        let natural = SubscriptionAccounting.currentCycle(anchorDay: 1, now: day(2027, 1, 2), calendar: cal)
+        XCTAssertEqual(natural.startDay, "2027-01-01")
+        XCTAssertEqual(natural.endDay, "2027-01-31")
+        XCTAssertEqual(SubscriptionAccounting.currentCycle(anchorDay: 0, now: day(2027, 1, 2), calendar: cal).anchorDay, 1)
+        XCTAssertEqual(SubscriptionAccounting.currentCycle(anchorDay: 99, now: day(2027, 1, 2), calendar: cal).anchorDay, 31)
+    }
+
+    func testCustomCycleAccountingAcrossPlansAndToolsWithOverlap() throws {
+        let cal = Calendar.current
+        let now = cal.date(from: DateComponents(year: 2027, month: 2, day: 20, hour: 12))!
+        func b(_ day: String, _ tool: String, _ provider: String?, _ input: Int64) -> UsageBucket {
+            UsageBucket(day: day, hour: 10, tool: tool, model: "model-a", project: "P",
+                        counts: TokenCounts(input: input), requests: 1, provider: provider)
+        }
+        let buckets = [
+            b("2027-01-10", "DSH", "opencode-go", 10_000_000),      // 不在任何当前周期
+            b("2027-02-05", "DSH", "opencode-go", 2_000_000),       // 工具周期内，套餐周期外
+            b("2027-02-10", "DSH", "opencode-go", 3_000_000),       // 工具周期内，套餐周期外
+            b("2027-02-16", "DSH", "opencode-go", 4_000_000),       // 两者都覆盖
+            b("2027-02-18", "Oh My Pi", "opencode-go", 5_000_000),  // 套餐周期内（非 DSH）
+            b("2027-02-19", "DSH", "deepseek-official", 6_000_000), // 工具周期内，非套餐
+        ]
+        let plan = plan("OpenCode Go", "opencode-go", 10, id: "plan-1", cycle: 15)
+        let report = SubscriptionAccounting.report(
+            buckets: buckets, pricing: pricing, plans: [plan],
+            subscribedTools: ["DSH"], toolFees: ["DSH": 5],
+            toolCycleStartDays: ["DSH": 1], now: now, calendar: cal)
+
+        let p = try XCTUnwrap(report.plans.first)
+        XCTAssertEqual(p.cycle.startDay, "2027-02-15")
+        XCTAssertEqual(p.cycle.endDay, "2027-03-14")
+        XCTAssertEqual(p.equivalentCost, 9.0, accuracy: 0.0001, "02/16 $4 + 02/18 $5；02/05、02/10、02/19 不在套餐周期")
+        XCTAssertEqual(try XCTUnwrap(p.roi), 0.9, accuracy: 0.0001)
+        XCTAssertEqual(p.byTool.map(\.tool), ["Oh My Pi", "DSH"])
+        XCTAssertEqual(p.byTool.map(\.equivalentCost), [5.0, 4.0])
+
+        let t = try XCTUnwrap(report.tools.first)
+        XCTAssertEqual(t.tool, "DSH")
+        XCTAssertEqual(t.cycle.startDay, "2027-02-01")
+        XCTAssertEqual(t.cycle.endDay, "2027-02-28")
+        XCTAssertEqual(t.equivalentCost, 11.0, accuracy: 0.0001, "02/05 $2 + 02/10 $3 + 02/19 $6；02/16 被套餐覆盖、01 月不在工具周期")
+        XCTAssertEqual(t.planCoveredCost, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(t.requests, 3)
+        XCTAssertEqual(t.tokens, 11_000_000)
+        XCTAssertEqual(try XCTUnwrap(t.roi), 2.2, accuracy: 0.0001)
+        XCTAssertEqual(report.totalMonthlyFee, 15)
+        XCTAssertEqual(report.totalEquivalentCost, 20.0, accuracy: 0.0001)
+        XCTAssertEqual(report.netSaving, 5.0, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(report.overallROI), 20.0 / 15.0, accuracy: 0.0001)
+
+        // 费用卡/预算的 coverage 仍按所选自然月 summary，不跟随扣费周期
+        let month = try XCTUnwrap(Aggregator.summarizeAll(
+            buckets: buckets, ranges: [.thisMonth], pricing: pricing, statuses: [], now: now, series: false)[.thisMonth])
+        let cov = SubscriptionAccounting.coverage(for: month, plans: [plan], subscribedTools: ["DSH"])
+        XCTAssertEqual(cov.totalCost, 20.0, accuracy: 0.0001)
+        XCTAssertEqual(cov.planCoveredCost, 14.0, accuracy: 0.0001)
+        XCTAssertEqual(cov.toolCoveredCost, 6.0, accuracy: 0.0001)
+        XCTAssertEqual(cov.paygCost, 0)
     }
 }

@@ -554,14 +554,15 @@ case .sessions:
     if opts.json { printJSON(result) } else { printSessions(result) }
 case .subscriptions:
 #if os(macOS)
-    let month = timed("summarize") {
-        Aggregator.summarizeAll(buckets: scanned.buckets, ranges: [.thisMonth], pricing: pricing,
-                               statuses: scanned.statuses, now: reportDate, series: false)[.thisMonth]!
-    }
     let defaults = UserDefaults(suiteName: SubscriptionPlans.defaultsSuiteName) ?? .standard
     let config = SubscriptionPlans.loadConfiguration(from: defaults)
-    let report = SubscriptionAccounting.report(month: month, plans: config.plans,
-                                               subscribedTools: config.subscribedTools, toolFees: config.toolFees)
+    let report = timed("subscriptions") {
+        SubscriptionAccounting.report(
+            buckets: scanned.buckets, pricing: pricing,
+            plans: config.plans, subscribedTools: config.subscribedTools,
+            toolFees: config.toolFees, toolCycleStartDays: config.toolCycleStartDays,
+            now: reportDate)
+    }
     if opts.json { printJSON(report) } else { printSubscriptions(report) }
 #else
     FileHandle.standardError.write(Data("subscriptions 仅支持 macOS\n".utf8))

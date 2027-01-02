@@ -5,13 +5,31 @@ public struct SubscriptionPlan: Codable, Equatable, Hashable, Identifiable, Send
     public var id: String
     public var name: String
     public var provider: String
+    /// 每月扣费周期起始日（1...31，默认 1 = 自然月；当月没有该日期时取月末）。
+    public var cycleStartDay: Int
     public var monthlyFee: Double
 
-    public init(id: String = UUID().uuidString, name: String, provider: String, monthlyFee: Double) {
+    public init(id: String = UUID().uuidString, name: String, provider: String,
+                monthlyFee: Double, cycleStartDay: Int = 1) {
         self.id = id
         self.name = name
         self.provider = provider
+        self.cycleStartDay = min(31, max(1, cycleStartDay))
         self.monthlyFee = monthlyFee
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, provider, monthlyFee, cycleStartDay
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        provider = try c.decode(String.self, forKey: .provider)
+        monthlyFee = try c.decode(Double.self, forKey: .monthlyFee)
+        // 0.22.39 及更早保存的套餐没有 cycleStartDay，按自然月 1 日迁移。
+        cycleStartDay = min(31, max(1, try c.decodeIfPresent(Int.self, forKey: .cycleStartDay) ?? 1))
     }
 }
 
@@ -21,6 +39,7 @@ public enum SubscriptionPlanProblem: Equatable, Sendable {
     case emptyProvider
     case invalidProvider
     case invalidFee
+    case invalidCycleDay
     /// 与前面第 N 条（0 起）套餐的 provider 重复。
     case duplicateProvider(Int)
 }
@@ -60,6 +79,8 @@ public enum SubscriptionPlans {
             firstProvider[provider] = index
             if !plan.monthlyFee.isFinite || plan.monthlyFee <= 0 {
                 issues[index] = .invalidFee
+            } else if !(1...31).contains(plan.cycleStartDay) {
+                issues[index] = .invalidCycleDay
             }
         }
         return issues
@@ -77,7 +98,8 @@ public enum SubscriptionPlans {
                 id: plan.id,
                 name: plan.name.trimmingCharacters(in: .whitespacesAndNewlines),
                 provider: provider,
-                monthlyFee: plan.monthlyFee))
+                monthlyFee: plan.monthlyFee,
+                cycleStartDay: plan.cycleStartDay))
         }
         return out
     }
@@ -121,7 +143,13 @@ public enum SubscriptionPlans {
            let decoded = try? JSONDecoder().decode([String: Double].self, from: data) {
             fees = decoded
         }
-        return SubscriptionConfiguration(plans: plans, subscribedTools: tools, toolFees: fees)
+        var cycles: [String: Int] = [:]
+        if let data = defaults.data(forKey: "subscriptionCycleStartDays"),
+           let decoded = try? JSONDecoder().decode([String: Int].self, from: data) {
+            cycles = decoded.mapValues { min(31, max(1, $0)) }
+        }
+        return SubscriptionConfiguration(plans: plans, subscribedTools: tools,
+                                         toolFees: fees, toolCycleStartDays: cycles)
     }
 }
 
@@ -129,17 +157,43 @@ public struct SubscriptionConfiguration: Equatable, Sendable {
     public var plans: [SubscriptionPlan]
     public var subscribedTools: Set<String>
     public var toolFees: [String: Double]
+    public var toolCycleStartDays: [String: Int]
 
-    public init(plans: [SubscriptionPlan] = [], subscribedTools: Set<String> = [], toolFees: [String: Double] = [:]) {
+    public init(plans: [SubscriptionPlan] = [], subscribedTools: Set<String> = [],
+                toolFees: [String: Double] = [:], toolCycleStartDays: [String: Int] = [:]) {
         self.plans = plans
         self.subscribedTools = subscribedTools
         self.toolFees = toolFees
+        self.toolCycleStartDays = toolCycleStartDays
     }
 
     public var isEmpty: Bool { plans.isEmpty && subscribedTools.isEmpty }
 }
 
 // MARK: - 回本与费用归集
+
+/// 当前扣费周期：每月 `anchorDay` 日开始新周期，到下次起始日前一天结束；
+/// 当月没有该日期时取月末（例如 31 日 → 2 月 28/29 日）。
+public struct SubscriptionCycle: Codable, Equatable, Sendable {
+    public var anchorDay: Int
+    public var startDay: String
+    public var endDay: String
+
+    public init(anchorDay: Int, startDay: String, endDay: String) {
+        self.anchorDay = min(31, max(1, anchorDay))
+        self.startDay = startDay
+        self.endDay = endDay
+    }
+
+    /// 展示用短范围：同年 `12/15–01/14`；跨年 `2026/12/15–2027/01/14`。
+    public var rangeLabel: String {
+        let s = startDay.split(separator: "-")
+        let e = endDay.split(separator: "-")
+        guard s.count == 3, e.count == 3 else { return "\(startDay) ~ \(endDay)" }
+        if s[0] == e[0] { return "\(s[1])/\(s[2])–\(e[1])/\(e[2])" }
+        return "\(s[0])/\(s[1])/\(s[2])–\(e[0])/\(e[1])/\(e[2])"
+    }
+}
 
 public struct SubscriptionPlanShare: Codable, Equatable, Sendable, Identifiable {
     public var id: String { tool }
@@ -156,11 +210,13 @@ public struct SubscriptionPlanShare: Codable, Equatable, Sendable, Identifiable 
     }
 }
 
-/// 一个跨工具套餐的本月等效价值与回本倍率。
+/// 一个跨工具套餐在当前扣费周期的等效价值与回本倍率。
 public struct SubscriptionPlanUsage: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
     public var provider: String
+    public var cycleStartDay: Int
+    public var cycle: SubscriptionCycle
     public var monthlyFee: Double
     public var equivalentCost: Double
     public var roi: Double?
@@ -168,11 +224,14 @@ public struct SubscriptionPlanUsage: Codable, Equatable, Sendable, Identifiable 
     public var tokens: Int64
     public var byTool: [SubscriptionPlanShare]
 
-    public init(id: String, name: String, provider: String, monthlyFee: Double, equivalentCost: Double,
+    public init(id: String, name: String, provider: String, cycleStartDay: Int = 1,
+                cycle: SubscriptionCycle, monthlyFee: Double, equivalentCost: Double,
                 roi: Double?, requests: Int, tokens: Int64, byTool: [SubscriptionPlanShare]) {
         self.id = id
         self.name = name
         self.provider = provider
+        self.cycleStartDay = cycleStartDay
+        self.cycle = cycle
         self.monthlyFee = monthlyFee
         self.equivalentCost = equivalentCost
         self.roi = roi
@@ -182,10 +241,12 @@ public struct SubscriptionPlanUsage: Codable, Equatable, Sendable, Identifiable 
     }
 }
 
-/// 单工具订阅的本月等效价值（已扣除被跨工具套餐覆盖的部分，避免重复计算）。
+/// 单工具订阅在当前扣费周期的等效价值（已扣除被跨工具套餐覆盖的部分，避免重复计算）。
 public struct SubscriptionToolUsage: Codable, Equatable, Sendable, Identifiable {
     public var id: String { tool }
     public var tool: String
+    public var cycleStartDay: Int
+    public var cycle: SubscriptionCycle
     public var monthlyFee: Double
     public var equivalentCost: Double
     public var planCoveredCost: Double
@@ -193,9 +254,12 @@ public struct SubscriptionToolUsage: Codable, Equatable, Sendable, Identifiable 
     public var requests: Int
     public var tokens: Int64
 
-    public init(tool: String, monthlyFee: Double, equivalentCost: Double, planCoveredCost: Double,
+    public init(tool: String, cycleStartDay: Int = 1, cycle: SubscriptionCycle,
+                monthlyFee: Double, equivalentCost: Double, planCoveredCost: Double,
                 roi: Double?, requests: Int, tokens: Int64) {
         self.tool = tool
+        self.cycleStartDay = cycleStartDay
+        self.cycle = cycle
         self.monthlyFee = monthlyFee
         self.equivalentCost = equivalentCost
         self.planCoveredCost = planCoveredCost
@@ -260,62 +324,135 @@ public struct SubscriptionCoverage: Codable, Equatable, Sendable {
 }
 
 public enum SubscriptionAccounting {
-    /// 本月回本报表。跨工具套餐按 provider 匹配 summary.providers；单工具订阅按工具匹配，
-    /// 并扣除已被套餐覆盖的部分，保证同一笔调用只计入一次等效价值。
-    public static func report(month: Summary, plans: [SubscriptionPlan],
-                              subscribedTools: Set<String>, toolFees: [String: Double]) -> SubscriptionSummary {
-        let cleanPlans = SubscriptionPlans.normalized(plans)
+    /// 当前扣费周期。`anchorDay` 1...31；当月没有该日期时取月末。
+    /// 今天在起始日之前时归入上个月开始的周期（如 2 日 + 起始日 15 日 → 上月 15 日至本月 14 日）。
+    public static func currentCycle(anchorDay rawAnchor: Int, now: Date = Date(),
+                                    calendar: Calendar = .current) -> SubscriptionCycle {
+        let anchor = min(31, max(1, rawAnchor))
+        let today = calendar.startOfDay(for: now)
+        func anchorDate(year: Int, month: Int) -> Date {
+            let first = calendar.date(from: DateComponents(year: year, month: month, day: 1)) ?? today
+            let monthStart = calendar.startOfDay(for: first)
+            let days = calendar.range(of: .day, in: .month, for: monthStart)?.count ?? 28
+            let day = min(anchor, days)
+            return calendar.date(byAdding: .day, value: day - 1, to: monthStart) ?? monthStart
+        }
+        func monthStart(offset: Int) -> Date {
+            let comps = calendar.dateComponents([.year, .month], from: today)
+            let first = calendar.date(from: comps) ?? today
+            let shifted = calendar.date(byAdding: .month, value: offset, to: first) ?? first
+            return calendar.startOfDay(for: shifted)
+        }
+        let y = calendar.component(.year, from: today)
+        let m = calendar.component(.month, from: today)
+        let thisStart = anchorDate(year: y, month: m)
+        let start: Date
+        let nextStart: Date
+        if thisStart <= today {
+            start = thisStart
+            let nextMonth = monthStart(offset: 1)
+            nextStart = anchorDate(year: calendar.component(.year, from: nextMonth),
+                                   month: calendar.component(.month, from: nextMonth))
+        } else {
+            let prevMonth = monthStart(offset: -1)
+            start = anchorDate(year: calendar.component(.year, from: prevMonth),
+                               month: calendar.component(.month, from: prevMonth))
+            nextStart = thisStart
+        }
+        let end = calendar.date(byAdding: .day, value: -1, to: nextStart) ?? start
+        return SubscriptionCycle(anchorDay: anchor,
+                                 startDay: DayKey.key(for: start, calendar: calendar),
+                                 endDay: DayKey.key(for: end, calendar: calendar))
+    }
 
-        var byProvider: [String: ProviderStat] = [:]
-        for raw in month.providers ?? [] {
-            guard let key = UsageProvider.normalize(raw.provider) else { continue }
-            if var existing = byProvider[key] {
-                existing.counts += raw.counts
-                existing.cost += raw.cost
-                existing.requests += raw.requests
-                existing.tools = mergeProviderTools(existing.tools, raw.tools)
-                byProvider[key] = existing
-            } else {
-                byProvider[key] = raw
+    /// 当前扣费周期的回本报表。每个套餐/单工具订阅按自己的 `cycleStartDay`（缺省 1 = 自然月）
+    /// 汇总对应 provider/工具的等效价值；单工具订阅会扣除已被跨工具套餐覆盖的调用，
+    /// 即使两者周期不同也不会重复计等效价值。费用始终按月费计算，`roi = 等效 / 月费`。
+    public static func report(buckets: [UsageBucket], pricing: PricingTable,
+                              plans: [SubscriptionPlan], subscribedTools: Set<String>,
+                              toolFees: [String: Double], toolCycleStartDays: [String: Int] = [:],
+                              now: Date = Date(), calendar: Calendar = .current) -> SubscriptionSummary {
+        let cleanPlans = SubscriptionPlans.normalized(plans)
+        let todayKey = DayKey.key(for: calendar.startOfDay(for: now), calendar: calendar)
+
+        // 一次计算每条分桶的等效费用，保证与费用页/预算使用同一价格与闲时规则。
+        var quotePricing = BucketPricing(pricing)
+        var costs = [Double](repeating: 0, count: buckets.count)
+        for (i, b) in buckets.enumerated() { costs[i] = quotePricing.quote(b).cost }
+
+        struct PlanAccumulator {
+            var cost = 0.0
+            var requests = 0
+            var tokens: Int64 = 0
+            var tools: [String: (cost: Double, requests: Int, tokens: Int64)] = [:]
+        }
+        var planAccs = [PlanAccumulator](repeating: PlanAccumulator(), count: cleanPlans.count)
+        let planCycles = cleanPlans.map {
+            currentCycle(anchorDay: $0.cycleStartDay, now: now, calendar: calendar)
+        }
+        let planProviders = cleanPlans.map { SubscriptionPlans.normalizeProvider($0.provider) }
+        // 记录哪些调用已被自己的跨工具套餐周期覆盖；单工具订阅据此避免重复计等效。
+        var planCovered = [Bool](repeating: false, count: buckets.count)
+        for (i, b) in buckets.enumerated() where b.day <= todayKey {
+            let provider = UsageProvider.normalize(b.provider)
+            for pi in cleanPlans.indices {
+                guard provider == planProviders[pi],
+                      b.day >= planCycles[pi].startDay, b.day <= planCycles[pi].endDay else { continue }
+                planCovered[i] = true
+                planAccs[pi].cost += costs[i]
+                planAccs[pi].requests += b.requests
+                planAccs[pi].tokens += b.counts.total
+                var t = planAccs[pi].tools[b.tool] ?? (0, 0, 0)
+                t.cost += costs[i]
+                t.requests += b.requests
+                t.tokens += b.counts.total
+                planAccs[pi].tools[b.tool] = t
             }
         }
 
         var planUsages: [SubscriptionPlanUsage] = []
-        var planCoveredByTool: [String: Double] = [:]
-        var planCoveredCountsByTool: [String: Int64] = [:]
-        var planCoveredRequestsByTool: [String: Int] = [:]
-        for plan in cleanPlans {
-            let provider = SubscriptionPlans.normalizeProvider(plan.provider)
-            let stat = byProvider[provider]
-            let byTool = (stat?.tools ?? []).map {
-                SubscriptionPlanShare(tool: $0.tool, equivalentCost: $0.cost,
-                                      requests: $0.requests, tokens: $0.counts.total)
+        for pi in cleanPlans.indices {
+            let plan = cleanPlans[pi]
+            let acc = planAccs[pi]
+            let provider = planProviders[pi]
+            let byTool = acc.tools.map {
+                SubscriptionPlanShare(tool: $0.key, equivalentCost: $0.value.cost,
+                                      requests: $0.value.requests, tokens: $0.value.tokens)
             }.sorted { ($0.equivalentCost, $0.tokens) > ($1.equivalentCost, $1.tokens) }
-            let equivalent = stat?.cost ?? 0
             planUsages.append(SubscriptionPlanUsage(
-                id: plan.id, name: plan.name, provider: provider, monthlyFee: plan.monthlyFee,
-                equivalentCost: equivalent, roi: plan.monthlyFee > 0 ? equivalent / plan.monthlyFee : nil,
-                requests: stat?.requests ?? 0, tokens: stat?.counts.total ?? 0, byTool: byTool))
-            for share in byTool {
-                planCoveredByTool[share.tool, default: 0] += share.equivalentCost
-                planCoveredCountsByTool[share.tool, default: 0] += share.tokens
-                planCoveredRequestsByTool[share.tool, default: 0] += share.requests
-            }
+                id: plan.id, name: plan.name, provider: provider,
+                cycleStartDay: plan.cycleStartDay, cycle: planCycles[pi],
+                monthlyFee: plan.monthlyFee, equivalentCost: acc.cost,
+                roi: plan.monthlyFee > 0 ? acc.cost / plan.monthlyFee : nil,
+                requests: acc.requests, tokens: acc.tokens, byTool: byTool))
         }
 
         var toolUsages: [SubscriptionToolUsage] = []
-        let candidateTools = Set(month.tools.map(\.tool)).union(subscribedTools)
-        for tool in candidateTools where subscribedTools.contains(tool) {
-            let stat = month.tools.first { $0.tool == tool }
+        let usedTools = Set(buckets.filter { $0.day <= todayKey }.map(\.tool))
+        for tool in usedTools.union(subscribedTools) where subscribedTools.contains(tool) {
+            let anchor = min(31, max(1, toolCycleStartDays[tool] ?? 1))
             let fee = toolFees[tool] ?? 0
-            guard stat != nil || fee > 0 else { continue }
-            let toolCost = stat?.cost ?? 0
-            let covered = min(toolCost, planCoveredByTool[tool] ?? 0)
-            let equivalent = max(0, toolCost - covered)
-            let requests = max(0, (stat?.requests ?? 0) - (planCoveredRequestsByTool[tool] ?? 0))
-            let tokens = max(0, (stat?.counts.total ?? 0) - (planCoveredCountsByTool[tool] ?? 0))
+            let cycle = currentCycle(anchorDay: anchor, now: now, calendar: calendar)
+            var equivalent = 0.0
+            var coveredCost = 0.0
+            var requests = 0
+            var tokens: Int64 = 0
+            var hasBucket = false
+            for (i, b) in buckets.enumerated()
+            where b.tool == tool && b.day <= todayKey && b.day >= cycle.startDay && b.day <= cycle.endDay {
+                hasBucket = true
+                if planCovered[i] {
+                    coveredCost += costs[i]
+                } else {
+                    equivalent += costs[i]
+                    requests += b.requests
+                    tokens += b.counts.total
+                }
+            }
+            guard hasBucket || fee > 0 else { continue }
             toolUsages.append(SubscriptionToolUsage(
-                tool: tool, monthlyFee: fee, equivalentCost: equivalent, planCoveredCost: covered,
+                tool: tool, cycleStartDay: anchor, cycle: cycle,
+                monthlyFee: fee, equivalentCost: equivalent, planCoveredCost: coveredCost,
                 roi: fee > 0 ? equivalent / fee : nil, requests: requests, tokens: tokens))
         }
         toolUsages.sort { ($0.equivalentCost, $0.tool) > ($1.equivalentCost, $1.tool) }
@@ -324,7 +461,7 @@ public enum SubscriptionAccounting {
         let totalEquivalent = planUsages.reduce(0) { $0 + $1.equivalentCost }
             + toolUsages.reduce(0) { $0 + $1.equivalentCost }
         return SubscriptionSummary(
-            generatedAt: month.generatedAt, plans: planUsages, tools: toolUsages,
+            generatedAt: now, plans: planUsages, tools: toolUsages,
             totalMonthlyFee: totalFee, totalEquivalentCost: totalEquivalent,
             netSaving: totalEquivalent - totalFee,
             overallROI: totalFee > 0 ? totalEquivalent / totalFee : nil)
@@ -361,20 +498,5 @@ public enum SubscriptionAccounting {
         return SubscriptionCoverage(
             totalCost: total, planCoveredCost: planClamped, toolCoveredCost: toolClamped,
             coveredCost: covered, paygCost: max(0, total - covered))
-    }
-
-    private static func mergeProviderTools(_ lhs: [ProviderToolStat], _ rhs: [ProviderToolStat]) -> [ProviderToolStat] {
-        var map: [String: ProviderToolStat] = [:]
-        for item in lhs + rhs {
-            if var existing = map[item.tool] {
-                existing.counts += item.counts
-                existing.cost += item.cost
-                existing.requests += item.requests
-                map[item.tool] = existing
-            } else {
-                map[item.tool] = item
-            }
-        }
-        return map.values.sorted { ($0.cost, $0.counts.total) > ($1.cost, $1.counts.total) }
     }
 }

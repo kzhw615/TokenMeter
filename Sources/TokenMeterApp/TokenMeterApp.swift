@@ -269,6 +269,18 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    /// 单工具订阅的每月扣费周期起始日（1...31；缺省 1 = 自然月）
+    @Published var subscriptionCycleStartDays: [String: Int] = {
+        guard let data = UserDefaults.standard.data(forKey: "subscriptionCycleStartDays"),
+              let map = try? JSONDecoder().decode([String: Int].self, from: data) else { return [:] }
+        return map.mapValues { min(31, max(1, $0)) }
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(subscriptionCycleStartDays) {
+                UserDefaults.standard.set(data, forKey: "subscriptionCycleStartDays")
+            }
+        }
+    }
     /// 跨工具订阅套餐（按 provider 归集，如 OpenCode Go 的 opencode-go）
     @Published var subscriptionPlans: [SubscriptionPlan] = {
         guard let data = UserDefaults.standard.data(forKey: "subscriptionPlans") else { return [] }

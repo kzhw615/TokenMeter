@@ -51,6 +51,16 @@ extension AppModel {
         else { subscriptionFees[tool] = fee }
     }
 
+    func subscriptionCycleStartDay(for tool: String) -> Int {
+        min(31, max(1, subscriptionCycleStartDays[tool] ?? 1))
+    }
+
+    func setSubscriptionCycleStartDay(_ day: Int, for tool: String) {
+        let clamped = min(31, max(1, day))
+        if clamped == 1 { subscriptionCycleStartDays.removeValue(forKey: tool) }
+        else { subscriptionCycleStartDays[tool] = clamped }
+    }
+
     func costBreakdown(for s: Summary) -> (payg: Double, subscription: Double) {
         guard !subscriptionTools.isEmpty || !subscriptionPlans.isEmpty else { return (s.cost, 0) }
         let coverage = SubscriptionAccounting.coverage(for: s, plans: subscriptionPlans,
@@ -58,11 +68,14 @@ extension AppModel {
         return (coverage.paygCost, coverage.coveredCost)
     }
 
-    /// 本月订阅回本报表（跨工具套餐 + 单工具订阅，已去重）。
+    /// 当前扣费周期的订阅回本报表（每个套餐/单工具订阅按各自起始日，已去重）。
     func subscriptionSummary() -> SubscriptionSummary? {
-        guard let month = summariesByRange[.thisMonth] else { return nil }
-        return SubscriptionAccounting.report(month: month, plans: subscriptionPlans,
-                                             subscribedTools: subscriptionTools, toolFees: subscriptionFees)
+        guard lastFullScanAt != nil else { return nil }
+        return SubscriptionAccounting.report(
+            buckets: lastBuckets, pricing: lastPricing,
+            plans: subscriptionPlans, subscribedTools: subscriptionTools,
+            toolFees: subscriptionFees, toolCycleStartDays: subscriptionCycleStartDays,
+            now: Date())
     }
 
     /// 本月日志中能识别到 provider 的用量，供套餐编辑器推荐与预览。

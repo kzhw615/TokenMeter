@@ -189,12 +189,13 @@ final class AgentQueryService {
 
     func subscriptionPayload(scanned: Scanned? = nil) -> SubscriptionSummary {
         let s = scanned ?? scan()
-        let month = Aggregator.summarizeAll(buckets: s.buckets, ranges: [.thisMonth], pricing: s.pricing,
-                                            statuses: s.statuses, now: s.now, series: false)[.thisMonth]!
         let defaults = UserDefaults(suiteName: SubscriptionPlans.defaultsSuiteName) ?? .standard
         let config = SubscriptionPlans.loadConfiguration(from: defaults)
-        return SubscriptionAccounting.report(month: month, plans: config.plans,
-                                             subscribedTools: config.subscribedTools, toolFees: config.toolFees)
+        return SubscriptionAccounting.report(
+            buckets: s.buckets, pricing: s.pricing,
+            plans: config.plans, subscribedTools: config.subscribedTools,
+            toolFees: config.toolFees, toolCycleStartDays: config.toolCycleStartDays,
+            now: s.now)
     }
 
     func quotaPayload(fresh: Bool = false) -> QuotaPayload {

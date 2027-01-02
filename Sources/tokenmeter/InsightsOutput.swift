@@ -167,10 +167,7 @@ func printLiveBoard(_ board: LiveBoard) {
 }
 
 func printSubscriptions(_ report: SubscriptionSummary) {
-    let fmt = DateFormatter()
-    fmt.locale = Locale(identifier: "en_US_POSIX")
-    fmt.dateFormat = "yyyy-MM"
-    print("TokenMeter · 订阅回本 · 本月（\(fmt.string(from: report.generatedAt))）")
+    print("TokenMeter · 订阅回本 · 各订阅按当前扣费周期")
     print(String(repeating: "-", count: 64))
     if report.isEmpty {
         print("还没有配置订阅。可在 App 设置 →「跨工具订阅套餐」或「订阅制工具」添加。")
@@ -178,12 +175,15 @@ func printSubscriptions(_ report: SubscriptionSummary) {
     }
     let roi = report.overallROI.map { String(format: "%.1f×", $0) } ?? "—"
     let saveText = report.netSaving >= 0 ? "净省 \(Fmt.cost(report.netSaving))" : "未回本 \(Fmt.cost(-report.netSaving))"
-    print("合计：本月等效 \(Fmt.cost(report.totalEquivalentCost)) · 月费 \(Fmt.cost(report.totalMonthlyFee)) · 回本 \(roi) · \(saveText)")
+    print("合计：本周期等效 \(Fmt.cost(report.totalEquivalentCost)) · 月费 \(Fmt.cost(report.totalMonthlyFee)) · 回本 \(roi) · \(saveText)")
     if !report.plans.isEmpty {
         print("跨工具套餐：")
         for p in report.plans {
             let pRoi = p.roi.map { String(format: "%.1f×", $0) } ?? "—"
-            print("  \(pad(p.name, 16)) \(pad(p.provider, 14)) 月费 \(Fmt.cost(p.monthlyFee)) · 等效 \(Fmt.cost(p.equivalentCost)) · 回本 \(pRoi)")
+            let head = "  " + pad(p.name, 16) + " " + pad(p.provider, 14)
+            let cycleText = "周期 \(p.cycle.rangeLabel)（每月 \(p.cycleStartDay) 日）"
+            let valueText = "月费 \(Fmt.cost(p.monthlyFee)) · 等效 \(Fmt.cost(p.equivalentCost)) · 回本 \(pRoi)"
+            print(head + " " + cycleText + " · " + valueText)
             if !p.byTool.isEmpty {
                 print("      " + p.byTool.map { "\($0.tool) \(Fmt.cost($0.equivalentCost))" }.joined(separator: " · "))
             }
@@ -194,7 +194,10 @@ func printSubscriptions(_ report: SubscriptionSummary) {
         for t in report.tools {
             let tRoi = t.roi.map { String(format: "%.1f×", $0) } ?? "—"
             let covered = t.planCoveredCost >= 0.005 ? " · 套餐已覆盖 \(Fmt.cost(t.planCoveredCost))" : ""
-            print("  \(pad(t.tool, 16)) 月费 \(Fmt.cost(t.monthlyFee)) · 等效 \(Fmt.cost(t.equivalentCost)) · 回本 \(tRoi)\(covered)")
+            let head = "  " + pad(t.tool, 16)
+            let cycleText = "周期 \(t.cycle.rangeLabel)（每月 \(t.cycleStartDay) 日）"
+            let valueText = "月费 \(Fmt.cost(t.monthlyFee)) · 等效 \(Fmt.cost(t.equivalentCost)) · 回本 \(tRoi)\(covered)"
+            print(head + " " + cycleText + " · " + valueText)
         }
     }
 }

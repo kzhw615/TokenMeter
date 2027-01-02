@@ -305,9 +305,9 @@ struct SettingsView: View {
 
     private var subscriptionCard: some View {
         let tools = availableToolsForSubscription
-        let monthTools = model.summariesByRange[.thisMonth]?.tools ?? []
+        let subscriptionReport = model.subscriptionSummary()
         return card(L10n.t("订阅制工具")) {
-            Text(L10n.t("只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费，按月评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。"))
+            Text(L10n.t("只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费与每月周期起始日（默认 1 日，遇短月取月末），按各自扣费周期评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。"))
                 .font(.caption2).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
             if !tools.isEmpty {
@@ -321,29 +321,7 @@ struct SettingsView: View {
             if !selected.isEmpty {
                 Divider()
                 ForEach(selected, id: \.self) { name in
-                    let monthVal = monthTools.first(where: { $0.tool == name })?.cost ?? 0
-                    let fee = model.subscriptionFee(for: name)
-                    HStack(spacing: 8) {
-                        Text(name).font(.caption).frame(width: 88, alignment: .leading).lineLimit(1)
-                        TextField("0", value: Binding(
-                            get: { model.subscriptionFee(for: name) },
-                            set: { model.setSubscriptionFee($0, for: name) }
-                        ), format: .number)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 68)
-                        .font(.caption)
-                        Text(L10n.t("USD/月")).font(.caption2).foregroundStyle(.secondary)
-                        Spacer()
-                        if fee > 0 {
-                            let ratio = monthVal / fee
-                            Text(L10n.t("本月等效") + " \(Fmt.cost(monthVal)) (\(String(format: "%.1f×", ratio)))")
-                                .font(.caption2).monospacedDigit()
-                                .foregroundStyle(ratio >= 1 ? Color.green : Color.secondary)
-                        } else {
-                            Text(L10n.t("本月等效") + " \(Fmt.cost(monthVal))")
-                                .font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
-                        }
-                    }
+                    subscriptionToolRow(name, usage: subscriptionReport?.tools.first { $0.tool == name })
                 }
             }
             Toggle(L10n.t("预算告警排除订阅（工具与套餐）"), isOn: $model.excludeSubscriptionFromBudget)
@@ -351,6 +329,63 @@ struct SettingsView: View {
                 .controlSize(.small)
                 .font(.caption)
         }
+    }
+
+    private func subscriptionToolRow(_ name: String, usage: SubscriptionToolUsage?) -> some View {
+        let fee = model.subscriptionFee(for: name)
+        let anchor = model.subscriptionCycleStartDay(for: name)
+        let cycle = usage?.cycle ?? SubscriptionAccounting.currentCycle(anchorDay: anchor)
+        let cycleVal = usage?.equivalentCost ?? 0
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(name).font(.caption).frame(width: 88, alignment: .leading).lineLimit(1)
+                TextField("0", value: Binding(
+                    get: { model.subscriptionFee(for: name) },
+                    set: { model.setSubscriptionFee($0, for: name) }
+                ), format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 68)
+                .font(.caption)
+                Text(L10n.t("USD/月")).font(.caption2).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                if fee > 0 {
+                    let ratio = cycleVal / fee
+                    Text(L10n.t("本周期等效") + " \(Fmt.cost(cycleVal)) (\(String(format: "%.1f×", ratio)))")
+                        .font(.caption2).monospacedDigit()
+                        .foregroundStyle(ratio >= 1 ? Color.green : Color.secondary)
+                } else {
+                    Text(L10n.t("本周期等效") + " \(Fmt.cost(cycleVal))")
+                        .font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
+                }
+            }
+            HStack(spacing: 6) {
+                Text(L10n.t("周期起始日"))
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 88, alignment: .leading)
+                Picker("", selection: Binding(
+                    get: { model.subscriptionCycleStartDay(for: name) },
+                    set: { model.setSubscriptionCycleStartDay($0, for: name) }
+                )) {
+                    ForEach(1...31, id: \.self) { day in
+                        Text(L10n.isEnglish ? "Day \(day)" : "每月 \(day) 日").tag(day)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .help(L10n.t("每月扣费周期起始日；当月没有该日期时取月末"))
+                Text(L10n.t("当前周期") + " " + cycle.rangeLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .help(L10n.t("当前周期") + " " + cycle.startDay + " ~ " + cycle.endDay)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private var subscriptionPlansCard: some View {
