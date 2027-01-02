@@ -52,7 +52,8 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
   - 侧边悬浮坞：贴边吸附在屏幕左/右边缘的**纯黑舱体**（凹弧喇叭口融进屏边、始终置顶、全空间可见、四角全透明），显示今日用量/费用/燃烧速率或命中率；按住拖拽脱离为圆角浮块，松手滑向较近一侧并形变融合；设置可切换左/右、位置记忆、双击回位；**点击打开与菜单栏图标相同的完整面板**（复用同一个窗口，不会弹出第二个重叠面板），解决菜单栏空间被其他 App 挤压的问题
   - 数据源诊断放在设置窗口的「数据来源」卡片里（面板内不再占位），也可用 CLI `tokenmeter sources` 查看
 - **AI 复盘与问数**：点击面板标题栏的 ✨ 按钮，使用本机已登录的 Codex / Claude Code / OpenCode 生成用量复盘，或直接用自然语言提问（如「哪个项目最费？」「缓存命中怎么样？」）。只发送汇总数字、额度提示和最多 12 条会话短标题（前 30 字，可在设置关闭），不发送完整对话，也不保存分析结果；工具选择在「设置 → AI 复盘与问数」。CLI 可用 `tokenmeter review` / `tokenmeter ask "问题" [--ai-provider codex|claude|opencode|auto]`。
-- **CLI** 支持 `report`、`top`、`insights`、`sessions`、`quota`、`review`、`ask`、`export`、`watch`、`verify`、`sources`、`activity`。完整参数见 `tokenmeter --help`。
+- **实时 Agent 指挥台**：面板新增「实时指挥台」区块，展示运行中工具（今日用量/费用/最后活动）、活跃与近期会话（项目/工具/模型、用量费用、短标题、最后写入时间，可在 Finder 中显示日志）以及异常提示（运行中但长时间无新日志、单会话消耗过高、缓存命中率偏低、长任务）。CLI 用 `tokenmeter live [--json]` 查看同一份数据。
+- **CLI** 支持 `report`、`top`、`insights`、`sessions`、`quota`、`live`、`review`、`ask`、`export`、`watch`、`verify`、`sources`、`activity`。完整参数见 `tokenmeter --help`。
   - `tokenmeter quota [--json]` 查看 Codex、Antigravity、OpenCode Go、Claude Code 和 Copilot CLI 的订阅额度与重置时间。独立 CLI 用户也可把 `tokenmeter claude-statusline` 设为 Claude Code 状态栏命令，建议使用可执行文件的绝对路径。
   - `tokenmeter insights -r 7d --project my-app --json` 查看指定项目的费用变化和缓存净节省。
   - `tokenmeter sessions -r month --tool Codex --by-tokens -n 5` 按用量列出前五个会话。省略 `--by-tokens` 时按费用排列。

@@ -134,6 +134,37 @@ private func cliAdvisorLine(_ advice: QuotaAdvice) -> String? {
         return nil
     }
 }
+
+func printLiveBoard(_ board: LiveBoard) {
+    let time = DateFormatter()
+    time.locale = Locale(identifier: "en_US_POSIX")
+    time.dateFormat = "HH:mm:ss"
+    print("TokenMeter · 实时指挥台 · \(time.string(from: board.generatedAt))")
+    print(String(repeating: "-", count: 64))
+    if board.activeTools.isEmpty {
+        print("当前没有运行中的工具")
+    } else {
+        print("运行中：")
+        for tool in board.activeTools {
+            let age = tool.lastActive.map { " · 最后活动 \(relativeQuotaTime(board.generatedAt.timeIntervalSince($0)))前" } ?? ""
+            print("  ● \(pad(tool.name, 16)) 今日 \(Fmt.tokens(tool.todayTokens)) · \(Fmt.cost(tool.todayCost))\(age)")
+        }
+    }
+    if !board.warnings.isEmpty {
+        print("异常提示：")
+        for w in board.warnings { print("  ⚠︎ \(w.message)") }
+    }
+    if !board.sessions.isEmpty {
+        print("活跃与近期会话：")
+        for s in board.sessions {
+            let mark = s.isActive ? "●" : "○"
+            let name = s.project == "-" ? "未归属" : s.project
+            let age = relativeQuotaTime(board.generatedAt.timeIntervalSince(s.lastActive))
+            print("  \(mark) \(pad(name, 18)) \(s.tool) · \(s.models.joined(separator: "/")) · \(Fmt.tokens(s.tokens)) · \(Fmt.cost(s.cost)) · \(s.requests) 次 · \(age)前")
+            if let title = s.title, !title.isEmpty { print("      “\(title)”") }
+        }
+    }
+}
 #endif
 
 private func quotaWindowLabel(_ w: QuotaWindow) -> String {

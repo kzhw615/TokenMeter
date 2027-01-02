@@ -223,6 +223,7 @@ if opts.command == "help" {
       tokenmeter quota [--json]               订阅额度：Codex / Antigravity / OpenCode Go / Claude Code / Copilot CLI
       tokenmeter review [-r R] [--ai-provider P]  AI 用量复盘（调用本机 Codex / Claude / OpenCode）
       tokenmeter ask "问题" [-r R] [--ai-provider P]  用自然语言询问本机用量
+      tokenmeter live [--json]                实时指挥台：运行中的工具 / 活跃会话 / 异常提示
       tokenmeter claude-statusline            仅接收 Claude Code 状态栏传入的额度数据
       tokenmeter export [--out 文件.csv]      导出明细 CSV（默认输出到 stdout）
       tokenmeter watch [--interval 秒]        实时刷新（Ctrl-C 退出）
@@ -322,7 +323,7 @@ default:
 
 // 只有这些命令需要扫描。拼错命令时直接报告错误，避免读取日志和写入缓存。
 enum ScanCommand: String {
-    case report, top, insights, sessions, verify, export, sources, review, ask
+    case report, top, insights, sessions, verify, export, sources, review, ask, live
 }
 guard let scanCommand = ScanCommand(rawValue: opts.command) else {
     FileHandle.standardError.write(Data("无法识别命令 \(opts.command)，请查看 tokenmeter --help\n".utf8))
@@ -362,6 +363,23 @@ if !readFailures.isEmpty && !["verify", "sources"].contains(opts.command) {
 }
 
 switch scanCommand {
+case .live:
+#if os(macOS)
+    let active = ActivityDetector.activeSourcesOnce(now: reportDate)
+    let snapshot = ActivityDetector.activitySnapshot(now: reportDate)
+    var lastBy: [String: Date] = [:]
+    for item in snapshot {
+        if let d = item.lastActive { lastBy[item.name] = max(lastBy[item.name] ?? .distantPast, d) }
+    }
+    let index = SessionIndex(cache: cache)
+    let board = LiveCommandCenter.snapshot(
+        summary: reportSummary(series: true), index: index, activeSources: active,
+        lastActiveBySource: lastBy, pricing: pricing, titles: [:], now: reportDate)
+    if opts.json { printJSON(board) } else { printLiveBoard(board) }
+#else
+    FileHandle.standardError.write(Data("实时指挥台仅支持 macOS\n".utf8))
+    exit(2)
+#endif
 case .review, .ask:
 #if os(macOS)
     let isAsk = scanCommand == .ask

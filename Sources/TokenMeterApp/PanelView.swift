@@ -174,6 +174,7 @@ struct PanelView: View {
                         summaryCards(s)
                         deltaNotes(s)
                         quotaSection()
+                        LiveCommandCenterView()
                         toolsSection(s)
                         modelsSection(s)
                         projectsSection(s)

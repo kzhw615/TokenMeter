@@ -434,5 +434,10 @@ enum L10n {
         "已复制": "Copied",
         "点击下方按钮，使用本机已登录的 AI 工具生成使用复盘。": "Use your signed-in local AI tool to generate a usage review.",
         "发送问题": "Send question",
+        "实时指挥台": "Live command center",
+        "当前没有运行中的任务": "No active tasks right now",
+        "活跃与近期会话": "Active & recent sessions",
+        "在 Finder 中显示日志": "Reveal log in Finder",
+        "展开或收起实时指挥台": "Expand or collapse the live command center",
     ]
 }
