@@ -6,6 +6,45 @@ import TokenMeterCore
 
 /// 独立设置窗口内容（从状态栏面板拆出）
 struct SettingsView: View {
+    /// 左侧目录中的设置模块。
+    private enum SettingsSection: String, CaseIterable, Identifiable {
+        case appearance, dock, budget, quotaAdvisor, ai, subscription, projectRules, pricing, dataHealth, about
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .appearance: return "外观"
+            case .dock: return "侧边悬浮坞"
+            case .budget: return "预算提醒"
+            case .quotaAdvisor: return "额度利用助手"
+            case .ai: return "AI 复盘与问数"
+            case .subscription: return "订阅与回本"
+            case .projectRules: return "项目归类规则"
+            case .pricing: return "模型价格"
+            case .dataHealth: return "数据与体检"
+            case .about: return "关于"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .appearance: return "paintpalette"
+            case .dock: return "sidebar.right"
+            case .budget: return "banknote"
+            case .quotaAdvisor: return "speedometer"
+            case .ai: return "sparkles"
+            case .subscription: return "creditcard"
+            case .projectRules: return "folder"
+            case .pricing: return "tag"
+            case .dataHealth: return "externaldrive"
+            case .about: return "info.circle"
+            }
+        }
+    }
+
+    @State private var section: SettingsSection = .appearance
+    @State private var hoveredSection: SettingsSection?
     @State private var strayCopies: [String] = AppModel.findInstalledCopies()
     @EnvironmentObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -15,28 +54,113 @@ struct SettingsView: View {
     @State private var dockDropTarget: String?
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                appearanceCard
-                dockCard
-                budgetCard
-                quotaAdvisorCard
-                aiAnalysisCard
-                subscriptionCard
-                subscriptionPlansCard
-                dockSourcesCard
-                projectRulesCard
-                pricingCard
-                sourcesCard
-                healthCard
-                aboutCard
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            ZStack(alignment: .topLeading) {
+                ForEach(SettingsSection.allCases) { item in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            sectionContent(item)
+                        }
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .opacity(section == item ? 1 : 0)
+                    .allowsHitTesting(section == item)
+                    .accessibilityHidden(section != item)
+                    .zIndex(section == item ? 1 : 0)
+                }
             }
-            .padding(18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 460, height: 620)
+        .frame(width: 700, height: 590)
         .background(Color(nsColor: .windowBackgroundColor))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             dockCaptureAllowed = CGPreflightScreenCaptureAccess()
+        }
+    }
+
+    // MARK: - 左侧目录
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(SettingsSection.allCases) { item in
+                sidebarButton(item)
+            }
+            Spacer(minLength: 0)
+            Text("TokenMeter v\(UpdateKit.currentVersion())")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 10)
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
+        .frame(width: 170, alignment: .leading)
+        .background(Color.primary.opacity(0.035))
+    }
+
+    private func sidebarButton(_ item: SettingsSection) -> some View {
+        let selected = section == item
+        let hovered = hoveredSection == item
+        return Button {
+            section = item
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 16)
+                Text(L10n.t(item.title))
+                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(selected ? model.theme.primary : Color.primary.opacity(0.82))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 7)
+                .fill(selected ? model.theme.primary.opacity(0.15)
+                      : (hovered ? Color.primary.opacity(0.06) : Color.clear)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside {
+                hoveredSection = item
+            } else if hoveredSection == item {
+                hoveredSection = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sectionContent(_ item: SettingsSection) -> some View {
+        switch item {
+        case .appearance:
+            appearanceCard
+        case .dock:
+            dockCard
+            dockSourcesCard
+        case .budget:
+            budgetCard
+        case .quotaAdvisor:
+            quotaAdvisorCard
+        case .ai:
+            aiAnalysisCard
+        case .subscription:
+            subscriptionCard
+            subscriptionPlansCard
+        case .projectRules:
+            projectRulesCard
+        case .pricing:
+            pricingCard
+        case .dataHealth:
+            sourcesCard
+            healthCard
+        case .about:
+            aboutCard
         }
     }
 
@@ -307,7 +431,7 @@ struct SettingsView: View {
         let tools = availableToolsForSubscription
         let subscriptionReport = model.subscriptionSummary()
         return card(L10n.t("订阅制工具")) {
-            Text(L10n.t("只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费并选择重置时间（默认每月 1 日 00:00，遇短月取月末），按各自扣费周期评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。"))
+            Text(L10n.t("只用于单工具包月（如 ChatGPT 里的 Codex、Claude 里的 Claude Code）。标记后填写月费，并选择每月重置的日与时刻（默认每月 1 日 00:00，遇短月取月末）；每月固定重复，按各自扣费周期评估回本倍率；跨多个工具的套餐请用下方「跨工具订阅套餐」。"))
                 .font(.caption2).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
             if !tools.isEmpty {
@@ -363,24 +487,25 @@ struct SettingsView: View {
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(width: 88, alignment: .leading)
-                DatePicker("", selection: Binding(
-                    get: { SubscriptionResetUI.nextResetDate(for: anchor) },
-                    set: { model.setSubscriptionResetAnchor(SubscriptionResetUI.anchor(from: $0), for: name) }
+                SubscriptionResetAnchorEditor(anchor: Binding(
+                    get: { model.subscriptionResetAnchor(for: name) },
+                    set: { model.setSubscriptionResetAnchor($0, for: name) }
                 ))
-                .labelsHidden()
-                .datePickerStyle(.field)
-                .controlSize(.small)
-                .fixedSize()
-                .help(L10n.t("选择下次重置的日期和时间；每月按此日此时重置，短月取月末（用量按小时分桶，整点重置最准确）"))
                 Spacer(minLength: 0)
             }
-            Text(L10n.t("当前周期") + " " + cycle.rangeLabel + " · " + L10n.t("距下次重置") + " " + SubscriptionResetUI.countdown(until: cycle.endAt))
+            Text(L10n.t("当前周期") + " " + cycle.rangeLabel)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 88)
                 .help(SubscriptionResetUI.resetLabel(cycle))
+            Text(L10n.t("下次重置") + " " + SubscriptionResetUI.nextResetText(for: anchor) + " · " + L10n.t("距下次重置") + " " + SubscriptionResetUI.countdown(until: cycle.endAt))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 88)
         }
         .padding(.vertical, 2)
     }
@@ -710,7 +835,7 @@ final class SettingsWindowController {
     func show(model: AppModel) {
         if window == nil {
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: L10n.isEnglish ? 500 : 460, height: 620),
+                contentRect: NSRect(x: 0, y: 0, width: 700, height: 590),
                 styleMask: [.titled, .closable, .miniaturizable],
                 backing: .buffered,
                 defer: false)

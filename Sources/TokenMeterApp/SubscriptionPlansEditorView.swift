@@ -84,7 +84,7 @@ struct SubscriptionPlansEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.t("用于跨工具共享的包月套餐（例如 OpenCode Go 可用于 OpenCode、DSH、Oh My Pi、OpenMausBot）。按日志里的 Provider 标识自动归集，再按 API 单价折算当前扣费周期等效价值与回本倍率；重置时间可选择下次重置的日期与时刻（默认每月 1 日 00:00，遇短月取月末；用量按小时分桶，整点重置最准确）。"))
+            Text(L10n.t("用于跨工具共享的包月套餐（例如 OpenCode Go 可用于 OpenCode、DSH、Oh My Pi、OpenMausBot）。按日志里的 Provider 标识自动归集，再按 API 单价折算当前扣费周期等效价值与回本倍率；重置时间选择每月固定的日期与时刻（默认每月 1 日 00:00，遇短月取月末；用量按小时分桶，整点重置最准确），下方同时显示下次重置的具体日期与倒计时。"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -295,24 +295,25 @@ struct SubscriptionPlansEditorView: View {
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(width: 50, alignment: .leading)
-                DatePicker("", selection: Binding(
-                    get: { SubscriptionResetUI.nextResetDate(for: value.resetAnchor) },
-                    set: { draft.wrappedValue.resetAnchor = SubscriptionResetUI.anchor(from: $0) }
+                SubscriptionResetAnchorEditor(anchor: Binding(
+                    get: { draft.wrappedValue.resetAnchor },
+                    set: { draft.wrappedValue.resetAnchor = $0 }
                 ))
-                .labelsHidden()
-                .datePickerStyle(.field)
-                .controlSize(.small)
-                .fixedSize()
-                .help(L10n.t("选择下次重置的日期和时间；每月按此日此时重置，短月取月末（用量按小时分桶，整点重置最准确）"))
                 Spacer(minLength: 0)
             }
-            Text(L10n.t("当前周期") + " " + cyclePreview.rangeLabel + " · " + L10n.t("距下次重置") + " " + SubscriptionResetUI.countdown(until: cyclePreview.endAt))
+            Text(L10n.t("当前周期") + " " + cyclePreview.rangeLabel)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 55)
                 .help(SubscriptionResetUI.resetLabel(cyclePreview))
+            Text(L10n.t("下次重置") + " " + SubscriptionResetUI.nextResetText(for: value.resetAnchor) + " · " + L10n.t("距下次重置") + " " + SubscriptionResetUI.countdown(until: cyclePreview.endAt))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 55)
             if showProblem, let problem {
                 Text(problemText(problem))
                     .font(.caption2)
