@@ -8,6 +8,7 @@ struct Selection {
     var byCost = true
     var aiProvider: String?
     var question: String?
+    var port: Int = 8765
 }
 
 func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bool, noCache: Bool,
@@ -114,6 +115,12 @@ func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bo
             if a == "--tool" { selection.tool = args[i] } else { selection.project = args[i] }
         case "--no-cache": noCache = true
         case "--exclude-cache": excludeCache = true
+        case "--port":
+            i += 1
+            guard i < args.count, let v = Int(args[i]), (1...65535).contains(v) else {
+                invalid("--port 需要 1...65535 的端口号")
+            }
+            selection.port = v
         case "--ai-provider":
             i += 1
             guard i < args.count, ["auto", "codex", "claude", "opencode"].contains(args[i]) else {
@@ -197,6 +204,28 @@ if opts.command == "quota" {
     if opts.json { printJSON(quotas) } else { printQuota(quotas) }
     exit(0)
 }
+if opts.command == "serve" {
+#if os(macOS)
+    do {
+        try AgentHTTPServer(port: UInt16(opts.selection.port)).run()
+    } catch {
+        FileHandle.standardError.write(Data("TokenMeter API 启动失败：\(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+#else
+    FileHandle.standardError.write(Data("serve 仅支持 macOS\n".utf8))
+    exit(2)
+#endif
+}
+if opts.command == "mcp" {
+#if os(macOS)
+    AgentMCP.run()
+    exit(0)
+#else
+    FileHandle.standardError.write(Data("mcp 仅支持 macOS\n".utf8))
+    exit(2)
+#endif
+}
 let scope = UsageScope(tool: opts.selection.tool, project: opts.selection.project, includeCache: !opts.excludeCache)
 if opts.selection.deep && (opts.command != "verify" || opts.noCache) {
     FileHandle.standardError.write(Data("--deep 仅用于 verify，且需要读取已有缓存\n".utf8))
@@ -224,6 +253,8 @@ if opts.command == "help" {
       tokenmeter review [-r R] [--ai-provider P]  AI 用量复盘（调用本机 Codex / Claude / OpenCode）
       tokenmeter ask "问题" [-r R] [--ai-provider P]  用自然语言询问本机用量
       tokenmeter live [--json]                实时指挥台：运行中的工具 / 活跃会话 / 异常提示
+      tokenmeter serve [--port 8765]          本地只读 HTTP API（仅监听 127.0.0.1）
+      tokenmeter mcp                          MCP stdio server（供其他 Agent 查询本机用量/额度/预算）
       tokenmeter claude-statusline            仅接收 Claude Code 状态栏传入的额度数据
       tokenmeter export [--out 文件.csv]      导出明细 CSV（默认输出到 stdout）
       tokenmeter watch [--interval 秒]        实时刷新（Ctrl-C 退出）
@@ -240,6 +271,7 @@ if opts.command == "help" {
           --tool NAME     仅看此工具（报表、导出、排行、分析与 watch）
           --project NAME  仅看此项目，未归属用 -
           --ai-provider P AI 分析工具：auto|codex|claude|opencode（默认 auto）
+          --port N        serve 监听端口（默认 8765，仅 127.0.0.1）
           --by-tokens     会话按所选口径的 token 数排名
           --no-cache      忽略扫描缓存（强制全量重扫）
           --timing        打印各阶段耗时
