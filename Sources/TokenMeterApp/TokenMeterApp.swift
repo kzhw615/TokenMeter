@@ -472,6 +472,20 @@ final class AppModel: ObservableObject {
     /// 订阅额度：后台低频查询官方额度并缓存，不保存登录凭据
     let quota = QuotaStore()
     private var quotaObservation: AnyCancellable?
+    private var quotaAdvisorObservation: AnyCancellable?
+    var quotaAdvisorAuthRequested = false
+    /// 额度即将重置且剩余较多时发送系统通知；面板与悬浮坞的额度节奏提示不受此开关影响。
+    @Published var quotaAdvisorAlerts: Bool = UserDefaults.standard.bool(forKey: "quotaAdvisorAlerts") {
+        didSet {
+            UserDefaults.standard.set(quotaAdvisorAlerts, forKey: "quotaAdvisorAlerts")
+            if quotaAdvisorAlerts {
+                quotaAdvisorAuthRequested = false
+                evaluateQuotaAdvisor()
+            } else {
+                notificationSender.cancel(prefix: "quotaAdvisorAlert-")
+            }
+        }
+    }
 
     init(startServices: Bool = true) {
         self.startServices = startServices
@@ -480,6 +494,9 @@ final class AppModel: ObservableObject {
         // 嵌套 ObservableObject 的变更转发给 AppModel，面板才能随额度到达而刷新
         quotaObservation = quota.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        quotaAdvisorObservation = quota.$providers.sink { [weak self] providers in
+            self?.evaluateQuotaAdvisor(providers: providers)
         }
         quota.start()
         // 先把上次的汇总结果贴上去：面板立刻有数据，不必等本次扫描

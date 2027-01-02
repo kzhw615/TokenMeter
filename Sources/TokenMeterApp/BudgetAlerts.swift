@@ -41,11 +41,14 @@ extension AppModel {
             let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true
             guard let self else { return }
             self.notificationNotice = granted ? nil : Self.notificationFailure
-            if granted { self.evaluateBudget() }
+            if granted {
+                self.evaluateBudget()
+                self.evaluateQuotaAdvisor()
+            }
         }
     }
 
-    private static var notificationFailure: String {
+    static var notificationFailure: String {
         L10n.isEnglish ? "Check notification permissions. TokenMeter will retry." : "通知未送出，请检查系统通知权限。后续统计会重试。"
     }
 

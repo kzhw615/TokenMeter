@@ -11,6 +11,8 @@ struct DockQuota: Equatable {
 
     let name: String
     let plan: String?
+    /// 保留完整快照，悬浮提示按当前时间计算额度节奏建议（不写入任何状态的持久化）
+    let provider: ProviderQuota
     let updatedAt: Date
     let staleAt: Date
     let refreshFailed: Bool
@@ -67,6 +69,7 @@ struct DockQuota: Equatable {
         guard limits.contains(where: { $0.percent != nil }) else { return nil }
         name = provider.displayName
         plan = provider.plan
+        self.provider = provider
         updatedAt = provider.updatedAt
         // 后台每分钟检查一次，给正常轮询留出一个检查周期。
         staleAt = updatedAt.addingTimeInterval(QuotaStore.freshInterval(id) + 60)
@@ -83,6 +86,7 @@ struct DockQuota: Equatable {
     func accessibilityText(now: Date = Date()) -> String {
         var lines = [L10n.t("订阅额度"), QuotaText.updatedText(updatedAt, now: now)]
         if refreshFailed { lines.append(L10n.t("刷新失败，显示上次结果")) }
+        let advices = QuotaAdvisor.advice(for: provider, now: now)
         for (i, item) in items.enumerated() {
             if let heading = item.heading { lines.append(heading) }
             let w = item.window
@@ -90,6 +94,10 @@ struct DockQuota: Equatable {
             let prefix = selected && items.count > 1 ? L10n.t("圆环") + " · " : ""
             lines.append(prefix + QuotaText.windowTitle(w) + " · " + QuotaText.remainingText(w.remainingPercent))
             lines.append(QuotaText.resetLine(w.resetAt, remaining: w.remainingPercent, now: now, countdown: .absoluteOnly))
+            if let advice = advices.first(where: { $0.window == w }),
+               let line = QuotaText.advisorLine(advice) {
+                lines.append(line)
+            }
         }
         return lines.joined(separator: "\n")
     }

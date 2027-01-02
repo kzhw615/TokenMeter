@@ -75,6 +75,9 @@ func printQuota(_ providers: [ProviderQuota]) {
     let df = DateFormatter()
     df.locale = Locale(identifier: "zh_CN")
     df.dateFormat = "MM-dd HH:mm"
+#if os(macOS)
+    let advices = QuotaAdvisor.advice(for: providers, now: now)
+#endif
     for p in providers {
         let plan = p.plan.map { "（\($0)）" } ?? ""
         print("\(p.displayName)\(plan)")
@@ -99,6 +102,12 @@ func printQuota(_ providers: [ProviderQuota]) {
                     let label = quotaWindowLabel(w)
                     let indent = p.groups.count > 1 ? "    " : "  "
                     print("\(indent)\(pad(label, 14)) \(bits.joined(separator: " · "))")
+#if os(macOS)
+                    if let advice = advices.first(where: { $0.groupID == g.id && $0.window.id == w.id }),
+                       let hint = cliAdvisorLine(advice) {
+                        print("\(indent)               ↳ \(hint)")
+                    }
+#endif
                 }
             }
         } else if p.status == .ok {
@@ -109,6 +118,23 @@ func printQuota(_ providers: [ProviderQuota]) {
         if let warning = p.warning { print("  ⚠︎ \(warning)") }
     }
 }
+
+#if os(macOS)
+private func cliAdvisorLine(_ advice: QuotaAdvice) -> String? {
+    switch advice.pace {
+    case .underused:
+        let p = Int((advice.projectedRemainingPercent ?? 0).rounded())
+        return "额度助手：按当前速度预计到重置还剩 \(p)%（可能用不完）"
+    case .tight:
+        return "额度助手：按当前速度可能提前用完"
+    case .balanced:
+        let p = Int((advice.projectedRemainingPercent ?? 0).rounded())
+        return "额度助手：节奏正常，预计剩余 \(p)%"
+    case .unknown:
+        return nil
+    }
+}
+#endif
 
 private func quotaWindowLabel(_ w: QuotaWindow) -> String {
     switch w.kind {

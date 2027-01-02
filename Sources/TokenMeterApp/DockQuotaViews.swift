@@ -228,13 +228,15 @@ struct DockQuotaTip: View {
             Divider()
             TimelineView(.periodic(from: .now, by: 1)) { time in
                 VStack(alignment: .leading, spacing: 9) {
+                    let advices = QuotaAdvisor.advice(for: quota.provider, now: time.date)
                     ForEach(quota.items.indices, id: \.self) { i in
                         let item = quota.items[i]
                         if let group = item.heading {
                             Text(group).font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary).padding(.top, i == 0 ? 0 : 3)
                         }
-                        row(item.window, index: i, now: time.date)
+                        row(item.window, index: i, now: time.date,
+                            advice: advices.first { $0.window == item.window })
                     }
                 }
             }
@@ -261,7 +263,7 @@ struct DockQuotaTip: View {
         .environment(\.colorScheme, dark ? .dark : .light)
     }
 
-    private func row(_ window: QuotaWindow, index: Int, now: Date) -> some View {
+    private func row(_ window: QuotaWindow, index: Int, now: Date, advice: QuotaAdvice?) -> some View {
         let selected = quota.limits.contains { $0.index == index && $0.percent != nil }
         let value = QuotaText.remainingText(window.remainingPercent)
         let reset = QuotaText.resetLine(window.resetAt, remaining: window.remainingPercent, now: now, countdown: .live)
@@ -296,6 +298,16 @@ struct DockQuotaTip: View {
             .opacity(showReset ? 1 : 0)
             .offset(y: showReset ? 0 : 4)
             .animation(motion, value: showReset)
+            if let advice, let line = QuotaText.advisorLine(advice) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Image(systemName: advice.unusedRisk ? "hourglass"
+                          : (advice.pace == .tight ? "exclamationmark.triangle" : "speedometer"))
+                        .font(.system(size: 9, weight: .semibold))
+                    Text(line).font(.system(size: 10.5))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(advice.unusedRisk || advice.pace == .tight ? Color.orange : .secondary)
+            }
         }
     }
 }

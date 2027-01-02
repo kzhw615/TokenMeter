@@ -244,6 +244,36 @@ final class DockQuotaTests: XCTestCase {
         XCTAssertNotEqual(QuotaText.updatedText(now, now: tomorrow), QuotaText.updatedText(now, now: now))
     }
 
+    func testQuotaAdvisorTextsFlowIntoDockAndSummaryHelp() throws {
+        let weekly = QuotaWindow(id: "gemini-weekly", kind: .weekly, windowMinutes: 10_080,
+                                 remainingPercent: 100, usedPercent: 0,
+                                 resetAt: now.addingTimeInterval(33 * 3600))
+        let group = QuotaGroup(id: "gemini", title: "Gemini", windows: [weekly])
+        let p = ProviderQuota(providerID: "antigravity", displayName: "Antigravity",
+                              groups: [group], updatedAt: now)
+        let advice = try XCTUnwrap(QuotaAdvisor.advice(for: p, now: now).first)
+        XCTAssertTrue(advice.unusedRisk)
+        let line = try XCTUnwrap(QuotaText.advisorLine(advice))
+        XCTAssertTrue(line.contains("100%"))
+        let notice = QuotaText.expiryNotice(advice, now: now)
+        XCTAssertTrue(notice.contains("Antigravity"))
+        XCTAssertTrue(notice.contains(QuotaText.windowTitle(weekly)))
+        let q = try XCTUnwrap(DockQuota(provider: p))
+        let hint = QuotaText.summaryHelp(p, quota: q, now: now)
+        XCTAssertTrue(hint.contains(line))
+        XCTAssertTrue(q.accessibilityText(now: now).contains(line))
+
+        // 刚重置的周期不外推，不额外显示节奏行
+        let fresh = QuotaWindow(id: "fresh", kind: .weekly, windowMinutes: 10_080,
+                                remainingPercent: 100, usedPercent: 0,
+                                resetAt: now.addingTimeInterval(7 * 86400))
+        let freshGroup = QuotaGroup(id: "gemini", title: "Gemini", windows: [fresh])
+        let freshProvider = ProviderQuota(providerID: "antigravity", displayName: "Antigravity",
+                                          groups: [freshGroup], updatedAt: now)
+        let unknown = try XCTUnwrap(QuotaAdvisor.advice(for: freshProvider, now: now).first)
+        XCTAssertNil(QuotaText.advisorLine(unknown))
+    }
+
     @MainActor func testTipPlacementStaysOnTheCorrectScreenAndOutOfTheDock() async {
         for display in [CGRect(x: 0, y: 40, width: 1440, height: 800),
                         CGRect(x: -1920, y: -270, width: 1920, height: 1080)] {

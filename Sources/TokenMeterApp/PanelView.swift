@@ -478,6 +478,7 @@ struct PanelView: View {
     private func quotaSection() -> some View {
         let rows = quotaSelection.rows(in: model.quota.providers)
         let collapsed = isCollapsed("quota")
+        let risks = QuotaAdvisor.unusedRisks(for: rows.inline + rows.more, now: Date())
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 collapsibleTitle(L10n.t("订阅额度"), key: "quota", fill: false)
@@ -513,7 +514,37 @@ struct PanelView: View {
                 .padding(3)
                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.055)))
             }
+            if !collapsed && !risks.isEmpty {
+                quotaAdvisorStrip(risks)
+            }
         }
+    }
+
+    /// 额度助手：仅在临近重置且余额较多时出现在订阅额度下方，提醒尽快使用避免作废。
+    private func quotaAdvisorStrip(_ risks: [QuotaAdvice]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(risks.prefix(2)) { advice in
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "hourglass")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text(QuotaText.expiryNotice(advice))
+                        .font(.caption2.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .help(QuotaText.advisorHelp(advice))
+                .accessibilityElement(children: .combine)
+            }
+            if risks.count > 2 {
+                Text(L10n.isEnglish ? "+\(risks.count - 2) more" : "另有 \(risks.count - 2) 个窗口即将重置")
+                    .font(.caption2).foregroundStyle(.orange.opacity(0.85))
+            }
+        }
+        .foregroundStyle(Color.orange)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.opacity(0.10)))
+        .accessibilityElement(children: .contain)
     }
 
     private func quotaRow(_ providers: [ProviderQuota], fitNames: Bool, compact: Bool = false) -> some View {
@@ -578,7 +609,8 @@ struct PanelView: View {
     }
 
     private func quotaCard(_ p: ProviderQuota) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let advices = QuotaAdvisor.advice(for: p, now: Date())
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Image(systemName: quotaIcon(p.providerID))
                     .font(.system(size: 10, weight: .semibold))
@@ -602,7 +634,7 @@ struct PanelView: View {
                             .help(g.note ?? "")
                     }
                     ForEach(g.windows) { w in
-                        quotaWindowRow(w)
+                        quotaWindowRow(w, advice: advices.first { $0.groupID == g.id && $0.window.id == w.id })
                     }
                 }
             } else {
@@ -622,13 +654,15 @@ struct PanelView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func quotaWindowRow(_ w: QuotaWindow) -> some View {
+    private func quotaWindowRow(_ w: QuotaWindow, advice: QuotaAdvice?) -> some View {
         let remaining = w.remainingPercent
         let frac = max(0, min(1, (remaining ?? 0) / 100))
         let low = remaining.map { $0 <= 10 } ?? false
         let warn = remaining.map { $0 <= 30 } ?? false
         let tint: Color = remaining == nil ? .secondary : (low ? .red : (warn ? .orange : model.theme.primary))
         let reset = QuotaText.resetLine(w.resetAt, remaining: remaining)
+        let helpText = [QuotaText.help(window: w, resetLine: reset),
+                        advice.map { QuotaText.advisorHelp($0) }].compactMap { $0 }.joined(separator: "\n")
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Text(QuotaText.windowTitle(w)).font(.caption).foregroundStyle(.secondary)
@@ -649,8 +683,20 @@ struct PanelView: View {
                     .monospacedDigit().lineLimit(1)
             }
             .padding(.leading, 80)
+            if let advice, let line = QuotaText.advisorLine(advice) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Image(systemName: advice.unusedRisk ? "hourglass"
+                          : (advice.pace == .tight ? "exclamationmark.triangle" : "speedometer"))
+                        .font(.system(size: 8, weight: .semibold))
+                    Text(line)
+                        .font(.caption2).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.leading, 80)
+                .foregroundStyle(advice.unusedRisk || advice.pace == .tight ? Color.orange : Color.secondary)
+            }
         }
-        .help(QuotaText.help(window: w, resetLine: reset))
+        .help(helpText)
         .accessibilityElement(children: .combine)
     }
 

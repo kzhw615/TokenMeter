@@ -20,6 +20,7 @@ struct SettingsView: View {
                 appearanceCard
                 dockCard
                 budgetCard
+                quotaAdvisorCard
                 subscriptionCard
                 dockSourcesCard
                 pricingCard
@@ -217,6 +218,39 @@ struct SettingsView: View {
             } else {
                 Text(emptyPrefix + " \(Fmt.cost(cost ?? 0))")
                     .font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    // MARK: - 额度利用助手
+
+    private var quotaAdvisorCard: some View {
+        let risks = QuotaAdvisor.unusedRisks(for: model.quota.providers, now: Date())
+        return card(L10n.t("额度利用助手")) {
+            Toggle(L10n.t("额度到期系统通知"), isOn: $model.quotaAdvisorAlerts)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.caption)
+            Text(L10n.t("窗口最后 20% 时间内还剩 40% 以上额度时提醒；面板与悬浮坞始终显示额度节奏。首次触发时会请求通知权限。"))
+                .font(.caption2).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            if risks.isEmpty {
+                Text(L10n.t("当前没有即将过期的额度"))
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else {
+                ForEach(risks.prefix(2)) { advice in
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Image(systemName: "hourglass").font(.system(size: 9, weight: .semibold))
+                        Text(QuotaText.expiryNotice(advice))
+                            .font(.caption2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(Color.orange)
+                }
+            }
+            if let notice = model.notificationNotice {
+                Text(notice).font(.caption2).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

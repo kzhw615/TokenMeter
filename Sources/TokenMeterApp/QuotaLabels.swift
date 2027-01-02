@@ -21,10 +21,14 @@ enum QuotaText {
     }
 
     static func groupTitle(_ g: QuotaGroup) -> String {
-        switch g.id {
+        groupTitle(id: g.id, fallback: g.title)
+    }
+
+    static func groupTitle(id: String, fallback: String) -> String {
+        switch id {
         case "gemini": return L10n.t("Gemini 模型")
         case "thirdParty": return L10n.t("Claude 与 GPT 模型")
-        default: return g.title
+        default: return fallback
         }
     }
 
@@ -66,16 +70,86 @@ enum QuotaText {
             return L10n.t(provider.groups.allSatisfy { $0.windows.isEmpty } ? "订阅接口没有返回额度窗口" : "额度未知")
         }
         var lines: [String] = []
+        let advices = QuotaAdvisor.advice(for: provider, now: now)
         for limit in quota.limits {
             lines.append([limit.heading, windowTitle(limit.window), remainingText(limit.percent)]
                 .compactMap { $0 }.joined(separator: " · "))
             lines.append(resetLine(limit.window.resetAt, remaining: limit.percent, now: now))
+            if let advice = advices.first(where: { $0.window == limit.window }),
+               let line = advisorLine(advice) {
+                lines.append(line)
+            }
         }
         if quota.isHistorical(at: now) {
             let message = L10n.t(quota.refreshFailed ? "刷新失败，显示上次结果" : "上次结果")
             lines.append(message + " · " + updatedText(quota.updatedAt, now: now))
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// 额度节奏一句话建议（面板明细 / 悬浮提示共用）。周期过早或额度已用完时返回 nil。
+    static func advisorLine(_ advice: QuotaAdvice) -> String? {
+        guard advice.pace != .unknown else { return nil }
+        let projected = advice.projectedRemainingPercent.map { percentage($0) } ?? "—"
+        switch advice.pace {
+        case .underused:
+            return L10n.isEnglish
+                ? "Projected \(projected) left · may go unused"
+                : "按当前速度预计剩余 \(projected) · 可能用不完"
+        case .tight:
+            return L10n.isEnglish
+                ? "May run out before reset"
+                : "按当前速度可能提前用完"
+        case .balanced:
+            return L10n.isEnglish
+                ? "On pace · \(projected) projected left"
+                : "节奏正常 · 预计剩余 \(projected)"
+        case .unknown:
+            return nil
+        }
+    }
+
+    static func advisorHelp(_ advice: QuotaAdvice, now: Date = Date()) -> String {
+        var lines: [String] = []
+        if let line = advisorLine(advice) { lines.append(line) }
+        if let reset = advice.window.resetAt {
+            lines.append((L10n.isEnglish ? "Resets in " : "距离重置 ") + relativeDuration(reset.timeIntervalSince(now)))
+        }
+        let elapsed = Int((advice.elapsedFraction * 100).rounded())
+        let timeLeft = Int((advice.timeRemainingFraction * 100).rounded())
+        lines.append(L10n.isEnglish
+            ? "Window elapsed \(elapsed)% · \(timeLeft)% time left"
+            : "窗口已过 \(elapsed)% · 剩余 \(timeLeft)% 时间")
+        if let projected = advice.projectedRemainingPercent {
+            let p = percentage(projected)
+            lines.append(L10n.isEnglish
+                ? "Linear projection at current pace: \(p) left at reset"
+                : "按当前速度线性外推，重置时预计剩余 \(p)")
+        }
+        if advice.unusedRisk {
+            lines.append(L10n.isEnglish
+                ? "Likely unused before reset — use it soon."
+                : "临近重置且剩余额度较多，建议尽快使用。")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 面板额度助手提醒条 / 系统通知正文。
+    static func expiryNotice(_ advice: QuotaAdvice, now: Date = Date()) -> String {
+        let group = groupTitle(id: advice.groupID, fallback: advice.groupTitle)
+        let window = windowTitle(advice.window)
+        let remaining = remainingText(advice.window.remainingPercent)
+        let left = advice.window.resetAt.map { relativeDuration($0.timeIntervalSince(now)) } ?? "—"
+        let head: String
+        if group == advice.providerName || group.isEmpty {
+            head = advice.providerName
+        } else {
+            head = advice.providerName + " · " + group
+        }
+        if L10n.isEnglish {
+            return "\(head) · \(window) \(remaining); resets in \(left) — likely unused"
+        }
+        return "\(head) · \(window)\(remaining)，\(left)后重置，可能用不完"
     }
 
     private static func dateFormatter(now: Date, reset: Date) -> DateFormatter {

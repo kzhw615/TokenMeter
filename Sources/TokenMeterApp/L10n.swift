@@ -408,5 +408,10 @@ enum L10n {
         "规则": "Rule",
         "含按路径规则归类的会话": "Includes sessions assigned by path rules",
         "含按路径规则归类的会话：project-rules.json 的路径前缀规则命中的用量记到本项目": "Includes sessions assigned by path rules: usage matching a prefix in project-rules.json is counted under this project",
+        "额度利用助手": "Quota advisor",
+        "额度到期系统通知": "Quota expiry notifications",
+        "窗口最后 20% 时间内还剩 40% 以上额度时提醒；面板与悬浮坞始终显示额度节奏。首次触发时会请求通知权限。": "Alerts when 40%+ quota remains in the final 20% of a window. Pace hints are always shown in the panel and dock. Notification permission is requested on first use.",
+        "当前没有即将过期的额度": "No quota is about to expire unused",
+        "TokenMeter 额度提醒": "TokenMeter quota alert",
     ]
 }
