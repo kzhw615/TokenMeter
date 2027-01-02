@@ -2,7 +2,7 @@
 
 macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn.app/zh-CN/docs/menubar)：
 常驻菜单栏显示**当日含缓存 token 总量 + 预估费用**，左键点开完整面板，右键出功能菜单。
-支持 **17 个 AI 编程工具**（含 Google Antigravity、oh-my-pi、CodeBuddy）的用量统计与实时任务状态，**纯本地运行**：只读本机会话日志，不上传任何数据。
+支持 **17 个 AI 编程工具**（含 Google Antigravity、oh-my-pi、CodeBuddy）的用量统计与实时任务状态，并把其他工具（如 Cursor、Gemini CLI、Trae）的 CSV 导出导入统计，**纯本地运行**：只读本机会话日志，不上传任何数据。
 
 ## 功能
 
@@ -62,8 +62,11 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
     Claude Code 可用 `claude mcp add tokenmeter -- ~/.local/bin/tokenmeter mcp`。
   - `tokenmeter serve [--port 8765]`：只读 HTTP JSON API，仅监听 `127.0.0.1`，端点 `/health`、`/status`、`/usage?range=today&tool=&project=&include_cache=1&limit=8`、`/live`、`/quota?fresh=0`、`/budget`。
   - 只读本机用量/额度/预算并复用扫描缓存；不提供写入或执行接口；`/quota?fresh=1` 或 MCP `fresh=true` 才会实时查询订阅额度。
+- **导入外部用量（CSV）**：Cursor、Gemini CLI、Trae 等工具的本地日志不含 token 级用量时，可把官方用量导出整理成 CSV，用 `tokenmeter import usage.csv [--tool 工具] [--replace]` 写入 `~/Library/Application Support/TokenMeter/imports/`，之后与本地来源同口径统计、筛选、计价和导出。
+  - 表头：`date,hour,tool,model,project,input,output,cache_read,cache_write`；`date` 必填（`YYYY-MM-DD`），`model` 必填，`hour` 可选（0–23，默认 0），`tool` 可用 `--tool` 统一指定，`project` 缺省为 `-`。逗号千分位、引号字段（RFC 4180）、常见别名（`day`/`source`/`input_tokens`/`output_tokens`/`cache_read_input_tokens`/`cache_creation_input_tokens` 等）均可识别。坏行会报行号并拒绝导入；重复文件名需 `--replace` 才会覆盖。导入会归一化并检查缺价模型，提示在设置 → 模型价格表补充。
+  - 示例：`tokenmeter import cursor-usage.csv --tool Cursor`；归一化后的 CSV 位于导入目录，也可直接放入该目录由「导入用量」来源扫描（每行计 1 次请求）。
 - **实时 Agent 指挥台**：面板新增「实时指挥台」区块，展示运行中工具（今日用量/费用/最后活动）、活跃与近期会话（项目/工具/模型、用量费用、短标题、最后写入时间，可在 Finder 中显示日志）以及异常提示（运行中但长时间无新日志、单会话消耗过高、缓存命中率偏低、长任务）。CLI 用 `tokenmeter live [--json]` 查看同一份数据。
-- **CLI** 支持 `report`、`top`、`insights`、`sessions`、`quota`、`live`、`review`、`ask`、`serve`、`mcp`、`export`、`watch`、`verify`、`sources`、`activity`。完整参数见 `tokenmeter --help`。
+- **CLI** 支持 `report`、`top`、`insights`、`sessions`、`quota`、`live`、`review`、`ask`、`serve`、`mcp`、`import`、`export`、`watch`、`verify`、`sources`、`activity`。完整参数见 `tokenmeter --help`。
   - `tokenmeter quota [--json]` 查看 Codex、Antigravity、OpenCode Go、Claude Code 和 Copilot CLI 的订阅额度与重置时间。独立 CLI 用户也可把 `tokenmeter claude-statusline` 设为 Claude Code 状态栏命令，建议使用可执行文件的绝对路径。
   - `tokenmeter insights -r 7d --project my-app --json` 查看指定项目的费用变化和缓存净节省。
   - `tokenmeter sessions -r month --tool Codex --by-tokens -n 5` 按用量列出前五个会话。省略 `--by-tokens` 时按费用排列。
@@ -104,9 +107,10 @@ macOS 菜单栏 token 用量统计器，灵感来自 [CodeBurn](https://codeburn
 | Antigravity（Google） | `~/.gemini/{antigravity,antigravity-ide,antigravity-cli,antigravity-acp}/` 和 `~/.t3/userdata/providers/antigravity/*/antigravity-acp/` 下的 `brain/*/.system_generated/logs/` | 读取 `PLANNER_RESPONSE` 的模型和用量，项目取自所在目录的 `conversation_summaries.workspace_uris`。同一会话只取一份转录，优先使用 `transcript_full.jsonl`，缺失或为空时读取 `transcript.jsonl`，跳过 `chunks/` 切片。 |
 | Reasonix | `~/.reasonix/usage.jsonl` | 每行 usage 字段 |
 | Droid | `~/.factory/sessions/**` | 会话 JSON 的 `tokenUsage` 字段 |
+| 导入用量 | `~/Library/Application Support/TokenMeter/imports/*.csv` | 归一化 CSV：`date,hour,tool,model,project,input,output,cache_read,cache_write`；用 `tokenmeter import` 写入或手动放置 |
 
 所有来源均为「存在即扫描」：本机没有对应日志时自动跳过，不影响其他来源。
-Cursor、Gemini CLI、Trae、Grok Bot 的本地日志不含可解析的 token 级用量（云端计费 / 加密库），未接入。
+Cursor、Gemini CLI、Trae、Grok Bot 的本地日志不含可解析的 token 级用量（云端计费 / 加密库），未直接接入；可使用上面的 CSV 导入（Grok Bot 等若提供用量导出同样适用）。
 新增来源只需实现 `TokenMeterCore.UsageSource` 协议；日志格式变化请提 `new-source` issue。
 
 ### 统计口径说明
@@ -153,6 +157,7 @@ tokenmeter report                 # 今天
 tokenmeter report --range 30d     # 近 30 天
 tokenmeter report --range all --json
 tokenmeter sources                # 查看数据源状态
+tokenmeter import usage.csv --tool Cursor   # 导入外部 CSV 用量（重复时加 --replace）
 ```
 
 ## 自动更新

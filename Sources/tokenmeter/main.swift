@@ -9,6 +9,8 @@ struct Selection {
     var aiProvider: String?
     var question: String?
     var port: Int = 8765
+    var file: String?
+    var replace = false
 }
 
 func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bool, noCache: Bool,
@@ -115,6 +117,11 @@ func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bo
             if a == "--tool" { selection.tool = args[i] } else { selection.project = args[i] }
         case "--no-cache": noCache = true
         case "--exclude-cache": excludeCache = true
+        case "--replace": selection.replace = true
+        case "--file":
+            i += 1
+            guard i < args.count, !args[i].isEmpty else { invalid("--file 需要路径") }
+            selection.file = args[i]
         case "--port":
             i += 1
             guard i < args.count, let v = Int(args[i]), (1...65535).contains(v) else {
@@ -152,6 +159,12 @@ func parseArgs(_ args: [String]) -> (command: String, range: RangeKind, json: Bo
     if command == "ask" {
         if positional.count > 1 {
             selection.question = positional.dropFirst().joined(separator: " ")
+        }
+    } else if command == "import" {
+        if selection.file == nil, positional.count > 1 {
+            selection.file = positional.dropFirst().joined(separator: " ")
+        } else if positional.count > 1 {
+            invalid("多余的参数 \(positional[1])")
         }
     } else if command != "debug-dsh", positional.count > 1 {
         invalid("多余的参数 \(positional[1])")
@@ -226,6 +239,62 @@ if opts.command == "mcp" {
     exit(2)
 #endif
 }
+#if os(macOS)
+if opts.command == "import" {
+    guard let raw = opts.selection.file?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        FileHandle.standardError.write(Data("用法：tokenmeter import <file.csv> [--tool 工具] [--replace]\n".utf8))
+        exit(2)
+    }
+    let path = (raw as NSString).expandingTildeInPath
+    guard let data = FileManager.default.contents(atPath: path),
+          let text = String(data: data, encoding: .utf8) else {
+        FileHandle.standardError.write(Data("无法读取文件：\(path)\n".utf8))
+        exit(1)
+    }
+    do {
+        let (normalized, records) = try UsageImporter.normalizeCSV(text, defaultTool: opts.selection.tool)
+        let fm = FileManager.default
+        let dir = ImportedUsageSource.directory
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let base = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+        let safe = base.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        let dest = dir + "/" + (safe.isEmpty ? "imported" : safe) + ".csv"
+        if fm.fileExists(atPath: dest), !opts.selection.replace {
+            FileHandle.standardError.write(Data("目标已存在：\(dest)；使用 --replace 覆盖\n".utf8))
+            exit(1)
+        }
+        try normalized.write(toFile: dest, atomically: true, encoding: .utf8)
+        let pricing = PricingTable.load()
+        let models = Set(records.map(\.model)).sorted()
+        let unpriced = models.filter { pricing.price(for: Aggregator.normalizedModel($0)) == nil }
+        let total = records.reduce(Int64(0)) { $0 + $1.counts.total }
+        let tools = Set(records.map(\.tool)).sorted()
+        if opts.json {
+            struct ImportJSON: Codable {
+                let rows: Int
+                let tokens: Int64
+                let tools: [String]
+                let models: [String]
+                let unpricedModels: [String]
+                let destination: String
+            }
+            printJSON(ImportJSON(rows: records.count, tokens: total, tools: tools, models: models,
+                                 unpricedModels: unpriced, destination: dest))
+        } else {
+            print("已导入 \(records.count) 行 · \(Fmt.tokens(total)) tokens · 工具：\(tools.joined(separator: "、"))")
+            print("写入：\(dest)")
+            if !unpriced.isEmpty {
+                print("提示：以下模型没有价格条目，费用按 0 计：\(unpriced.joined(separator: "、"))；可在设置→模型价格表补充")
+            }
+            print("下次统计自动生效，可在 \(dest) 查看/编辑归一化 CSV。")
+        }
+    } catch {
+        FileHandle.standardError.write(Data("导入失败：\(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+    exit(0)
+}
+#endif
 let scope = UsageScope(tool: opts.selection.tool, project: opts.selection.project, includeCache: !opts.excludeCache)
 if opts.selection.deep && (opts.command != "verify" || opts.noCache) {
     FileHandle.standardError.write(Data("--deep 仅用于 verify，且需要读取已有缓存\n".utf8))
@@ -255,6 +324,7 @@ if opts.command == "help" {
       tokenmeter live [--json]                实时指挥台：运行中的工具 / 活跃会话 / 异常提示
       tokenmeter serve [--port 8765]          本地只读 HTTP API（仅监听 127.0.0.1）
       tokenmeter mcp                          MCP stdio server（供其他 Agent 查询本机用量/额度/预算）
+      tokenmeter import <file.csv> [--tool 工具] [--replace]  导入外部用量（Cursor、Gemini CLI 等）
       tokenmeter claude-statusline            仅接收 Claude Code 状态栏传入的额度数据
       tokenmeter export [--out 文件.csv]      导出明细 CSV（默认输出到 stdout）
       tokenmeter watch [--interval 秒]        实时刷新（Ctrl-C 退出）
@@ -272,6 +342,8 @@ if opts.command == "help" {
           --project NAME  仅看此项目，未归属用 -
           --ai-provider P AI 分析工具：auto|codex|claude|opencode（默认 auto）
           --port N        serve 监听端口（默认 8765，仅 127.0.0.1）
+          --file PATH     import 的 CSV 文件路径（也可作为位置参数）
+          --replace       import 时覆盖同名目标文件
           --by-tokens     会话按所选口径的 token 数排名
           --no-cache      忽略扫描缓存（强制全量重扫）
           --timing        打印各阶段耗时
