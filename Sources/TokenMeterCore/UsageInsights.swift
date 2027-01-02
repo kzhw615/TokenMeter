@@ -65,7 +65,9 @@ public struct UsageTotals: Codable, Sendable, Equatable {
         tokens += scope.total(b.counts)
         requests += b.requests
         cost += quote.cost
-        if !quote.priced { unpricedRequests += b.requests }
+        if !quote.priced && !Aggregator.ignoredModels.contains(quote.model.lowercased()) {
+            unpricedRequests += b.requests
+        }
     }
 }
 
@@ -94,7 +96,9 @@ public struct CacheImpact: Codable, Sendable {
         readSaving += quote.readSaving
         writeSaving += quote.writeSaving
         netSaving = readSaving + writeSaving
-        if !quote.priced { unpricedTokens += b.counts.cacheRead + b.counts.cacheWrite }
+        if !quote.priced && !Aggregator.ignoredModels.contains(quote.model.lowercased()) {
+            unpricedTokens += b.counts.cacheRead + b.counts.cacheWrite
+        }
     }
 }
 
@@ -145,7 +149,9 @@ public struct UsageInsights: Codable, Sendable {
             let includeChange = comparable && (cutoff.map { b.hour < $0 } ?? true)
             guard current || (previous && includeChange) else { continue }
             let q = prices.quote(b, impact: current)
-            if !q.priced { missing.insert(q.model) }
+            if !q.priced && !Aggregator.ignoredModels.contains(q.model.lowercased()) {
+                missing.insert(q.model)
+            }
             if current {
                 totals.add(b, quote: q, scope: scope)
                 if b.counts.cacheRead > 0 || b.counts.cacheWrite > 0 {

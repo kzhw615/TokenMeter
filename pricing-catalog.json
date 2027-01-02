@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "catalogVersion": 14,
-  "updatedAt": "2026-12-25",
+  "catalogVersion": 15,
+  "updatedAt": "2027-01-02",
   "prices": [
     {
       "pattern": "claude-opus-5.5",
@@ -465,6 +465,54 @@
       "output": 20.0,
       "cacheRead": 0.2,
       "cacheWrite": 4.0
+    },
+    {
+      "pattern": "gemini-pro-orchestrator-neon",
+      "input": 3.0,
+      "output": 15.0,
+      "cacheRead": 0.15,
+      "cacheWrite": 3.0,
+      "note": "Antigravity Orchestrator → Gemini 4 Neon"
+    },
+    {
+      "pattern": "gemini-pro-orchestrator",
+      "input": 4.0,
+      "output": 20.0,
+      "cacheRead": 0.2,
+      "cacheWrite": 4.0,
+      "note": "Antigravity Orchestrator（旧名 Carbon）→ Gemini 4 Carbon"
+    },
+    {
+      "pattern": "gemini-pro-orchestrator-carbon",
+      "input": 4.0,
+      "output": 20.0,
+      "cacheRead": 0.2,
+      "cacheWrite": 4.0,
+      "note": "Antigravity Orchestrator → Gemini 4 Carbon"
+    },
+    {
+      "pattern": "gemini-pro-orchestrator-argon",
+      "input": 4.0,
+      "output": 20.0,
+      "cacheRead": 0.2,
+      "cacheWrite": 4.0,
+      "note": "Antigravity Orchestrator → Gemini 4 Argon"
+    },
+    {
+      "pattern": "gemini-pro-orchestrator-g1-pro",
+      "input": 4.0,
+      "output": 20.0,
+      "cacheRead": 0.2,
+      "cacheWrite": 4.0,
+      "note": "Antigravity Orchestrator (Argon) → Gemini 4 Argon"
+    },
+    {
+      "pattern": "gemini-flash-worker-agy",
+      "input": 1.5,
+      "output": 7.5,
+      "cacheRead": 0.075,
+      "cacheWrite": 1.5,
+      "note": "Antigravity Orchestrator 执行模型 → Gemini 4 Hydrogen"
     },
     {
       "pattern": "gemini-4",

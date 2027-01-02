@@ -33,9 +33,10 @@ public enum ScanProgressReporter {
 }
 
 public enum Aggregator {
-    /// 内部噪音模型：不展示在「按模型」和图表里，但 token 仍计入总量。
-    /// wb-lite = WorkBuddy 给会话自动起标题用的小模型（累计两千多 token）。
-    public static let ignoredModels: Set<String> = ["wb-lite"]
+    /// 内部噪音/非具体模型占位：不展示在「按模型」和图表里，也不计入未定价提示；token 仍计入总量。
+    /// - wb-lite = WorkBuddy 给会话自动起标题用的小模型（累计两千多 token）。
+    /// - auto = CodeBuddy 的 Auto 模型调度占位（日志未记录实际模型，官方按订阅积分计费，无单一 token 单价）。
+    public static let ignoredModels: Set<String> = ["wb-lite", "auto"]
 
     /// 诊断开关：扫描时把每个数据源耗时打到 stderr
     public nonisolated(unsafe) static var timingEnabled = false
@@ -351,7 +352,7 @@ public enum Aggregator {
 
                 if let startKey = accs[idx].startKey, b.day < startKey { continue }
                 if let endKey = accs[idx].endKey, b.day > endKey { continue }
-                if missingPrice {
+                if missingPrice && !Self.ignoredModels.contains(model.lowercased()) {
                     accs[idx].unpriced.insert(model)
                     if b.hour < (accs[idx].sameTimeCutoff ?? 24) { accs[idx].comparisonMissingPrices = true }
                 }

@@ -116,6 +116,10 @@ public enum DataCheck {
                 let name = Aggregator.normalizedModel(b.model)
                 let label = name.isEmpty ? "未知模型" : name
                 let key = label.lowercased()
+                if Aggregator.ignoredModels.contains(key) {
+                    checked[b.model] = .exact
+                    continue
+                }
                 if let matched = pricing.price(for: name) {
                     result = matched.isFallbackEstimate ? .fallback(key, label) : .exact
                 } else {

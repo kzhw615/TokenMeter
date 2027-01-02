@@ -461,6 +461,64 @@ final class TokenMeterCoreTests: XCTestCase {
         XCTAssertEqual(s.cost, 0, "免费模型费用应为 0")
     }
 
+    /// Antigravity Orchestrator 内部角色 ID 按对应 Gemini 4 模型计价；
+    /// CodeBuddy 的 auto 是自动调度占位，不算未定价模型（token 仍计入总量）。
+    func testAntigravityOrchestratorAliasesAndCodeBuddyAutoPlaceholder() throws {
+        let table = PricingTable(prices: PricingTable.builtin)
+        let neon = try XCTUnwrap(table.price(for: "gemini-pro-orchestrator-neon"))
+        XCTAssertEqual(neon.input, 3)
+        XCTAssertEqual(neon.output, 15)
+        XCTAssertEqual(neon.cacheRead, 0.15)
+        XCTAssertEqual(neon.cacheWrite, 3)
+        XCTAssertFalse(neon.isFallbackEstimate)
+
+        for alias in ["gemini-pro-orchestrator", "gemini-pro-orchestrator-carbon", "gemini-pro-orchestrator-argon"] {
+            let p = try XCTUnwrap(table.price(for: alias), alias)
+            XCTAssertEqual([p.input, p.output, p.cacheRead ?? -1, p.cacheWrite ?? -1], [4, 20, 0.2, 4], alias)
+        }
+        let g1 = try XCTUnwrap(table.price(for: "gemini-pro-orchestrator-g1-pro"))
+        XCTAssertEqual([g1.input, g1.output], [4, 20])
+        let worker = try XCTUnwrap(table.price(for: "gemini-flash-worker-agy"))
+        XCTAssertEqual([worker.input, worker.output, worker.cacheRead ?? -1], [1.5, 7.5, 0.075])
+
+        let neonCounts = TokenCounts(input: 106_596, output: 21_272, cacheRead: 649_562, cacheWrite: 0)
+        let neonBucket = UsageBucket(day: "2026-12-21", hour: 23, tool: "Antigravity",
+                                     model: "gemini-pro-orchestrator-neon", project: "公众号自动发布",
+                                     counts: neonCounts, requests: 14)
+        let autoBucket = UsageBucket(day: "2026-12-19", hour: 16, tool: "CodeBuddy", model: "auto",
+                                     project: "CodeBuddy测试",
+                                     counts: TokenCounts(input: 14_147, output: 84), requests: 2)
+        let now = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 2, hour: 12))!
+        let s = Aggregator.summarize(buckets: [neonBucket, autoBucket], range: .all,
+                                     pricing: table, statuses: [], now: now)
+        let expected = 0.106596 * 3 + 0.021272 * 15 + 0.649562 * 0.15
+        XCTAssertEqual(expected, 0.7363023, accuracy: 0.000001)
+        XCTAssertTrue(s.unpricedModels.isEmpty)
+        XCTAssertFalse(s.models.contains { $0.model == "auto" }, "auto 占位不进入按模型列表")
+        XCTAssertNil(s.providers)
+        let neonStat = try XCTUnwrap(s.models.first { $0.model == "gemini-pro-orchestrator-neon" })
+        XCTAssertEqual(neonStat.cost, expected, accuracy: 0.000001)
+        XCTAssertEqual(neonStat.requests, 14)
+        XCTAssertEqual(s.cost, expected, accuracy: 0.000001)
+        XCTAssertEqual(s.counts.total, neonCounts.total + 14_147 + 84, "auto 的 token 仍计入总量")
+        XCTAssertEqual(s.tools.first { $0.tool == "CodeBuddy" }?.counts.total, 14_231)
+
+        let insights = UsageInsights(buckets: [neonBucket, autoBucket], pricing: table, range: .all, now: now)
+        XCTAssertTrue(insights.unpricedModels.isEmpty)
+        XCTAssertEqual(insights.cache.unpricedTokens, 0)
+        XCTAssertTrue(DataCheck.pricingIssues(buckets: [neonBucket, autoBucket], pricing: table).isEmpty)
+
+        // 真正未知的模型仍必须提示未定价，不能因为忽略占位就把缺价警告整体关掉
+        let unknown = UsageBucket(day: "2026-12-21", hour: 10, tool: "DSH", model: "future-model-x",
+                                  project: "demo", counts: TokenCounts(input: 1_000_000), requests: 1)
+        let withUnknown = Aggregator.summarize(buckets: [neonBucket, autoBucket, unknown], range: .all,
+                                               pricing: table, statuses: [], now: now)
+        XCTAssertEqual(withUnknown.unpricedModels, ["future-model-x"])
+        let unknownInsights = UsageInsights(buckets: [unknown], pricing: table, range: .all, now: now)
+        XCTAssertEqual(unknownInsights.unpricedModels, ["future-model-x"])
+        XCTAssertEqual(DataCheck.pricingIssues(buckets: [unknown], pricing: table).count, 1)
+    }
+
     /// WorkBuddy 新版会话日志（projects/<工作区>/<会话>.jsonl）解析
     func testWorkBuddySessionLog() {
         let dir = tmp + "/wb/projects/Users-x-Documents-GEO"

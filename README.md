@@ -179,11 +179,13 @@ tokenmeter import usage.csv --tool Cursor   # 导入外部 CSV 用量（重复�
 
 ## 预估价格
 
-内置价目表覆盖 **110+ 个模型**（USD / 1M tokens，2026-12 更新），按「明细价优先 → 型号前缀 → 家族兜底」的顺序匹配：
+内置价目表覆盖 **110+ 个模型**（USD / 1M tokens，2027-01 更新），按「明细价优先 → 型号前缀 → 家族兜底」的顺序匹配：
 
 - **OpenAI**：GPT-6 系列（astra 10/50、6.1-sol 2/10、6.1-terra 1/5、6-luna 0.1/0.5）、GPT-5.6 / 5.5 / 5.4、GPT-5 Mini、codex 系列等
 - **Anthropic**：Opus 5.5（4/20）、Opus 4.8/4.7/4.6/4.5（5/25）、Fable 5 / 5.1、Mythos 5.1、Sonnet 5.5/5（2/10）、Sonnet 4.6（3/15）、Haiku 5.5（0.1/0.5）、Haiku 4.5（1/5）
-- **Google**：Gemini 4 Argon / Carbon（4/20）、Neon（3/15）、Hydrogen / Helium（1.5/7.5，缓存读 0.075）、3.1 Pro（2/12）、3.8 / 3.7 Flash（0.75/3.75）
+- **Google**：Gemini 4 Argon / Carbon（4/20，缓存读 0.2）、Neon（3/15，缓存读 0.15）、Hydrogen / Helium（1.5/7.5，缓存读 0.075）、3.1 Pro（2/12）、3.8 / 3.7 Flash（0.75/3.75）
+- **Antigravity Orchestrator 内部别名**：规划/执行角色 ID 按对应 Gemini 4 模型计价——`gemini-pro-orchestrator-neon` → Gemini 4 Neon（3/15，缓存读 0.15）；`gemini-pro-orchestrator`（旧名 Carbon）/ `gemini-pro-orchestrator-carbon` → Gemini 4 Carbon（4/20，缓存读 0.2）；`gemini-pro-orchestrator-argon` / `gemini-pro-orchestrator-g1-pro` → Gemini 4 Argon（4/20，缓存读 0.2）；`gemini-flash-worker-agy` 执行模型 → Gemini 4 Hydrogen（1.5/7.5，缓存读 0.075）
+- **CodeBuddy `auto` 调度占位**：`auto` 是 CodeBuddy 的 Auto 模型调度标记，日志不记录被路由到的具体模型，官方按订阅积分计费、没有单一 token 单价；因此不单列模型、不列入未定价提示，但其 tokens 仍计入工具与总量
 - **DeepSeek**：V4 Pro（标准价 1.32/3.96）、V4.1 Flash（0.3/1.2）、Chat（0.28/0.42）（均按公开价目原值计价）
 - **国产模型**：GLM-5.3 / 5.2 / 5.1（1.4/4.4）、GLM-5.3-FlashX / Flash、DeepSeek、MiniMax M3.1 / M3 / M2.7、Kimi K3.1 / K3 / K2.7 / K2.6、MiMo V2.6 / V2.5、通义千问、混元 HY4 / HY3、阶跃 Step、美团 LongCat
 - **其他**：Grok 4.7 / 4.6 / 4.5 / 4 Fast、Cursor Composer 2.5
